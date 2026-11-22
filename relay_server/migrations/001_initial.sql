@@ -1,0 +1,3 @@
+-- Creates Relay's MVP tables. See 001_initial.md for the plan.
+-- Tables to write: users, projects, shares, devices, file_versions, changes,
+-- copies, sessions, claims, context_entries.

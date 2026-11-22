@@ -1,0 +1,30 @@
+# sync.py
+
+**Status:** MVP. The core of the server (Week 1, Days 3–7).
+
+## What it is
+Accepts changes that daemons **publish** (send to the main version), merges them into the main version, and records them. It also lets daemons **pull** (fetch) the changes they've missed.
+
+## The flow for one published change
+1. The daemon sends: project, path, the **base version** it edited from, and the new content.
+2. Check permissions (Editor or Owner).
+3. Look up the main version's current content for that path ("Theirs").
+4. If the base version is the file's current version, nobody else changed it, so accept it as-is.
+5. Otherwise, three-way merge Base, Mine (the incoming content) and Theirs with `relay_core/merge.py`.
+6. Clean merge: save the blob, add a `changes` row, bump the project's **version counter** (a number that goes up by one with every published change), and tell `hub.py` to broadcast it.
+7. Conflict: send the conflict back to the daemon to resolve.
+
+## One writer per project
+Changes for a project are applied **one at a time, in order**. If two arrive at the same moment, the second waits for the first and then merges against it. Without this, both could read version 17, both write version 18, and one change would vanish. This kind of timing bug is called a **race condition**.
+
+Two ways to enforce it:
+- An **asyncio lock** per project (a lock inside this server process that only one task can hold at a time). Simple, and works while there's one server process.
+- A database **row lock** (`SELECT ... FOR UPDATE` on the project's row, inside a transaction). Works even with several server processes.
+
+## Also here
+- Pull endpoint: "give me every change since version N", so a daemon that was offline (or in review mode) can catch up.
+
+## Think about before coding (pseudocode first)
+- Write the publish pseudocode before any code, including what happens inside the lock and what happens outside it.
+- New files and deleted files: what are Base and Theirs then?
+- Should the merged result go back to the publisher so its folder matches main?

@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Relay
+# Daemon state folder, if you test the daemon inside this repo
+.relay/

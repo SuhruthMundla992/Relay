@@ -1,0 +1,15 @@
+# relay_server/migrations/
+
+## What this folder is
+A **migration** is a numbered SQL script that changes the database's structure: creating a table, adding a column. You run them in order (001, 002, ...), so anyone can rebuild the same database from scratch, and changes to it are tracked like code.
+
+**SQL** is the language you use to create tables and read and write rows in a database like Postgres.
+
+## Rules
+- Never edit a migration that has already been run on a real database. Add a new one instead (`002_add_checkpoints.sql`).
+- For the MVP, run them by pasting into Supabase's SQL editor. A migration tool can come later.
+
+## Files
+| File | Purpose |
+| --- | --- |
+| `001_initial.sql` | Creates every MVP table. See `001_initial.md`. |
