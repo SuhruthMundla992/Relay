@@ -14,7 +14,11 @@ The server and the daemon must agree exactly on what a "change" looks like. Defi
 - `Claim`: target_kind (file for now; symbol and folder later), target, intent, expires_at.
 - `Session`: id, user, agent_kind, task, status.
 - `ContextEntry`: kind (task, plan, decision, outcome), summary, targets.
-- `ServerEvent`: messages the server pushes over the **WebSocket** (a connection that stays open so the server can send messages at any time), e.g. `change_published`, `claims_changed`, `session_joined`.
+- `PromptEntry`: session_id, user, agent_kind, text (already scrubbed), created_at.
+- `Briefing`: the text an agent sees, plus what it covers (so `last_briefed_at` can be updated).
+- `ServerEvent`: messages the server pushes over the **WebSocket** (a connection that stays open so the server can send messages at any time), e.g. `change_published`, `claims_changed`, `session_joined`, `prompt_shared`, `conflict_opened`, `conflict_advice`, `conflict_resolved`.
+- `ConflictRecord`: id, path, regarding, start_line, base/live/held text, held_by, advice (text and reason, once generated), status, choice, resolved_by.
+- `ConflictChoice`: `mine`, `theirs`, or `advice`.
 - `SyncMode`: the two switches, auto_receive and auto_share.
 
 ## Talks to

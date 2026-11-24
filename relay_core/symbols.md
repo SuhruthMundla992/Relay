@@ -1,6 +1,6 @@
 # symbols.py
 
-**Status:** Later (Phase 3). Not in the MVP: MVP claims are per file.
+**Status:** Later (Phase 3), except `enclosing_name` (MVP, for conflict labels). MVP claims are per file.
 
 ## What it is
 Finds the **symbols** in a source file: named pieces of code like functions and classes, with the lines they cover. E.g. `auth.py::login` covers lines 12–40.
@@ -14,6 +14,9 @@ For symbol-level claims: two agents can edit different functions in the same fil
 ## What will go in it
 - `list_symbols(path, source) -> list[Symbol]`
 - `symbols_touched(source, changed_line_ranges) -> list[str]`: which symbols a diff touches. Used to check edits against claims and, in Phase 6, to warn agents when a function they call has changed.
+
+## MVP-lite piece: `enclosing_name(lines, line_no)`
+Conflict notifications say what a line is "regarding" (e.g. `login()`). For the MVP that doesn't need tree-sitter: scan upward from the line to the nearest less-indented `def` or `class` and return its name, or the file name if there is none. Python-only and approximate, which is fine for a label.
 
 ## Think about before coding
 - Nested symbols, like a method inside a class. Does claiming the class claim its methods?

@@ -16,10 +16,14 @@ uv run pytest
 | --- | --- | --- |
 | `conftest.py` | Shared setup for all tests | MVP |
 | `test_merge.py` | The three-way merge | MVP, write first |
+| `test_files.py` | Safe file writes | MVP, written |
 | `test_loop_guard.py` | The loop guard | MVP |
 | `test_sync_engine.py` | The daemon's decisions | MVP |
 | `test_claims.py` | Claim rules and races | MVP |
+| `test_conflicts.py` | Holding, notifying, resolving conflicts | MVP |
 | `test_permissions.py` | Role checks | MVP |
+| `test_scrub.py` | Secret scrubbing | MVP |
+| `test_feed.py` | Prompt feed, briefings, project-structure claim | MVP |
 | `test_integration.py` | Server + three daemons end to end | MVP |
 
 ## Habit

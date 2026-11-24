@@ -14,10 +14,12 @@ The SQL that creates Relay's tables. It's based on the data model in `relay.md`.
 | `devices` | one row per laptop running the daemon; user_id, name, token_hash | Yes |
 | `file_versions` | which content hash each path has at each project version | Yes |
 | `changes` | the ordered log of every published change | Yes |
-| `copies` | each person's folder: base_version, auto_receive, auto_share | Yes |
-| `sessions` | agent sessions: task, status, last_heartbeat | Yes |
+| `copies` | each person's folder: base_version, auto_receive, auto_share, share_prompts | Yes |
+| `sessions` | agent sessions: task, status, last_heartbeat, last_briefed_at | Yes |
+| `prompts` | the shared prompt feed: session_id, user_id, text (scrubbed), created_at | Yes |
 | `claims` | session_id, target_kind, target, intent, expires_at | Yes |
 | `context_entries` | plans, decisions, outcomes, with targets | Yes |
+| `conflicts` | open and resolved conflicts: path, regarding, the base/live/held text, who's holding, advice, status, choice, who resolved it | Yes |
 | `checkpoints` | named points in history | Later |
 | `notifications` | warnings for sessions | Later |
 

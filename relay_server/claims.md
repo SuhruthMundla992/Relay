@@ -28,6 +28,11 @@ claim(session, targets):
 - `claim`, `release`, `renew` (called by the heartbeat), and a background job that clears expired claims.
 - DENIED replies that say who holds the claim and why, so the agent can pick other work or coordinate.
 
+## The "project structure" claim
+A special project-wide claim, `project:structure`. The first agent to start laying out folders, frameworks or the app skeleton claims it and records a `plan` in the context bank. Other agents that try to set up structure are DENIED, read the plan (it shows up in their briefing from `feed.py`), and build on it. It's released once the plan is recorded.
+
+This handles two people prompting "set up the project" in the same second, when both briefings would otherwise show an empty project. The transaction guarantees only one wins.
+
 ## Backstop
 Claims are a courtesy, not enforced on the files themselves. An agent that ignores them can still edit, and the merge engine in sync.py still protects against overwrites.
 

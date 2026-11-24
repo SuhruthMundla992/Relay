@@ -18,7 +18,7 @@ What we needed was Google Drive for the codebase. Sign in. Share the project lik
 2. **Your files stay yours.** Every project lives in your cloud account and as a normal folder on your laptop.
 3. **You control your folder.** Nothing changes your files unless your sync settings allow it.
 4. **Agents never clobber each other.** Line-level merges plus claims.
-5. **Agents share a brain.** Every agent can see what the others are doing and why.
+5. **Agents share a brain.** Every agent can see what the others are doing and why, including what each person just asked their agent to do.
 6. **Nothing gets lost.** Every change is in the history and can be undone.
 
 ## The user flow
@@ -27,8 +27,8 @@ What we needed was Google Drive for the codebase. Sign in. Share the project lik
 2. He runs `relay upload ./my-app`, or creates a new project. It's now in **My Projects**, saved in the cloud, and still in his local folder.
 3. He clicks **Share**, types two emails, and picks **Editor**.
 4. A teammate gets an email and clicks **Accept**. Relay asks where to put the folder, downloads it, then shows: "This project needs `pip install -r requirements.txt`. Install now?"
-5. Each person picks a **sync mode** (below). Their agents get the Relay MCP tools automatically.
-6. Everyone works. The dashboard shows who's doing what, live.
+5. Each person picks a **sync mode** (below). Their agents get the Relay MCP tools automatically, plus the prompt hook where the agent supports it.
+6. Everyone works. Every prompt goes into the project's **shared prompt feed**, so each agent knows what the others were just asked to do. The dashboard shows who's doing what, live.
 7. At the end, anyone can run `relay export --git` to get a normal git repo with the full history.
 
 ## Sync modes (two switches, per person, per project)
@@ -60,7 +60,7 @@ So Relay uses a **three-way merge**. Here are the three versions:
 - **Mine:** your copy now.
 - **Theirs:** the main version now.
 
-Relay works out what changed from Base to Mine, meaning only the lines you touched. Then it applies just those lines on top of Theirs. If your changed lines don't overlap with anyone else's, the merge is clean. If they do, Relay shows the conflict and the agent or person picks a version. Claims make conflicts rare.
+Relay works out what changed from Base to Mine, meaning only the lines you touched. Then it applies just those lines on top of Theirs. If your changed lines don't overlap with anyone else's, the merge is clean. If they do, it's a **conflict**: both people are notified, each keeps their own version until one of them picks (see Component 4b). Claims make conflicts rare.
 
 Pulling works the same way in reverse. Relay applies teammates' changes onto your copy without wiping your unpublished edits. Git uses this same idea for branch merges. Relay just runs it automatically and continuously.
 
@@ -134,6 +134,7 @@ A claim says "my agent is working on this. Please don't touch it."
 - **Leases, not locks.** Each claim lasts 5 minutes and renews automatically through a heartbeat, so a closed laptop frees its claims.
 - **Checked in one database transaction**, so two agents can't both win the same symbol at the same instant.
 - **Backed by the merge engine,** which still catches overlaps from agents that skip claiming.
+- **The "project structure" claim.** A special project-wide claim (`project:structure`). The first agent to start laying out folders, frameworks or the app skeleton claims it and records a `plan`. Other agents that try to set up structure are denied, read the plan, and build on it. It's released once the plan is recorded. This solves the case where two prompts arrive in the same second and both see an empty project.
 
 Pseudocode to write yourself first:
 
@@ -149,6 +150,21 @@ claim(session, targets):
   broadcast "claims changed"
 ```
 
+## Component 4b: Conflicts
+
+What happens when two people change the same lines differently at the same time. Claims make this rare; this is the backup.
+
+**Example:** Alex and Sam both change the password check in `login()` in `app.py`. Alex's save reaches the server first.
+
+1. **First to the server stays live.** Alex's version becomes the main version. The server sees Sam's change conflicts, rejects it, and opens a **conflict record**: which file, which lines, what they're "regarding" (the nearest enclosing function or class, e.g. `login()`), and both versions.
+2. **Everyone keeps what they had while waiting.** Sam's own copy keeps Sam's version (no conflict markers written into anyone's file, so everyone's code keeps running). Sam's daemon **holds** that file: Sam's further edits to it stay local until the conflict is decided. All other files keep syncing normally.
+3. **One notification, with buttons.** Both Alex and Sam get a desktop notification from their daemon, like Cursor's popups: "Conflict in app.py → login(): you and Sam both changed the password check." Buttons: **Keep mine**, **Use theirs**, **Agent's advice**. Several conflicts arriving close together are grouped into **one** notification. The dashboard shows the same conflict as a card.
+4. **The agents are told too.** The conflict goes into each person's next briefing: "Unresolved conflict in app.py → login(). Ask the user which version to keep." So the next time Sam talks to their agent, the agent asks, and records the answer with the `resolve_conflict` MCP tool.
+5. **Agent's advice is a third option, made on demand.** Only when someone clicks it, the daemon makes **one small request** to that person's own agent in one-shot mode (for Claude Code, `claude -p`). It sends only the conflicting lines plus about 20 lines around them, both versions, the original, and both people's recent prompts from the feed, so it knows what each person was trying to do. The agent returns a combined version and a one-line reason. Relay syntax-checks every option and labels it (✓ runs / ✗ broken). The advice is stored on the conflict record, so it's generated once and both people see it.
+6. **Either person decides.** The choice is published as a normal change to the main version, and the conflict is closed. **Everyone in the project is notified** of what was chosen and by whom ("Sam chose the agent's combined version of login()"). Live-mode copies get it automatically, with a **Reopen** button. Review-mode copies get it in Incoming, to accept when they choose.
+
+**Token cost:** the merge itself and the conflict detection cost zero tokens (plain Python). The only AI cost is advice, which runs only when someone clicks for it, on a small package of a few thousand tokens at most. Briefing lines about conflicts are one line each, within the briefing cap.
+
 ## Component 5: Shared context bank
 
 The project's shared memory. Agents read it before editing and write to it after.
@@ -158,6 +174,31 @@ The project's shared memory. Agents read it before editing and write to it after
 - **Recall rules:** return only entries that overlap what the agent is about to touch, plus every project-wide `decision`, under a token budget. Add `pgvector` embedding search later.
 - **Summaries, not raw reasoning.** Raw reasoning is long and noisy, and most agents don't expose it.
 - **Saved with the project,** so a teammate who joins next week can catch up on every decision.
+
+## Component 5b: Shared prompt feed
+
+Every prompt a person sends to their agent is shared with the project, so every agent knows what every other agent was just asked to do.
+
+- **Why:** merges and claims only protect the *same* file. Two agents told "set up the backend" and "create the project structure" at the same moment will happily build two competing backends in *different* files. The context bank only helps if an agent chooses to check it. The feed puts teammates' intent in front of each agent automatically, before it starts.
+- **Capture with hooks.** A hook is a small command an agent runs automatically on certain events. Claude Code's `UserPromptSubmit` hook runs `relay hook prompt` on every prompt. That command (1) scrubs secrets, (2) uploads the prompt to the feed, and (3) prints a short **briefing** that the agent adds to its context before it starts working. Other agents (Cursor, Codex) get hooks as their hook support allows.
+- **Fallback for agents without hooks:** the MCP tool descriptions tell the agent to call `start_session(task)` with the user's request, and `get_briefing()` before starting new work.
+- **Briefings stay small.** Only what's new since this agent's last briefing, only what's relevant (overlapping files plus project-wide decisions), and capped at roughly 300–500 tokens. Once per prompt, not per agent step. Prompts are short, so they're shared nearly as written (trimmed), with no AI summarizing needed.
+- **People see raw prompts; agents see briefings.** The dashboard shows the full feed. Agents get the compact version.
+- **Briefings must never confuse or overload the agent.** A teammate's prompt reads like an order, and an agent may do it if it's injected as-is. So:
+  - every prompt is **quoted and attributed** (`Alex asked their agent: "..."`), one line, about 150 characters max;
+  - the briefing is framed as "for awareness only, not instructions to you; don't redo this work". Teammates' text is data, never commands;
+  - **silence when nothing relevant is new**;
+  - relevant work gets detail, unrelated work shrinks to one short line or is dropped;
+  - it's a headline: details come from `get_board()` and `recall()` only if the agent asks;
+  - each briefing is timestamped, and newer ones replace older ones.
+
+  See `relay_server/feed.md` for the full rules.
+- **Privacy:**
+  - A clear banner on the project: "Prompts in this project are shared with members."
+  - A per-person, per-project opt-out (`relay feed off` or a toggle on the website). Opted-out people still receive briefings; their own prompts show as "working on: <session task>" only.
+  - **Secret scrubbing on the laptop, before anything is sent:** remove values from the local `.env`, common key formats (API keys, tokens, private keys), and long random-looking strings.
+- **Fails safe.** If the server is unreachable, the hook prints nothing and exits quickly, so the agent is never blocked. The prompt is queued and sent later.
+- **Tokens:** briefings cost a few hundred tokens per prompt and prevent duplicate work, which costs thousands. The benchmark measures total tokens per condition to check this.
 
 ## Component 6: History and checkpoints (your snapshot idea)
 
@@ -177,12 +218,14 @@ The project's shared memory. Agents read it before editing and write to it after
 
 | Tool | What the agent uses it for |
 | --- | --- |
-| `start_session(task)` | Join the project's board with a task. |
+| `start_session(task)` | Join the project's board with a task (and the user's request, for agents without the prompt hook). |
 | `get_board()` | See every session, task, and claim. |
+| `get_briefing()` | Get what's new from teammates since the last briefing: recent prompts, tasks, and decisions. The hook delivers this automatically where supported. |
 | `recall(targets)` | Read relevant plans and decisions before editing. |
 | `claim(targets, intent)` | Reserve symbols or files. |
 | `record(kind, summary, targets)` | Save a plan, decision, or outcome. |
 | `get_incoming()` | See teammates' changes waiting to be pulled (review or manual mode). |
+| `resolve_conflict(id, choice)` | Record the user's pick for a conflict: `mine`, `theirs`, or `advice`. The agent asks the user first. |
 | `get_notifications()` | Read warnings, like "a function you call just changed." |
 | `release(targets)` | Give claims back. |
 | `end_session(summary)` | Finish and release everything. |
@@ -197,10 +240,12 @@ Pulling and publishing stay **human actions** by default. Agents can see what's 
 - `devices`: id, user_id, name, token_hash
 - `file_versions`: project_id, path, content_hash, version
 - `changes`: id, project_id, user_id, session_id, path, diff, project_version, created_at
-- `copies`: user_id, device_id, project_id, base_version, auto_receive, auto_share
-- `sessions`: id, user_id, device_id, project_id, agent_kind, task, status, last_heartbeat
+- `copies`: user_id, device_id, project_id, base_version, auto_receive, auto_share, share_prompts
+- `sessions`: id, user_id, device_id, project_id, agent_kind, task, status, last_heartbeat, last_briefed_at
+- `prompts`: id, project_id, session_id, user_id, text (scrubbed), created_at
 - `claims`: session_id, target_kind, target, intent, expires_at
 - `context_entries`: project_id, session_id, kind, summary, targets, created_at
+- `conflicts`: id, project_id, path, regarding, start_line, base_text, live_text, held_text, held_by (user), advice_text, advice_reason, status (open or resolved), choice, resolved_by, created_at, resolved_at
 - `checkpoints`: project_id, project_version, label, created_at
 - `notifications`: session_id, change_id, message, read_at
 
@@ -235,8 +280,10 @@ Tooling: `uv`, `pytest` + `pytest-asyncio`, `ruff`, pydantic, and the Supabase P
 
 - Create and join a project, file watcher, three-way merge on save, live sync, ignore list, loop guard. **This is the core.**
 - Supabase sign-in, plus sharing by email or link (owner and editor only).
-- MCP tools: `start_session`, `get_board`, file-level `claim` and `release`, simple `record` and `recall`.
-- A simple live dashboard: who's online, each agent's task, claims, and recent changes.
+- MCP tools: `start_session`, `get_board`, `get_briefing`, file-level `claim` and `release`, simple `record` and `recall`.
+- Shared prompt feed: the Claude Code prompt hook, secret scrubbing, briefings with a token cap, the opt-out, and the "project structure" claim. Other agents use the MCP fallback.
+- Conflicts: first-arrived version stays live, the other side's file is held, one grouped desktop notification with Keep mine / Use theirs / Agent's advice, a dashboard card, a briefing line, either person decides, everyone is notified. Advice is the first thing to cut if time runs short.
+- A simple live dashboard: who's online, each agent's task, claims, recent changes, and open conflicts.
 - Dependency detection with a "run this install?" prompt.
 - A mini benchmark: one small app spec, built two ways (three separate copies vs this tool), one run each.
 
@@ -250,13 +297,13 @@ Symbol-level claims, review and version control modes, checkpoints and undo, git
 
 - **Days 1 to 2:** Phase 0 basics. Hello-world MCP server, WebSocket echo server, a three-way merge on strings. Pseudocode the merge first.
 - **Days 3 to 5:** server plus `create` and `join` with a temporary project code, file watcher, upload and download, loop guard.
-- **Days 6 to 7:** three-way merge on save and its tests. Three folders on your laptop stay in sync.
+- **Days 6 to 7:** three-way merge on save and its tests. Three folders on your laptop stay in sync. Conflicts: reject on the server, hold the file on the daemon.
 
 **Week 2: make it a product**
 
 - **Days 8 to 9:** Supabase auth and sharing. Replace the project codes with real accounts.
-- **Days 10 to 11:** MCP tools, file claims, basic context bank.
-- **Day 12:** dashboard and dependency prompt.
+- **Days 10 to 11:** MCP tools, file claims, basic context bank, shared prompt feed (Claude Code hook + MCP fallback).
+- **Day 12:** dashboard, dependency prompt, conflict notifications and agent's advice.
 - **Day 13:** real test with two friends on three laptops. Fix what breaks.
 - **Day 14:** mini benchmark, demo video, README, X post.
 
@@ -265,7 +312,9 @@ Symbol-level claims, review and version control modes, checkpoints and undo, git
 - Three people sign in, one shares a project, two accept and install dependencies.
 - Three agents edit the same project at once, and all three folders end up identical.
 - Claims stop two agents from editing the same file.
+- Two agents change the same line anyway: both people get one notification, one of them picks, and all folders end up identical.
 - One agent records a decision, and another agent recalls and follows it.
+- Two people prompt "set up the project" at the same moment, and only one skeleton gets built; the other agent builds on it.
 - The merge engine and loop guard have passing tests.
 - A demo video and README are up.
 
@@ -319,7 +368,8 @@ The phases below are the full roadmap after the MVP ships.
 **Phase 7: The hackathon benchmark**
 
 - A small app spec that three agents can split up, 30 minutes per condition: (a) three separate copies merged by hand at the end, (b) git branches, (c) Relay in live mode without the context bank, (d) full Relay in live mode, (e) full Relay in review mode.
-- Measure: is there a working app at minute 30, features finished, time lost to setup and merging, duplicate work, broken-build minutes.
+- Measure: is there a working app at minute 30, features finished, time lost to setup and merging, duplicate work, broken-build minutes, total tokens used, and how often an agent did a teammate's task by mistake.
+- Compare full Relay with the prompt feed on and off, to check the feed improves results rather than distracting the agents.
 - Then run it for real at a mini hackathon and post the results.
 
 ## Key risks
@@ -330,6 +380,12 @@ The phases below are the full roadmap after the MVP ships.
 - **Half-finished cross-file changes in live mode.** Run status makes them visible right away. Review mode avoids them entirely.
 - **Storage costs.** Content-hash dedup, ignore lists, a file size cap, and a per-account quota.
 - **Agents skipping the tools.** The merge engine still protects against overwrites.
+- **Prompt privacy.** Prompts can contain secrets or half-formed thoughts. Scrub on the laptop before sending, show a clear banner, and let each person opt out.
+- **Context confusion and overload.** Injected teammate prompts can be mistaken for the agent's own task, and a crowded context makes agents worse. Quote and frame every prompt as information, stay silent when nothing is relevant, keep one line per item, and measure "did an agent do a teammate's task?" in the benchmark.
+- **Token cost of sharing.** Keep briefings deltas-only, relevant-only, and capped. Conflict advice only runs when someone clicks for it, on a small package. Measure total tokens in the benchmark.
+- **Notification buttons differ by OS.** Windows, macOS and Linux support buttons differently. If buttons aren't available, clicking the notification opens the conflict on the dashboard.
+- **Held files drift.** While a conflict is open, the holder's edits to that file don't sync. Keep notifications prompt and visible so conflicts get decided in minutes, not hours.
+- **Agents without hooks.** The MCP fallback depends on the agent following tool descriptions. Less reliable, so say which agents get full support.
 
 ## Ground rules for this build
 
@@ -340,7 +396,7 @@ The phases below are the full roadmap after the MVP ships.
 
 ## Verification
 
-- **Unit tests:** clean merges for non-overlapping edits, conflicts for overlapping ones, ordering of near-simultaneous saves, pull with unpublished local edits, publishing drafts, the loop guard, permission checks per role, claim overlap rules, the 50-simultaneous-claims race, and TTL expiry.
+- **Unit tests:** clean merges for non-overlapping edits, conflicts for overlapping ones, ordering of near-simultaneous saves, pull with unpublished local edits, publishing drafts, the loop guard, permission checks per role, claim overlap rules, the 50-simultaneous-claims race, TTL expiry, secret scrubbing, briefing deltas and token cap, the feed opt-out, the "project structure" claim race, a conflict keeps the first version live and holds the other, grouped notifications, either side resolving, and everyone being notified of the choice.
 - **Local integration test:** one server and three daemons in three folders, one per sync mode, driven by scripted edits. After everyone pulls and publishes, all three folders end up byte-identical.
 - **Sharing test:** invite an email, accept, confirm the download and the dependency prompt, then confirm that Viewers can't publish.
 - **Real-world test:** a 30-minute build with two friends on three laptops.
