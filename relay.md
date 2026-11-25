@@ -121,7 +121,8 @@ The CLI and background process: `relay login`, `relay upload`, `relay open <proj
 - **Sync engine.** Follows your two switches. It pushes or queues your saves, and applies or queues incoming changes.
 - **Loop guard.** Skips its own writes by content hash, so changes don't bounce back and forth.
 - **Offline queue.** Saves wait if wifi drops, then sync when you're back.
-- **Ignore list.** It never syncs `node_modules`, `.venv`, build folders, or `.env` files. Add more patterns in `.relayignore`. Secrets in `.env` stay on your laptop.
+- **File rules** (`relay_core/ignore.py`). Each file is sorted by kind: ignored (`node_modules`, `.venv`, build folders, logs; add more in `.relayignore`), text (merged), binary (images, audio, video: sent whole), big (over 10 MB: asks once "Sync it?" for the whole project), or too big (over the storage plan's per-file limit).
+- **`.env` sharing, on purpose only.** `.env` never syncs automatically. When it changes you're asked: share **keys only** (a blank copy, values never leave your laptop), **keys and values** (for teams sharing one set of API keys), or not now. Teammates choose to add the missing keys or replace theirs. Only a person's click shares, never an agent. See `relay_cli/env_share.md`.
 - **MCP server** for agents (official `mcp` Python SDK).
 - **Symbol parser** (`tree-sitter`) for symbol-level claims.
 
@@ -376,9 +377,9 @@ The phases below are the full roadmap after the MVP ships.
 
 - **Scope.** Accounts and sharing roughly double the work. Keep Phase 1 account-free so the hard part (sync) gets built and tested first.
 - **Sync bugs are sneaky.** Test the merge engine, loop guard, and mode switching before building on top.
-- **Security.** Running install commands from someone else's project. Always show and confirm them. Never sync `.env` files. Check roles on every request.
+- **Security.** Running install commands from someone else's project. Always show and confirm them. Never sync `.env` files automatically: share only on a person's click, encrypt shared values on the server, and never let an agent trigger it. Check roles on every request.
 - **Half-finished cross-file changes in live mode.** Run status makes them visible right away. Review mode avoids them entirely.
-- **Storage costs.** Content-hash dedup, ignore lists, a file size cap, and a per-account quota.
+- **Storage costs.** Content-hash dedup, ignore lists (including logs), asking before syncing anything over 10 MB, a hard per-file maximum, and a per-account quota. Not a blanket size cap, which would silently drop the datasets and videos teams need.
 - **Agents skipping the tools.** The merge engine still protects against overwrites.
 - **Prompt privacy.** Prompts can contain secrets or half-formed thoughts. Scrub on the laptop before sending, show a clear banner, and let each person opt out.
 - **Context confusion and overload.** Injected teammate prompts can be mistaken for the agent's own task, and a crowded context makes agents worse. Quote and frame every prompt as information, stay silent when nothing is relevant, keep one line per item, and measure "did an agent do a teammate's task?" in the benchmark.

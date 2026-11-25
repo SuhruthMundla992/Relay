@@ -38,6 +38,7 @@ For each project, the daemon keeps a hidden `.relay/` folder inside your project
 | `files.py` | Safe file writes: temp file + swap, line endings, path checks | MVP, written |
 | `offline_queue.py` | Holds saves while offline | MVP |
 | `deps.py` | Dependency detection and confirmed install | MVP |
+| `env_share.py` | Sharing `.env` on purpose: keys only, or keys and values | MVP |
 | `conflicts.py` | Conflict notifications, agent's advice, sending your choice | MVP |
 | `mcp_server.py` | Tools for coding agents | MVP |
 | `hooks.py` | Shares each prompt and prints the agent's briefing | MVP (Claude Code) |

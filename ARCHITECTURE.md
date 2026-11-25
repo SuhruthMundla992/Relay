@@ -31,7 +31,7 @@ relay/
 │   ├── schemas.py         Shapes of the data everyone passes around
 │   ├── merge.py           Three-way merge: the heart of Relay
 │   ├── hashing.py         Content fingerprints
-│   ├── ignore.py          Which files never sync
+│   ├── ignore.py          Sorts files: ignore, secret, text, binary, ask, too big
 │   ├── scrub.py           Removes secrets from prompts before sharing
 │   └── symbols.py         (later) Find functions and classes in code
 ├── relay_server/          The central server
@@ -65,6 +65,7 @@ relay/
 │   ├── files.py           Writes files safely (temp file, then swap)
 │   ├── offline_queue.py   Holds saves while wifi is down
 │   ├── deps.py            Detects dependencies, asks before installing
+│   ├── env_share.py       Shares .env only when a person clicks
 │   ├── conflicts.py       Conflict popups, agent's advice, your choice
 │   ├── mcp_server.py      The tools coding agents call
 │   ├── hooks.py           Runs on every prompt: shares it, prints the briefing

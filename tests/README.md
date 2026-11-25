@@ -17,6 +17,8 @@ uv run pytest
 | `conftest.py` | Shared setup for all tests | MVP |
 | `test_merge.py` | The three-way merge | MVP, write first |
 | `test_files.py` | Safe file writes | MVP, written |
+| `test_hashing.py` | Content fingerprints | MVP, written |
+| `test_ignore.py` | Sorting files: ignore, secret, text, binary, ask, too big | MVP, written |
 | `test_loop_guard.py` | The loop guard | MVP |
 | `test_sync_engine.py` | The daemon's decisions | MVP |
 | `test_claims.py` | Claim rules and races | MVP |

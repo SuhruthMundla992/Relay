@@ -29,6 +29,13 @@ Both on = live mode (the MVP). Share on, receive off = review mode. Both off = m
 - **The conflict is decided** (by you, your agent, or the other person): write the chosen version (telling loop_guard.py first), update the base, and un-hold the file. If you made more edits while it was held, merge them on top as a normal save.
 - **Never publish a file that contains conflict markers.** A safety check, in case someone pastes them in by hand.
 
+## By file kind (from `relay_core/ignore.py`)
+- `TEXT`: everything above.
+- `BINARY` (images, audio, video, big text): sent and received as a whole file. There's no merge: if both sides changed it, it's a conflict with only **Keep mine** / **Use theirs** (no agent's advice; it can't read a `.png`).
+- `ASK`: hold the file until someone answers "Sync it?". Then it's `BINARY` (or `IGNORE` for "Never").
+- `SECRET`: hand to `env_share.py`. Never published here.
+- `IGNORE` / `TOO_BIG`: nothing (`TOO_BIG` tells you once).
+
 ## Think about before coding (pseudocode first)
 - Your save and an incoming change for the same file arrive at once. Process events one at a time, using a **queue** (a line where items are handled in arrival order) per file or one for the whole daemon?
 - Switching modes mid-session (later): what happens to drafts and to Incoming?

@@ -13,7 +13,8 @@ Saves and loads file contents. Contents go in **object storage** (cheap cloud st
 ## What will go in it
 - `put(content: bytes) -> hash`, skipping the upload if that hash already exists.
 - `get(hash) -> bytes`
-- Quota checks: a per-account storage cap and a per-file size cap.
+- Quota checks: a per-account storage cap and a hard per-file maximum (the storage plan's limit; 50 MB for the MVP). Files between 10 MB and the maximum are allowed once the project said "Sync it" (see `relay_core/ignore.md`).
+- Shared `.env` files are **not** stored here. They're kept encrypted in their own table (see `relay_cli/env_share.md`).
 
 ## Think about before coding
 - For the MVP you could store blobs on local disk (or in Postgres) and swap in Supabase Storage later. Keep the interface (`put`, `get`) the same so nothing else has to change.
