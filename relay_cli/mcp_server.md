@@ -12,15 +12,20 @@ An **MCP server** is a small program the agent launches and talks to, usually ov
 | --- | --- | --- |
 | `start_session(task)` | Join the project's board with a task | Yes |
 | `get_board()` | See every session, task and claim | Yes |
+| `get_briefing()` | Get teammates' recent prompts, tasks and decisions since the last briefing | Yes |
 | `recall(targets)` | Read relevant plans and decisions before editing | Yes |
 | `claim(targets, intent)` | Reserve files | Yes |
 | `record(kind, summary, targets)` | Save a plan, decision or outcome | Yes |
 | `release(targets)` | Give claims back | Yes |
 | `end_session(summary)` | Finish and release everything | Yes |
+| `resolve_conflict(id, choice)` | Record the user's pick (`mine`, `theirs`, `advice`) after asking them | Yes |
 | `get_incoming()` | See changes waiting to be pulled | Later |
 | `get_notifications()` | Read warnings, e.g. "a function you call changed" | Later |
 
 Pulling and publishing are deliberately **not** agent tools: you decide what lands in your folder.
+
+## Fallback for the shared prompt feed
+Agents with a prompt hook (`hooks.md`) get briefings automatically. For agents without one, the tool descriptions do the work: `start_session(task)` says "pass the user's request as the task", and `get_briefing()` says "call this before starting any new piece of work". Both scrub text with `relay_core/scrub.py` before sending. This is less reliable than a hook, because it depends on the agent following instructions.
 
 ## Library
 The official `mcp` Python **SDK** (software development kit: a library for building on a platform). Its `FastMCP` helper turns ordinary Python functions into tools.

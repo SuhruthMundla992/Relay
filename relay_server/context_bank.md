@@ -18,6 +18,9 @@ Claims stop agents editing the same code. The context bank stops them making **c
 - `record(kind, summary, targets)`
 - `recall(targets)`: entries whose targets overlap what the agent is about to touch, plus every project-wide `decision`, trimmed to fit a **token budget** (a cap on how much text comes back; AI models read text as **tokens**, word-pieces, and have limited room).
 
+## Relationship to the shared prompt feed
+The context bank holds what agents *chose* to record (plans, decisions, outcomes), and it's kept forever so a teammate who joins next week can catch up. The prompt feed (`feed.py`) holds what people *asked* their agents, captured automatically. Each agent's briefing pulls from both.
+
 ## Later
 **Embedding search** with **pgvector**. An embedding turns text into a list of numbers so that similar meanings end up close together; pgvector lets Postgres search by that closeness. Then recall can find "auth decisions" even when the targets don't match.
 

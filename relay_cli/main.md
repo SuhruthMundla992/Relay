@@ -14,6 +14,9 @@ The CLI's **entry point** (where the program starts): it defines every `relay ..
 | `relay setup` | Detect dependencies and install them after you confirm | Yes |
 | `relay status` | Show mode, connection and pending changes | Yes |
 | `relay mcp` | Run the MCP server (your agent launches this) | Yes |
+| `relay connect claude` | Add Relay's MCP server and prompt hook to the project's Claude Code settings (shows the change and asks first) | Yes |
+| `relay hook prompt` | Run by the agent's hook on every prompt: share it and print the briefing (see `hooks.md`) | Yes |
+| `relay feed on/off` | Share your prompts with the project, or stop | Yes |
 | `relay mode live/review/manual` | Switch sync mode | Later (the MVP is live mode only) |
 | `relay pull` / `relay publish` | Bring in Incoming changes / publish your drafts | Later |
 | `relay export --git` | Export history as a git repo | Later |

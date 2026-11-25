@@ -38,6 +38,8 @@ uv run uvicorn relay_server.main:app --reload
 | `hub.py` | WebSocket fan-out | MVP |
 | `sessions.py` | Agent sessions, heartbeats, board | MVP |
 | `claims.py` | Leased claims | MVP (files) |
+| `conflicts.py` | Open, advise on, and resolve conflicts | MVP |
 | `context_bank.py` | Shared plans and decisions | MVP (simple) |
+| `feed.py` | Shared prompt feed and briefings | MVP |
 | `history.py` | Checkpoints, undo, git export | Later |
 | `pages.py` | Website HTML pages | MVP |

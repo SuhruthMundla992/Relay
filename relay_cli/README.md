@@ -12,6 +12,7 @@ Marks the folder as a Python **package** (an importable folder of code).
 ## How the pieces fit
 ```
 your agent --MCP--> mcp_server.py --> api_client.py --HTTP--> server
+your prompt --hook--> hooks.py --> scrub --> server feed; prints briefing back to the agent
 
 a file save --> watcher.py --> loop_guard.py --> sync_engine.py --> api_client.py
                                                        |              (or offline_queue.py)
@@ -34,7 +35,11 @@ For each project, the daemon keeps a hidden `.relay/` folder inside your project
 | `base_tracker.py` | Remembers each file's base version | MVP |
 | `loop_guard.py` | Ignores the daemon's own writes | MVP |
 | `sync_engine.py` | Decides what happens to each save and each incoming change | MVP (live mode) |
+| `files.py` | Safe file writes: temp file + swap, line endings, path checks | MVP, written |
 | `offline_queue.py` | Holds saves while offline | MVP |
 | `deps.py` | Dependency detection and confirmed install | MVP |
+| `env_share.py` | Sharing `.env` on purpose: keys only, or keys and values | MVP |
+| `conflicts.py` | Conflict notifications, agent's advice, sending your choice | MVP |
 | `mcp_server.py` | Tools for coding agents | MVP |
+| `hooks.py` | Shares each prompt and prints the agent's briefing | MVP (Claude Code) |
 | `local_api.py` | Local endpoint for a future VS Code extension | Later |
