@@ -1,1 +1,149 @@
-"""The daemon's local state on disk. See config.md."""
+"""The daemon's local state on disk. See config.md.
+
+State, not history: each file in .relay/ holds what is true right now, and
+every save overwrites it. Saves go through files.write_atomic, so a crash
+leaves the old version or the new one, never half of each.
+
+Only the running daemon writes state. A command run while the daemon is up
+(like `relay mode review`) asks the daemon to make the change instead.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import os
+import secrets
+import time
+from pathlib import Path
+from typing import Any
+
+from relay_cli.files import STATE_DIR, write_atomic
+
+log = logging.getLogger(__name__)
+
+LOGIN_FILE = "login.json"
+DAEMON_FILE = "daemon.json"
+
+
+class DaemonAlreadyRunning(Exception):
+    """Another daemon is already running for this project folder."""
+
+
+# --- Project state: <project>/.relay/<name> ---
+
+def load(project_root: Path, name: str, default: Any) -> Any:
+    """Read one state file. Missing gives `default`; damaged gives `default` plus a warning."""
+    path = _state_path(project_root, name)
+    if not path.exists():
+        return copy.deepcopy(default)  # a fresh copy, so callers can't change the default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:  # broken JSON, or bytes that aren't UTF-8
+        broken = path.with_name(f"{name}.broken-{int(time.time())}")
+        path.replace(broken)  # keep it for debugging
+        log.warning("Relay's saved state in %s was damaged; kept a copy as %s and started fresh.", name, broken.name)
+        return copy.deepcopy(default)
+
+
+def save(project_root: Path, name: str, data: Any) -> None:
+    """Write one state file, replacing what was there."""
+    _write_json(project_root, _state_path(project_root, name), data)
+
+
+# --- Login: ~/.relay/login.json, one per laptop ---
+
+def load_login(home: Path | None = None) -> dict | None:
+    """Your token and server URL, or None if you haven't logged in."""
+    home = home or Path.home()
+    return load(home, LOGIN_FILE, None)
+
+
+def save_login(token: str, server_url: str, home: Path | None = None) -> None:
+    home = home or Path.home()
+    path = _state_path(home, LOGIN_FILE)
+    _write_json(home, path, {"token": token, "server_url": server_url})
+    try:
+        os.chmod(path, 0o600)  # readable only by you (macOS/Linux; Windows home folders are private already)
+    except OSError:
+        pass
+
+
+# --- One daemon per folder ---
+
+def running_daemon(project_root: Path) -> dict | None:
+    """{pid, port, token} of the daemon running for this folder, or None."""
+    info = load(project_root, DAEMON_FILE, None)
+    if info and _pid_alive(info.get("pid", -1)):
+        return info
+    return None  # not running, or a leftover from a crash
+
+
+def claim_daemon(project_root: Path, port: int) -> str:
+    """Call once when the daemon starts. Returns a token commands must send it."""
+    if running_daemon(project_root):
+        raise DaemonAlreadyRunning("Relay is already running for this folder")
+    token = secrets.token_hex(16)  # so other programs on the laptop can't send it commands
+    save(project_root, DAEMON_FILE, {"pid": os.getpid(), "port": port, "token": token})
+    return token
+
+
+def release_daemon(project_root: Path) -> None:
+    """Call when the daemon stops cleanly."""
+    _state_path(project_root, DAEMON_FILE).unlink(missing_ok=True)
+
+
+# --- Helpers ---
+
+def _state_path(root: Path, name: str) -> Path:
+    if not name or "/" in name or "\\" in name or name.startswith("."):
+        raise ValueError(f"not a state file name: {name!r}")
+    return root / STATE_DIR / name
+
+
+def _write_json(root: Path, path: Path, data: Any) -> None:
+    text = json.dumps(data, indent=2, sort_keys=True) + "\n"  # readable, and the same order every time
+    write_atomic(root, path, text.encode("utf-8"))
+
+
+def _pid_alive(pid: int) -> bool:
+    """Is a process with this id still running?"""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        return _pid_alive_windows(pid)
+    try:
+        os.kill(pid, 0)  # signal 0 only checks; it doesn't stop the process (on macOS/Linux)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # it exists, it just belongs to someone else
+    return True
+
+
+def _pid_alive_windows(pid: int) -> bool:
+    # On Windows, os.kill(pid, 0) would actually END the process, so ask Windows directly.
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED  # exists, but not ours
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
