@@ -23,8 +23,10 @@ uv run pytest
 | `test_config.py` | The daemon's state files, login, one daemon per folder | MVP, written |
 | `test_base_tracker.py` | Base versions, the base cache, the startup scan | MVP, written |
 | `test_loop_guard.py` | The loop guard | MVP, written |
+| `test_schemas.py` | The messages between daemon and server | MVP, first group written |
 | `test_watcher.py` | Turning messy file events into one report per file | MVP, written |
-| `test_sync_engine.py` | The daemon's decisions | MVP |
+| `test_sync_engine.py` | The daemon's decisions, two laptops against a fake server | MVP, written |
+| `fake_server.py` | An in-memory server that follows the publish contract and really merges | MVP, written |
 | `test_claims.py` | Claim rules and races | MVP |
 | `test_conflicts.py` | Holding, notifying, resolving conflicts | MVP |
 | `test_permissions.py` | Role checks | MVP |

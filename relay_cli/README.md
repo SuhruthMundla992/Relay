@@ -34,7 +34,7 @@ For each project, the daemon keeps a hidden `.relay/` folder inside your project
 | `watcher.py` | Notices file saves | MVP, written |
 | `base_tracker.py` | Remembers each file's base version | MVP, written |
 | `loop_guard.py` | Ignores the daemon's own writes | MVP, written |
-| `sync_engine.py` | Decides what happens to each save and each incoming change | MVP (live mode) |
+| `sync_engine.py` | Decides what happens to each save and each incoming change | MVP (live mode), written |
 | `files.py` | Safe file writes: temp file + swap, line endings, path checks | MVP, written |
 | `offline_queue.py` | Holds saves while offline | MVP |
 | `deps.py` | Dependency detection and confirmed install | MVP |

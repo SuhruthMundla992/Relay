@@ -214,17 +214,18 @@ class Watcher:
         if result is not None:
             self._report(result)
 
-    def check(self, rel: str) -> Report | None:
+    def check(self, rel: str, skip_own_writes: bool = True) -> Report | None:
         """What's true on disk for this path right now, or None if there's nothing to report.
 
-        Also used by sync_engine after the startup scan. Raises OSError if the
-        file can't be read (locked).
+        Also used by sync_engine, with skip_own_writes=False: a plain look that
+        leaves the loop guard's notes alone. Raises OSError if the file can't
+        be read (locked).
         """
         file = self._root / rel
         if file.is_symlink():
             return None  # links could point outside the project: never followed
         if not file.is_file():
-            if self._loop_guard.is_own_write(rel, None):
+            if skip_own_writes and self._loop_guard.is_own_write(rel, None):
                 return None  # we deleted it ourselves
             return Gone(rel) if self._bases.get(rel) is not None else None  # else: a temp file came and went
 
@@ -239,7 +240,7 @@ class Watcher:
             data = head + f.read()
 
         content_hash = hash_bytes(data)
-        if self._loop_guard.is_own_write(rel, content_hash):
+        if skip_own_writes and self._loop_guard.is_own_write(rel, content_hash):
             return None  # the echo of a write we made
         return Changed(rel, decision, content_hash, data)
 
