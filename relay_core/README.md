@@ -12,7 +12,7 @@ Nothing here imports from `relay_server` or `relay_cli`. Those two import from h
 ## Files
 | File | Purpose | Status |
 | --- | --- | --- |
-| `schemas.py` | Shapes of the data passed between server and daemon | MVP |
+| `schemas.py` | Shapes of the data passed between server and daemon | MVP, first group written |
 | `merge.py` | Three-way merge engine | MVP, build first |
 | `hashing.py` | Content fingerprints | MVP |
 | `ignore.py` | Sorts files: ignore, secret, text, binary, ask, too big | MVP |

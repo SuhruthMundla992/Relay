@@ -1,1 +1,230 @@
-"""Data shapes shared by the server and the daemon. See schemas.md."""
+"""Data shapes shared by the server and the daemon. See schemas.md.
+
+Every message between them is defined once, here, and imported on both sides,
+so the two can't drift apart. No logic and no imports from the rest of Relay:
+this file only describes data.
+
+This is the first group, for the sync milestone: projects, publishing, catching
+up, and the change events. Sessions, claims, the feed and .env sharing are
+added as those features are built.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
+
+
+class Message(BaseModel):
+    """The base for every schema.
+
+    frozen: a message can't be changed after it's made (no accidental edits).
+    bytes fields stay raw bytes in Python, and become base64 text only in JSON
+    (JSON can't carry raw bytes). Unknown fields are ignored, so an older
+    daemon still understands a newer server that added a field.
+    """
+
+    model_config = ConfigDict(frozen=True, ser_json_bytes="base64", val_json_bytes="base64")
+
+
+Hash = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]  # a hash_bytes() result
+ChangeKind = Literal["write", "delete"]
+
+
+# --- Shared building blocks ---
+
+class Person(Message):
+    name: str
+    agent: str | None = None  # "Claude Code", "Cursor"; None for a person editing by hand
+
+
+class FileEntry(Message):
+    path: str
+    hash: Hash
+    size: int = Field(ge=0)
+
+
+# --- Projects and joining (project codes for the MVP, no accounts) ---
+
+class ProjectCreate(Message):
+    """POST /projects"""
+
+    name: str = Field(min_length=1, max_length=100)
+    your_name: str = Field(min_length=1, max_length=50)
+
+
+class JoinRequest(Message):
+    """POST /join"""
+
+    code: str = Field(min_length=4, max_length=12)
+    your_name: str = Field(min_length=1, max_length=50)
+
+
+class ProjectJoined(Message):
+    """Reply to create and join. Keep device_token secret: it's this laptop's key."""
+
+    project_id: UUID
+    code: str
+    device_token: str
+    version: int = Field(ge=0)
+
+
+class ProjectInfo(Message):
+    """GET /projects/{id}"""
+
+    id: UUID
+    name: str
+    code: str
+    version: int = Field(ge=0)
+    members: list[Person]
+
+
+class FileList(Message):
+    """GET /projects/{id}/files: every file at the current version."""
+
+    version: int = Field(ge=0)
+    files: list[FileEntry]
+
+
+# --- Publishing a change ---
+
+class PublishChange(Message):
+    """POST /projects/{id}/publish"""
+
+    request_id: UUID  # new per publish; a retry reuses it, so the server never merges twice
+    path: str  # "src/app.py", always "/". The server checks it (Failed: bad_path).
+    kind: ChangeKind
+    base_version: int | None = Field(ge=0)  # None for a brand-new file
+    content: bytes | None  # text normalized to "\n"; None for a delete
+    content_hash: Hash | None
+    session_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def _content_matches_kind(self) -> PublishChange:
+        if self.kind == "write" and (self.content is None or self.content_hash is None):
+            raise ValueError("a write needs content and content_hash")
+        if self.kind == "delete" and (self.content is not None or self.content_hash is not None):
+            raise ValueError("a delete has no content")
+        if self.kind == "delete" and self.base_version is None:
+            raise ValueError("can't delete a file that was never synced (no base_version)")
+        return self
+
+
+class Accepted(Message):
+    """It's in main."""
+
+    status: Literal["accepted"] = "accepted"
+    version: int = Field(ge=1)  # the version your change became: your new base
+    summary: str  # "No one else had changed it." / "Merged with Sam's change to lines 40-52 (login())."
+    merged_content: bytes | None = None  # set only if the server merged in someone else's change
+
+
+class ConflictRegion(Message):
+    """One spot both sides changed differently (from merge.py's Conflict)."""
+
+    start_line: int = Field(ge=1)
+    regarding: str | None = None  # "login()", when we can tell
+    base: str
+    mine: str
+    theirs: str
+
+
+class Conflict(Message):
+    """Both changed the same lines. Main is NOT changed: the first to arrive stays live."""
+
+    status: Literal["conflict"] = "conflict"
+    conflict_id: UUID
+    live_version: int = Field(ge=1)
+    other: Person  # who made the live change
+    regions: list[ConflictRegion] = Field(min_length=1)
+    summary: str  # "You and Sam both changed login() (lines 40-44)."
+
+
+class FailReason(str, Enum):
+    NOT_ALLOWED = "not_allowed"  # your role can't publish
+    TOO_BIG = "too_big"
+    BAD_PATH = "bad_path"  # outside the project, or inside .relay/
+    BAD_CONTENT = "bad_content"  # content_hash didn't match the content
+    UNKNOWN_BASE = "unknown_base"  # a base_version the server doesn't have
+    FILE_HELD = "file_held"  # this file already has an open conflict
+    SERVER_ERROR = "server_error"  # the only one worth retrying
+
+
+class Failed(Message):
+    """Not merged, and not because of a conflict."""
+
+    status: Literal["failed"] = "failed"
+    reason: FailReason
+    retryable: bool
+    message: str  # a sentence for the person
+
+    @model_validator(mode="after")
+    def _only_server_errors_retry(self) -> Failed:
+        if self.retryable != (self.reason is FailReason.SERVER_ERROR):
+            raise ValueError("only server_error is retryable")
+        return self
+
+
+# The reply to a publish is exactly one of the three, told apart by `status`.
+PublishResult = Annotated[Accepted | Conflict | Failed, Field(discriminator="status")]
+
+
+# --- Live pushes: WS /ws/projects/{id} (server -> daemon only) ---
+
+class ChangePublished(Message):
+    """A publish was accepted. Carries the hash, not the content: fetch /blobs/{hash} if needed."""
+
+    type: Literal["change_published"] = "change_published"
+    version: int = Field(ge=1)
+    path: str
+    kind: ChangeKind
+    content_hash: Hash | None  # None for a delete
+    author: Person
+    summary: str
+
+    @model_validator(mode="after")
+    def _hash_matches_kind(self) -> ChangePublished:
+        if (self.kind == "write") != (self.content_hash is not None):
+            raise ValueError("a write has a content_hash and a delete doesn't")
+        return self
+
+
+class ConflictOpened(Message):
+    type: Literal["conflict_opened"] = "conflict_opened"
+    conflict_id: UUID
+    path: str
+    regions: list[ConflictRegion] = Field(min_length=1)
+    between: list[Person] = Field(min_length=2, max_length=2)
+
+
+class ConflictResolved(Message):
+    type: Literal["conflict_resolved"] = "conflict_resolved"
+    conflict_id: UUID
+    path: str
+    choice: Literal["mine", "theirs", "combined"]
+    resolved_by: Person
+    version: int = Field(ge=1)  # the version the decision became
+    content_hash: Hash | None  # the decided content, to fetch; None if the decision deletes the file
+
+
+# Anything the server pushes, told apart by `type`. More events are added with their features.
+ServerEvent = Annotated[ChangePublished | ConflictOpened | ConflictResolved, Field(discriminator="type")]
+
+
+# --- Catching up ---
+
+class ChangesSince(Message):
+    """GET /projects/{id}/changes?since=N. The same shape as the live push, so one code path handles both."""
+
+    current_version: int = Field(ge=0)
+    changes: list[ChangePublished]
+
+
+# --- Reading the unions from JSON ---
+# A union isn't a class, so it has no .model_validate_json(). These do the same job.
+
+publish_result = TypeAdapter(PublishResult)
+server_event = TypeAdapter(ServerEvent)
