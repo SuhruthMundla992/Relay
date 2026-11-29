@@ -28,13 +28,13 @@ For each project, the daemon keeps a hidden `.relay/` folder inside your project
 | File | Purpose | Status |
 | --- | --- | --- |
 | `main.py` | The `relay` commands | MVP |
-| `config.py` | Local state on disk | MVP |
+| `config.py` | Local state on disk | MVP, written |
 | `api_client.py` | HTTP requests to the server | MVP |
 | `ws_client.py` | Live WebSocket connection | MVP |
-| `watcher.py` | Notices file saves | MVP |
-| `base_tracker.py` | Remembers each file's base version | MVP |
-| `loop_guard.py` | Ignores the daemon's own writes | MVP |
-| `sync_engine.py` | Decides what happens to each save and each incoming change | MVP (live mode) |
+| `watcher.py` | Notices file saves | MVP, written |
+| `base_tracker.py` | Remembers each file's base version | MVP, written |
+| `loop_guard.py` | Ignores the daemon's own writes | MVP, written |
+| `sync_engine.py` | Decides what happens to each save and each incoming change | MVP (live mode), written |
 | `files.py` | Safe file writes: temp file + swap, line endings, path checks | MVP, written |
 | `offline_queue.py` | Holds saves while offline | MVP |
 | `deps.py` | Dependency detection and confirmed install | MVP |

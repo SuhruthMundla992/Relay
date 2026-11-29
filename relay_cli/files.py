@@ -3,7 +3,7 @@
 How sync_engine uses it:
     target = project_path(root, "src/app.py")   # 1. a safe path inside the project
     data = encode_for_disk(target, merged_text)  # 2. the exact bytes to write
-    loop_guard.expect(target, hash_of(data))     # 3. "this next write is mine"
+    loop_guard.expect_write("src/app.py", hash_bytes(data))  # 3. "this next write is mine"
     write_atomic(root, target, data)             # 4. swap it into place
 """
 
