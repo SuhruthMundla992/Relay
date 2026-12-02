@@ -1,4 +1,4 @@
-"""Checks who is making each request. See auth.md."""
+"""Checks who is making each request. See plan/relay_server/auth.md."""
 
 import hashlib
 import logging

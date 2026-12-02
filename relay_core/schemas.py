@@ -1,4 +1,4 @@
-"""Data shapes shared by the server and the daemon. See schemas.md.
+"""Data shapes shared by the server and the daemon. See plan/relay_core/schemas.md.
 
 Every message between them is defined once, here, and imported on both sides,
 so the two can't drift apart. No logic and no imports from the rest of Relay:
@@ -208,6 +208,27 @@ class ConflictResolved(Message):
     resolved_by: Person
     version: int = Field(ge=1)  # the version the decision became
     content_hash: Hash | None  # the decided content, to fetch; None if the decision deletes the file
+
+
+class ResolveConflict(Message):
+    """POST /projects/{id}/conflicts/{id}/resolve"""
+
+    choice: Literal["mine", "theirs", "combined"]  # mine: the waiting file. theirs: the live one.
+    content: bytes | None = None  # only for "combined"
+    content_hash: Hash | None = None
+
+    @model_validator(mode="after")
+    def _content_only_for_combined(self) -> ResolveConflict:
+        wanted = self.choice == "combined"
+        if (self.content is not None) != wanted or (self.content_hash is not None) != wanted:
+            raise ValueError("combined needs content and content_hash; mine and theirs have neither")
+        return self
+
+
+class ConflictState(Message):
+    """GET /projects/{id}/conflicts/{id}: for a laptop that may have missed the decision."""
+
+    resolved: ConflictResolved | None  # None while it's still open
 
 
 # Anything the server pushes, told apart by `type`. More events are added with their features.

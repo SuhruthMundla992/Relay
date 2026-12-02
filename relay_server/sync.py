@@ -1,4 +1,4 @@
-"""Publish and pull: ordered three-way merging into the main version. See sync.md.
+"""Publish and pull: ordered three-way merging into the main version. See plan/relay_server/sync.md.
 
 One writer per project: every publish runs in one transaction that starts with
 `SELECT ... FOR UPDATE` on the project's row. A second publish to the same
@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from relay_core.hashing import hash_bytes
 from relay_core.ignore import ALWAYS_IGNORED_DIRS, HARD_MAX, is_text
@@ -45,6 +45,7 @@ from relay_server.db import Database
 log = logging.getLogger(__name__)
 
 CATCH_UP_LIMIT = 1000  # changes per catch-up reply; a daemon further behind just asks again
+MAX_VERSION = 2**31 - 1  # the biggest number a Postgres integer holds
 
 Broadcast = Callable[[UUID, ServerEvent], Awaitable[None]]
 
@@ -74,7 +75,7 @@ def judge(base: bytes | None, mine: bytes | None, theirs: bytes | None) -> Accep
         return Accept(mine, merged=False)  # a new file, or re-created after a delete
     if base is None or mine is None or theirs is None:
         return Clash([_whole_file(base, mine, theirs)])  # delete vs edit, or two new files
-    if not (is_text(base) and is_text(mine) and is_text(theirs)):
+    if not (_mergeable(base) and _mergeable(mine) and _mergeable(theirs)):
         return Clash([_whole_file(base, mine, theirs)])  # binary: Keep mine / Use theirs
     result = merge(base.decode("utf-8"), mine.decode("utf-8"), theirs.decode("utf-8"))
     if not result.clean:
@@ -86,6 +87,11 @@ def judge(base: bytes | None, mine: bytes | None, theirs: bytes | None) -> Accep
     return Accept(merged, merged=merged != mine)
 
 
+def _mergeable(content: bytes) -> bool:
+    # is_text only looks for null bytes near the start, and Postgres text can't hold any.
+    return b"\x00" not in content and is_text(content)
+
+
 def _whole_file(base, mine, theirs) -> ConflictRegion:
     return ConflictRegion(start_line=1, base=_show(base), mine=_show(mine), theirs=_show(theirs))
 
@@ -93,7 +99,7 @@ def _whole_file(base, mine, theirs) -> ConflictRegion:
 def _show(content: bytes | None) -> str:
     if content is None:
         return "(no file)"
-    if not is_text(content):
+    if not _mergeable(content):
         return f"(binary file, {len(content)} bytes)"
     return content.decode("utf-8")
 
@@ -101,6 +107,8 @@ def _show(content: bytes | None) -> str:
 def valid_path(path: str) -> bool:
     """A relative path inside the project, written with "/", and not in .relay/ or .git/."""
     if not path or len(path) > 1024 or path.startswith("/") or "\\" in path or ":" in path:
+        return False
+    if not path.isprintable():  # no null bytes, newlines or other invisible characters
         return False
     parts = path.split("/")
     if any(part in ("", ".", "..") for part in parts):
@@ -168,13 +176,13 @@ async def _decide(tx, project_id: UUID, member: Member, change: PublishChange, c
         return _failed(FailReason.FILE_HELD, f"{path} has an open conflict; it will sync once that's decided."), None
 
     latest = await tx.fetchrow(
-        """SELECT c.version, c.hash, m.name AS author FROM changes c JOIN members m ON m.id = c.author
+        """SELECT c.version, c.hash, c.author AS author_id, m.name AS author FROM changes c JOIN members m ON m.id = c.author
            WHERE c.project_id = $1 AND c.path = $2 ORDER BY c.version DESC LIMIT 1""",
         project_id, path)
 
     if latest is None or latest["version"] <= (change.base_version or 0):
         # Nobody else has touched this file since your base: take it as it is.
-        return await _accept(tx, project_id, member, path, change.content, current,
+        return await accept(tx, project_id, member, path, change.content, current,
                              merged=False, summary="No one else had changed it.")
 
     base = await _content_at(tx, project_id, path, change.base_version)
@@ -188,13 +196,16 @@ async def _decide(tx, project_id: UUID, member: Member, change: PublishChange, c
             project_id, path, change.base_version or 0, member.id)
         names = " and ".join(sorted(r["name"] for r in others)) or "someone"
         summary = f"Merged with {names}'s change." if verdict.merged else "No conflict with the newer version."
-        return await _accept(tx, project_id, member, path, verdict.content, current,
+        return await accept(tx, project_id, member, path, verdict.content, current,
                              merged=verdict.merged, summary=summary)
 
+    # Keep the whole waiting file, so "keep mine" can use it later.
+    held_hash = await storage.put(tx, project_id, change.content) if change.content is not None else None
     conflict_id = await tx.fetchval(
-        """INSERT INTO conflicts (project_id, path, status, live_version, held_by, regions)
-           VALUES ($1, $2, 'open', $3, $4, $5::jsonb) RETURNING id""",
-        project_id, path, latest["version"], member.id,
+        """INSERT INTO conflicts (project_id, path, live_version, live_author, held_by, base_version,
+                                  held_hash, regions)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb) RETURNING id""",
+        project_id, path, latest["version"], latest["author_id"], member.id, change.base_version, held_hash,
         "[" + ",".join(r.model_dump_json() for r in verdict.regions) + "]")
     other = Person(name=latest["author"])
     reply = Conflict(conflict_id=conflict_id, live_version=latest["version"], other=other,
@@ -204,7 +215,7 @@ async def _decide(tx, project_id: UUID, member: Member, change: PublishChange, c
     return reply, event
 
 
-async def _accept(tx, project_id, member, path, content, current, merged, summary):
+async def accept(tx, project_id, member, path, content, current, merged, summary):
     version = current + 1
     await tx.execute("UPDATE projects SET current_version = $2 WHERE id = $1", project_id, version)
     content_hash = None
@@ -289,7 +300,7 @@ async def publish_route(
 
 @router.get("/projects/{project_id}/changes")
 async def changes_route(
-    project_id: UUID, request: Request, since: int = 0, member: Member = Depends(project_member)
+    project_id: UUID, request: Request, since: int = Query(0, ge=0, le=MAX_VERSION), member: Member = Depends(project_member)
 ) -> ChangesSince:
     return await changes_since(request.app.state.db, project_id, member, since)
 
