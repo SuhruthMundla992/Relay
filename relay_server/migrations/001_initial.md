@@ -25,10 +25,37 @@ The SQL that creates Relay's tables. It's based on the data model in `relay.md`.
 
 `token_hash`: store a hash of each device's token, never the token itself, the same way passwords are stored. If the database leaks, the tokens don't.
 
+## For the sync milestone: the first tables
+Only what sync needs. Sessions, claims, the feed and accounts come in later migrations (`002_...`), as each feature is built.
+
+```
+CREATE SCHEMA IF NOT EXISTS relay;     # every table below lives in it (see db.md)
+projects(id uuid PK, name text, code text UNIQUE, current_version int DEFAULT 0, created_at timestamptz)
+members(id uuid PK, project_id uuid -> projects ON DELETE CASCADE, name text, joined_at timestamptz)
+devices(id uuid PK, member_id uuid -> members ON DELETE CASCADE, token_hash text UNIQUE, created_at)
+blobs(project_id uuid -> projects ON DELETE CASCADE, hash text, content bytea, size int,
+      PRIMARY KEY (project_id, hash))           # separate per project (see storage.md)
+changes(project_id uuid -> projects ON DELETE CASCADE, version int, path text, kind text ('write'|'delete'),
+        hash text NULL (NULL for a delete), (project_id, hash) -> blobs, author uuid -> members, summary text, created_at,
+        PRIMARY KEY (project_id, version))
+    INDEX changes(project_id, path, version)          # "newest change for this path"
+publish_replies(request_id uuid PK, project_id uuid -> projects ON DELETE CASCADE, reply jsonb, created_at)
+conflicts(id uuid PK, project_id uuid -> projects ON DELETE CASCADE, path text, status text ('open'|'resolved'),
+          live_version int, held_by uuid -> members, regions jsonb, choice text NULL,
+          resolved_by uuid NULL -> members, created_at, resolved_at NULL)
+    UNIQUE INDEX one open conflict per (project_id, path) WHERE status = 'open'
+```
+- `changes` **is** the version history; there's no separate `file_versions` table (see `sync.md`, Decisions).
+- `members` replaces `users` + `shares` until accounts exist.
+- **ON DELETE CASCADE:** deleting a project deletes its members, devices, changes, replies and conflicts with it.
+- **"One open conflict per file"** is enforced by the database itself (a partial unique index), not just by code.
+
 ## Decisions
 | Question | Decision | Why |
 | --- | --- | --- |
 | **Primary keys** (the column that uniquely identifies each row): UUIDs or counting numbers? | **UUIDs** (long random IDs), made by Postgres with `id uuid PRIMARY KEY DEFAULT gen_random_uuid()` | They appear in URLs (`/projects/{id}/...`) and share links, so they mustn't be guessable or reveal how many projects exist. The permission check is still what actually protects a project. |
+| Which schema? | **`relay`**, not `public` | Supabase's web API exposes `public`; `relay` is unreachable from it, so no table can be exposed by forgetting Row Level Security. Details in `db.md`. |
+| Blobs shared across projects? | **No, separate per project**: key `(project_id, hash)` | Isolation is built into every lookup, nothing leaks about other projects, and deleting a project cascades. Details in `storage.md`. |
 | Version numbers too? | **No, those stay integers** (`projects.current_version`, `changes.project_version`) | They're an order ("changes since 17"), not an identity. They only mean something inside one project. |
 
 ## Think about before coding
