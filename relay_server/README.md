@@ -52,6 +52,9 @@ uv run uvicorn relay_server.main:app --reload
 - [x] Test `sync.py`, and run `db.py`, `storage.py` and `sync.py` on a real database.
 - [ ] Make `tests/fake_server.py` use `judge` from `sync.py`.
 - [x] Write `conflicts.py`, and handle decisions missed while offline.
-- [ ] Write `config.py`, `projects.py`, `hub.py` and `main.py`.
+- [x] Write `config.py`.
+- [x] Write `projects.py` (plain codes, for testing).
+- [ ] Write `hub.py` and `main.py`.
+- [ ] Add Google sign-in and owner approval (the plan is in `plan/relay_server/projects.md`).
 - [ ] Connect the daemon: `api_client.py`, `ws_client.py` and the `relay` commands.
 - [ ] Fix the old `env_share` and `offline_queue` rows in `relay_cli/README.md`.
