@@ -1,6 +1,6 @@
-"""An in-memory stand-in for the Relay server, for daemon tests. See fake_server.md.
+"""An in-memory stand-in for the Relay server, for daemon tests. See plan/tests/fake_server.md.
 
-It follows the publish contract in relay_core/schemas.md and really merges
+It follows the publish contract in plan/relay_core/schemas.md and really merges
 (with relay_core/merge.py), so tests can run several laptops against it.
 The real server (relay_server/sync.py) must behave the same way.
 """
@@ -19,6 +19,7 @@ from relay_core.schemas import (
     Conflict,
     ConflictRegion,
     ConflictResolved,
+    ConflictState,
     Failed,
     Person,
     PublishChange,
@@ -38,6 +39,8 @@ class FakeServer:
         self.fail_next: Failed | None = None
         self.during_publish = None  # a callback run mid-publish, to test timing
         self.lose_next_reply = False
+        self.asked = 0  # how often a laptop asked about a conflict
+        self.page = 1000  # changes per catch-up reply
 
     def client(self, name: str) -> "Client":
         return Client(self, Person(name=name, agent="Claude Code"))
@@ -120,7 +123,8 @@ class FakeServer:
 
     def _conflict(self, path, base, mine, theirs, author, regions=()):
         conflict_id = uuid.uuid4()
-        live = self.events[-1].author if self.events else author
+        live = next((e.author for e in reversed(self.events)
+                     if isinstance(e, ChangePublished) and e.path == path), author)
         self.conflicts[conflict_id] = {"path": path, "open": True, "held_by": author}
         text = lambda b: "" if b is None else b.decode(errors="replace")  # noqa: E731
         found = [ConflictRegion(start_line=r.line, base=r.base, mine=r.mine, theirs=r.theirs) for r in regions]
@@ -135,14 +139,23 @@ class FakeServer:
         conflict["open"] = False
         path = conflict["path"]
         self._accept(path, content, by, merged=False, summary=f"{by.name} decided the conflict in {path}.")
-        self.events.append(ConflictResolved(
+        conflict["resolved"] = ConflictResolved(
             conflict_id=conflict_id, path=path, choice=choice, resolved_by=by, version=self.version,
-            content_hash=None if content is None else hash_bytes(content)))
+            content_hash=None if content is None else hash_bytes(content))
+        self.events.append(conflict["resolved"])
+
+    async def conflict(self, conflict_id: uuid.UUID) -> ConflictState | None:
+        if self.offline:
+            raise Offline()
+        self.asked += 1
+        found = self.conflicts.get(conflict_id)
+        return ConflictState(resolved=found.get("resolved")) if found else None
 
     async def changes_since(self, version: int) -> ChangesSince:
         if self.offline:
             raise Offline()
         changes = [e for e in self.events if isinstance(e, ChangePublished) and e.version > version]
+        changes = changes[: self.page]
         return ChangesSince(current_version=self.version, changes=changes)
 
     async def fetch(self, content_hash: str) -> bytes:
@@ -160,6 +173,9 @@ class Client:
 
     async def publish(self, change):
         return await self.server.publish(change, self.me)
+
+    async def conflict(self, conflict_id):
+        return await self.server.conflict(conflict_id)
 
     async def changes_since(self, version):
         return await self.server.changes_since(version)

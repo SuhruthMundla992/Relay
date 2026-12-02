@@ -1,4 +1,4 @@
-"""The daemon's decision-maker. See sync_engine.md.
+"""The daemon's decision-maker. See plan/relay_cli/sync_engine.md.
 
 Everything that happens (your saves, teammates' changes, timer ticks) goes
 into one queue, and one worker handles them strictly in order, so nothing
@@ -38,6 +38,7 @@ from relay_core.schemas import (
     ChangesSince,
     Conflict,
     ConflictResolved,
+    ConflictState,
     Failed,
     FailReason,
     PublishChange,
@@ -50,6 +51,7 @@ PUBLISH_DELAY = 1.5  # publish once a file has been quiet this long
 MAX_PUBLISH_WAIT = 10.0  # ...or this long after its first save, whatever happens
 TIMEOUT = 10.0  # per server call; after this it counts as offline
 TICK = 0.1
+HELD_CHECK = 30.0  # while a file is held, ask this often whether it's been decided
 
 HELD_FILE = "held.json"
 UNSENT_FILE = "queue.json"
@@ -68,6 +70,7 @@ class Server(Protocol):
     async def publish(self, change: PublishChange) -> PublishResult: ...
     async def changes_since(self, version: int) -> ChangesSince: ...
     async def fetch(self, content_hash: str) -> bytes: ...
+    async def conflict(self, conflict_id: uuid.UUID) -> ConflictState | None: ...  # None: no such conflict
 
 
 # Events that aren't reports from the watcher or messages from the server.
@@ -112,6 +115,7 @@ class SyncEngine:
         self._held: dict[str, dict] = config.load(self._root, HELD_FILE, {})
         self._unsent: dict[str, dict] = config.load(self._root, UNSENT_FILE, {})
         self._seen: int = config.load(self._root, SYNC_FILE, {"seen": 0}).get("seen", 0)
+        self._held_checked = clock()
         self._told: set[tuple[str, str]] = set()  # (path, what) we've already told the person once
 
     # --- Putting events in ---
@@ -157,11 +161,14 @@ class SyncEngine:
                 self.on_save(event)
             case Tick():
                 await self.publish_due()
+                if self._held and self._clock() - self._held_checked >= HELD_CHECK:
+                    await self.check_held()
             case ChangePublished():
                 await self.on_incoming(event)
             case ConflictResolved():
                 await self.on_resolved(event)
             case Reconnected():
+                await self.check_held()
                 await self.catch_up()
                 await self.retry_unsent()
             case Stop():
@@ -268,6 +275,7 @@ class SyncEngine:
 
     def _accepted(self, path: str, change: PublishChange, reply: Accepted) -> None:
         self._told.discard((path, "failed"))
+        self._told.discard((path, "held"))
         if change.kind == "delete":
             self._bases.remove(path)
             return
@@ -312,7 +320,10 @@ class SyncEngine:
             self._unsent[path] = {"request_id": str(change.request_id), "content_hash": change.content_hash}
             self._save_unsent()
         elif reply.reason is FailReason.FILE_HELD:
-            self._hold(path, None, f"{path} has an open conflict; your edits stay on your laptop until it's decided.")
+            # Someone else's conflict, or an earlier one of yours. The server hasn't taken these edits.
+            self._hold(path, None)
+            self._tell_once(path, "held", f"{path} has an open conflict; your edits stay on your laptop "
+                                          "until it's decided.")
         else:
             self._tell_once(path, "failed", reply.message)  # your next save of it tries again
 
@@ -355,7 +366,7 @@ class SyncEngine:
 
     # --- 4. Conflicts ---
 
-    def _hold(self, path: str, conflict_id: uuid.UUID | None, summary: str) -> None:
+    def _hold(self, path: str, conflict_id: uuid.UUID | None, summary: str | None = None) -> None:
         self._pending.pop(path, None)
         self._held[path] = {
             "conflict_id": str(conflict_id) if conflict_id else None,
@@ -363,33 +374,83 @@ class SyncEngine:
             "summary": summary,
         }
         self._save_held()
-        self._notify(summary)
+        if summary:
+            self._notify(summary)
 
     async def on_resolved(self, event: ConflictResolved) -> None:
-        held = self._held.get(event.path)
+        path = event.path
+        held = self._held.get(path)
         if held is None:
             return  # not one of ours; the matching ChangePublished brings the result
+        if held["conflict_id"] is None:
+            await self._retry_held(path)
+            return
+        if held["conflict_id"] != str(event.conflict_id):
+            return  # late news about an older conflict
         decided = None if event.content_hash is None else await self._fetch(event.content_hash)
-        del self._held[event.path]
-        self._save_held()
 
         if event.choice == "mine":
             # Your held version is main now. Edits you made since are ordinary unpublished edits.
-            self._set_base(event.path, event.version, decided)
-            if self._you_have_edits(event.path):
-                self._mark_pending(event.path)
-            return
-
-        if self._disk_hash(event.path) != held["held_hash"]:
-            # You kept editing a file someone decided against: never lose that work.
-            backup = self._backup(event.path)
-            self._notify(f"{event.resolved_by.name}'s choice for {event.path} was applied. "
-                         f"Your edits while it was held are saved in {backup}.")
-        if decided is None:
-            self._delete(event.path)
+            self._set_base(path, event.version, decided)
         else:
-            self._write(event.path, decided)
-        self._set_base(event.path, event.version, decided)
+            if self._disk_hash(path) not in (held["held_hash"], event.content_hash, None):
+                # You kept editing a file someone decided against: never lose that work.
+                backup = self._backup(path)
+                self._notify(f"{event.resolved_by.name}'s choice for {path} was applied. "
+                             f"Your edits while it was held are saved in {backup}.")
+            if decided is None:
+                self._delete(path)
+            else:
+                self._write(path, decided)
+            self._set_base(path, event.version, decided)
+        self._forget_seen_after(event.version)  # before releasing, so a crash here loses nothing
+        self._release(path)
+        if event.choice == "mine" and self._you_have_edits(path):
+            self._mark_pending(path)
+        await self.catch_up()  # changes to this file after the decision were skipped while it was held
+
+    async def _retry_held(self, path: str) -> None:
+        """Held without a conflict of its own: send your edits again, from the base you made them on.
+
+        The server merges them, opens a conflict, or says it's still held. Nothing is overwritten.
+        """
+        base = self._bases.get(path)
+        self._forget_seen_after(base.version if base else 0)
+        self._release(path)
+        try:
+            await self.publish(path)
+        except Exception:
+            self._mark_pending(path)  # it isn't held any more, so make sure it's sent later
+            raise
+        await self.catch_up()
+
+    async def check_held(self) -> None:
+        """Ask about every held file: the announcement may never have reached this laptop."""
+        self._held_checked = self._clock()
+        for path, held in sorted(self._held.items()):
+            try:
+                if held["conflict_id"] is None:
+                    await self._retry_held(path)
+                    continue
+                found = await self._call(self._server.conflict(uuid.UUID(held["conflict_id"])))
+                if found is None:
+                    log.warning("The server doesn't know the conflict in %s; it stays held.", path)
+                elif found.resolved is not None:
+                    await self.on_resolved(found.resolved)
+            except Offline:
+                raise
+            except Exception:
+                log.exception("Couldn't check the conflict in %s", path)  # still check the others
+
+    def _release(self, path: str) -> None:
+        self._held.pop(path, None)
+        self._save_held()
+
+    def _forget_seen_after(self, version: int) -> None:
+        """Let catch_up bring changes after `version` again. Ones already applied are skipped by their base."""
+        if version < self._seen:
+            self._seen = version
+            config.save(self._root, SYNC_FILE, {"seen": self._seen})
 
     def _set_base(self, path: str, version: int, content: bytes | None) -> None:
         if content is None:
@@ -407,6 +468,7 @@ class SyncEngine:
     # --- 5. Startup and reconnecting ---
 
     async def startup(self) -> None:
+        await self._guarded(self.check_held())  # 0. conflicts decided while you were away
         await self._guarded(self.catch_up())  # 1. teammates' changes while you were away
         scan = self._bases.scan(self._watcher.snapshot())  # 2. your changes while the daemon was off
         for path in scan.new + scan.changed + scan.deleted:
@@ -416,9 +478,12 @@ class SyncEngine:
         await self.retry_unsent()  # 3. anything that couldn't be sent last time
 
     async def catch_up(self) -> None:
-        reply = await self._call(self._server.changes_since(self._seen))
-        for event in reply.changes:
-            await self.on_incoming(event)
+        while True:  # a reply holds only so many changes, so keep asking until there are no more
+            reply = await self._call(self._server.changes_since(self._seen))
+            for event in reply.changes:
+                await self.on_incoming(event)
+            if not reply.changes or self._seen >= reply.current_version:
+                return
 
     async def retry_unsent(self) -> None:
         for path in sorted(self._unsent):
