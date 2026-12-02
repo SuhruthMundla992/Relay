@@ -12,4 +12,4 @@ A **migration** is a numbered SQL script that changes the database's structure: 
 ## Files
 | File | Purpose |
 | --- | --- |
-| `001_initial.sql` | Creates every MVP table. See `001_initial.md`. |
+| `001_initial.sql` | Creates the tables needed for sync. Later features add `002_...`. See `001_initial.md`. |

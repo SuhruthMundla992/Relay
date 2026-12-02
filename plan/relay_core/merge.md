@@ -68,3 +68,6 @@ It's a pure function. Used by `relay_server/sync.py` (merging a published change
 - Binary files: no line merge; one side wins.
 - A file new on one side, or deleted on one side while edited on the other. Decide in `sync_engine` and `sync.py`, not here.
 - Compare results against `merge3` on the same tests.
+
+## The cap on slow merges
+The merge first skips the lines that match at the start and end. If what's left has over 10,000 lines, or over 1,000,000 pairs of identical lines, it counts as **one big edit** instead of being searched. No edit is lost, but two people's edits there are more likely to conflict. Normal code stays well under the cap.

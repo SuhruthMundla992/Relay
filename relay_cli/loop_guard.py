@@ -1,4 +1,4 @@
-"""Skips the daemon's own writes so changes don't echo. See loop_guard.md.
+"""Skips the daemon's own writes so changes don't echo. See plan/relay_cli/loop_guard.md.
 
 The daemon leaves a note right before it writes a file: "this path is about to
 have this hash". When the watcher reports a change, the loop guard hashes the

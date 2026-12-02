@@ -1,6 +1,6 @@
 # auth.py
 
-**Status:** MVP. Written; tested (`tests/test_auth.py`) except the database lookup.
+**Status:** MVP. Written and tested (`tests/test_auth.py`, `tests/test_database.py`).
 
 ## What it is
 Answers "who is making this request?" on every request.

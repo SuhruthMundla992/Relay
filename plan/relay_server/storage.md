@@ -13,8 +13,8 @@ Saves and loads file contents. Contents go in **object storage** (cheap cloud st
 ## What will go in it
 - `put(project_id, content: bytes) -> hash`, skipping the write if this project already has that hash.
 - `get(project_id, hash) -> bytes`
-- Quota checks: a per-account storage cap and a hard per-file maximum (the storage plan's limit; 50 MB for the MVP). Files between 10 MB and the maximum are allowed once the project said "Sync it" (see `relay_core/ignore.md`).
-- Shared `.env` files are **not** stored here. They're kept encrypted in their own table (see `relay_cli/env_share.md`).
+- Quota checks: a per-account storage cap and a hard per-file maximum (the storage plan's limit; 50 MB for the MVP). Files between 10 MB and the maximum are allowed once the project said "Sync it" (see `plan/relay_core/ignore.md`).
+- Shared `.env` files are **not** stored here. They're kept encrypted in their own table (see `plan/relay_cli/env_share.md`).
 
 ## Decided for the MVP: blobs in a Postgres table
 ```

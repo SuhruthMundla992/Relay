@@ -15,7 +15,7 @@ It follows your two **sync mode** switches:
 Both on = live mode. Share on, receive off = review mode. Both off = manual mode: like git push and pull, with no git setup. **Live mode only for the MVP.**
 
 ## The big idea: the server is the only judge
-The daemon **never merges files itself**. Whenever your edits and a teammate's meet, the daemon sends your version to the server, and the server merges (it has every version, so it always has the right base). The answer is one of the three from the contract (`relay_core/schemas.md`):
+The daemon **never merges files itself**. Whenever your edits and a teammate's meet, the daemon sends your version to the server, and the server merges (it has every version, so it always has the right base). The answer is one of the three from the contract (`plan/relay_core/schemas.md`):
 
 - `Accepted` → write `merged_content` if there is one, move the base.
 - `Conflict` → leave your file alone, hold it.
@@ -284,3 +284,12 @@ class SyncEngine(root, server, bases, loop_guard, watcher, notify, clock):
 ## Think about before coding
 - `PUBLISH_DELAY`: 1.5 s is a guess. Try 1 s and 2 s with a real agent and VS Code auto-save.
 - Switching modes mid-session (later): what happens to drafts and to Incoming?
+
+## Decisions missed while offline (written)
+A laptop that's offline when a conflict is decided never hears the announcement. So it asks:
+- **When:** at startup, on reconnecting (before catching up), and every 30 seconds while any file is held.
+- **A conflict of your own:** ask the server about it, and apply the decision if there is one.
+- **Held because someone else has a conflict in the file:** the server never took your edits, so send them again **from the base you made them on**. It merges them, opens a conflict, or says it's still held. The decision is never overwritten, and your edits aren't either.
+- **Newer changes:** changes to a held file are skipped, so after a decision `seen` moves back and `catch_up` brings them.
+- **News about an older conflict** in the same file is ignored.
+- `catch_up` keeps asking until there's nothing left, since one reply holds at most 1,000 changes.

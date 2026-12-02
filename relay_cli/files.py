@@ -1,4 +1,4 @@
-"""Safe file writes for the daemon. See files.md.
+"""Safe file writes for the daemon. See plan/relay_cli/files.md.
 
 How sync_engine uses it:
     target = project_path(root, "src/app.py")   # 1. a safe path inside the project

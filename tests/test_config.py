@@ -1,4 +1,4 @@
-"""Tests for relay_cli/config.py. See test_config.md."""
+"""Tests for relay_cli/config.py. See plan/tests/test_config.md."""
 
 import json
 import logging

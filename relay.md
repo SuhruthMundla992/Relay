@@ -122,7 +122,7 @@ The CLI and background process: `relay login`, `relay upload`, `relay open <proj
 - **Loop guard.** Skips its own writes by content hash, so changes don't bounce back and forth.
 - **Offline queue.** Saves wait if wifi drops, then sync when you're back.
 - **File rules** (`relay_core/ignore.py`). Each file is sorted by kind: ignored (`node_modules`, `.venv`, build folders, logs; add more in `.relayignore`), text (merged), binary (images, audio, video: sent whole), big (over 10 MB: asks once "Sync it?" for the whole project), or too big (over the storage plan's per-file limit).
-- **`.env` sharing, on purpose only.** `.env` never syncs automatically. When it changes you're asked: share **keys only** (a blank copy, values never leave your laptop), **keys and values** (for teams sharing one set of API keys), or not now. Teammates choose to add the missing keys or replace theirs. Only a person's click shares, never an agent. See `relay_cli/env_share.md`.
+- **`.env` sharing, on purpose only.** `.env` never syncs automatically. When it changes you're asked: share **keys only** (a blank copy, values never leave your laptop), **keys and values** (for teams sharing one set of API keys), or not now. Teammates choose to add the missing keys or replace theirs. Only a person's click shares, never an agent. See `plan/relay_cli/env_share.md`.
 - **MCP server** for agents (official `mcp` Python SDK).
 - **Symbol parser** (`tree-sitter`) for symbol-level claims.
 

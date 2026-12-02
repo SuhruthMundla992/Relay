@@ -1,4 +1,4 @@
-"""Tests for relay_server/auth.py. See test_auth.md."""
+"""Tests for relay_server/auth.py. See plan/tests/test_auth.md."""
 
 from contextlib import asynccontextmanager
 from uuid import uuid4
