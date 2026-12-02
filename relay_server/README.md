@@ -43,3 +43,14 @@ uv run uvicorn relay_server.main:app --reload
 | `feed.py` | Shared prompt feed and briefings | MVP |
 | `history.py` | Checkpoints, undo, git export | Later |
 | `pages.py` | Website HTML pages | MVP |
+
+## More work to do
+- [ ] Write `auth.py`, and update `auth.md`, which still describes email login. `sync.py` can't load until this is done.
+- [ ] Save one token per project in `login.json` (the plan is in `relay_cli/config.md`).
+- [ ] Choose the test database: a second Supabase project, or Postgres on the laptop.
+- [ ] Set up Supabase, and write `migrations/001_initial.sql`.
+- [ ] Test `sync.py`, and run `db.py`, `storage.py` and `sync.py` on a real database.
+- [ ] Make `tests/fake_server.py` use `judge` from `sync.py`.
+- [ ] Write `config.py`, `projects.py`, `hub.py` and `main.py`.
+- [ ] Connect the daemon: `api_client.py`, `ws_client.py` and the `relay` commands.
+- [ ] Fix the old `env_share` and `offline_queue` rows in `relay_cli/README.md`.
