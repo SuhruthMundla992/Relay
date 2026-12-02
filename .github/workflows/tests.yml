@@ -1,0 +1,51 @@
+# Runs the tests on GitHub's computers for every pull request, and after every merge.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read # it can read the code and nothing else
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true # a newer push replaces an unfinished run
+
+jobs:
+  all-tests:
+    name: All tests (Linux, with a database)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres: # a throwaway database; never Supabase, so no secrets are needed
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: throwaway
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:throwaway@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e . --group dev
+      - run: python -m pytest --db
+
+  windows:
+    name: Tests (Windows, no database)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e . --group dev
+      - run: python -m pytest
