@@ -39,7 +39,7 @@ from relay_core.schemas import (
     publish_result,
 )
 from relay_server import storage
-from relay_server.auth import Member, current_member
+from relay_server.auth import Member, project_member
 from relay_server.db import Database
 
 log = logging.getLogger(__name__)
@@ -281,7 +281,7 @@ router = APIRouter()
 
 @router.post("/projects/{project_id}/publish")
 async def publish_route(
-    project_id: UUID, change: PublishChange, request: Request, member: Member = Depends(current_member)
+    project_id: UUID, change: PublishChange, request: Request, member: Member = Depends(project_member)
 ) -> PublishResult:
     state = request.app.state
     return await publish(state.db, project_id, member, change, state.hub.broadcast)
@@ -289,14 +289,14 @@ async def publish_route(
 
 @router.get("/projects/{project_id}/changes")
 async def changes_route(
-    project_id: UUID, request: Request, since: int = 0, member: Member = Depends(current_member)
+    project_id: UUID, request: Request, since: int = 0, member: Member = Depends(project_member)
 ) -> ChangesSince:
     return await changes_since(request.app.state.db, project_id, member, since)
 
 
 @router.get("/projects/{project_id}/blobs/{content_hash}")
 async def blob_route(
-    project_id: UUID, content_hash: str, request: Request, member: Member = Depends(current_member)
+    project_id: UUID, content_hash: str, request: Request, member: Member = Depends(project_member)
 ) -> Response:
     data = await fetch_blob(request.app.state.db, project_id, member, content_hash)
     if data is None:

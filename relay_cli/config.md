@@ -1,6 +1,6 @@
 # config.py
 
-**Status:** MVP. Written and tested (`tests/test_config.py`, 22 cases; one is macOS/Linux only).
+**Status:** MVP. Written and tested (`tests/test_config.py`; one case is macOS/Linux only).
 
 ## What it is
 Reads and writes the daemon's own notes on disk: its **state**. It never touches your project files (that's `files.py`), but it uses `files.write_atomic` to save, so a crash can't leave a half-written state file.
@@ -46,7 +46,7 @@ So **only the daemon writes state**:
 - If the daemon isn't running, the command is the only program touching the folder, so it may load and save state directly.
 - A second daemon on the same folder refuses to start ("Relay is already running for this folder"), for the same reason.
 
-## Decided: `login.json` holds one token per project (not coded yet)
+## Decided: `login.json` holds one token per project (written)
 ```
 {"server_url": "https://...", "projects": {"<project id>": "<token>"}}
 
@@ -57,6 +57,7 @@ save_login(project_id, token, server_url):
 load_token(project_id) -> (server_url, token), or None if you haven't joined
 ```
 - **Why:** a token belongs to one member of one project, so someone in two projects has two.
+- **HTTPS only:** an `http://` address is refused unless it's this laptop, so a token is never sent unencrypted.
 - If your own server moves to a new address, change `server_url` with a separate, deliberate command.
 
 ## Pseudocode
@@ -78,7 +79,7 @@ save(project_root, name, data):
     text = json.dumps(data, indent=2, sort_keys=True)  # readable, stable order
     files.write_atomic(project_root, project_root / ".relay" / name, text.encode("utf-8"))
 
-load_login() / save_login(token, server_url):
+load_token() / save_login():                      # see the login.json decision above
     same, but in ~/.relay/login.json (write_atomic with Path.home() as the root)
     after saving: make the file readable only by you
 

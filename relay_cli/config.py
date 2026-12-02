@@ -18,6 +18,7 @@ import secrets
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from relay_cli.files import STATE_DIR, write_atomic
 
@@ -29,6 +30,14 @@ DAEMON_FILE = "daemon.json"
 
 class DaemonAlreadyRunning(Exception):
     """Another daemon is already running for this project folder."""
+
+
+class DifferentServer(Exception):
+    """login.json already has tokens for another server."""
+
+
+class InsecureServer(Exception):
+    """The server's address isn't encrypted."""
 
 
 # --- Project state: <project>/.relay/<name> ---
@@ -54,20 +63,40 @@ def save(project_root: Path, name: str, data: Any) -> None:
 
 # --- Login: ~/.relay/login.json, one per laptop ---
 
-def load_login(home: Path | None = None) -> dict | None:
-    """Your token and server URL, or None if you haven't logged in."""
-    home = home or Path.home()
-    return load(home, LOGIN_FILE, None)
+def load_token(project_id: str, home: Path | None = None) -> tuple[str, str] | None:
+    """(server URL, your token for this project), or None if you haven't joined it."""
+    login = load(home or Path.home(), LOGIN_FILE, None)
+    if not login or project_id not in login.get("projects", {}):
+        return None
+    server_url = check_server_url(login["server_url"])  # again, in case the file was edited by hand
+    return server_url, login["projects"][project_id]
 
 
-def save_login(token: str, server_url: str, home: Path | None = None) -> None:
+def save_login(project_id: str, token: str, server_url: str, home: Path | None = None) -> None:
+    """Add (or replace) one project's token, keeping the others."""
     home = home or Path.home()
+    server_url = check_server_url(server_url)
+    login = load(home, LOGIN_FILE, None) or {}
+    saved_url = login.get("server_url")
+    if saved_url and saved_url != server_url:
+        # Changing it here would send the tokens already saved to a new server.
+        raise DifferentServer(f"You're already using {saved_url}, so Relay didn't switch to {server_url}.")
+    projects = {**login.get("projects", {}), project_id: token}
     path = _state_path(home, LOGIN_FILE)
-    _write_json(home, path, {"token": token, "server_url": server_url})
+    _write_json(home, path, {"server_url": server_url, "projects": projects})
     try:
         os.chmod(path, 0o600)  # readable only by you (macOS/Linux; Windows home folders are private already)
     except OSError:
         pass
+
+
+def check_server_url(url: str) -> str:
+    """Tokens may only travel over HTTPS (TLS), unless the server is on this laptop."""
+    parts = urlsplit(url)
+    on_this_laptop = parts.hostname in ("localhost", "127.0.0.1", "::1")
+    if not parts.hostname or not (parts.scheme == "https" or (parts.scheme == "http" and on_this_laptop)):
+        raise InsecureServer(f"{url} must start with https://, so your token stays private.")
+    return url.rstrip("/")
 
 
 # --- One daemon per folder ---

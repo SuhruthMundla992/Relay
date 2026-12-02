@@ -74,19 +74,57 @@ def test_no_temp_files_left_behind(tmp_path):
 
 # --- Login ---
 
-def test_not_logged_in(tmp_path):
-    assert config.load_login(home=tmp_path) is None
+def test_no_token_before_joining(tmp_path):
+    assert config.load_token("p1", home=tmp_path) is None
 
 
-def test_login_round_trip(tmp_path):
-    config.save_login("tok123", "https://relay.example", home=tmp_path)
-    assert config.load_login(home=tmp_path) == {"token": "tok123", "server_url": "https://relay.example"}
-    assert (tmp_path / ".relay" / "login.json").exists()
+def test_one_token_per_project(tmp_path):
+    config.save_login("p1", "tok1", "https://relay.example/", home=tmp_path)
+    config.save_login("p2", "tok2", "https://relay.example", home=tmp_path)
+    assert config.load_token("p1", home=tmp_path) == ("https://relay.example", "tok1")
+    assert config.load_token("p2", home=tmp_path) == ("https://relay.example", "tok2")
+    assert config.load_token("p3", home=tmp_path) is None
+
+
+def test_joining_again_replaces_the_token(tmp_path):
+    config.save_login("p1", "old", "https://x", home=tmp_path)
+    config.save_login("p1", "new", "https://x", home=tmp_path)
+    assert config.load_token("p1", home=tmp_path) == ("https://x", "new")
+
+
+def test_a_different_server_is_refused(tmp_path):
+    config.save_login("p1", "tok", "https://x", home=tmp_path)
+    with pytest.raises(config.DifferentServer):
+        config.save_login("p2", "tok2", "https://other", home=tmp_path)
+    assert config.load_token("p1", home=tmp_path) == ("https://x", "tok")
+    assert config.load_token("p2", home=tmp_path) is None
+
+
+@pytest.mark.parametrize("url", [
+    "http://relay.example", "http://localhost.evil.example", "http://localhost@evil.example",
+    "ws://relay.example", "relay.example", "https://", "",
+])
+def test_unencrypted_servers_are_refused(tmp_path, url):
+    with pytest.raises(config.InsecureServer):
+        config.save_login("p1", "tok", url, home=tmp_path)
+    assert not (tmp_path / ".relay" / "login.json").exists()
+
+
+@pytest.mark.parametrize("url", ["http://localhost:8000", "http://127.0.0.1:8000", "http://[::1]:8000"])
+def test_plain_http_is_fine_on_this_laptop(tmp_path, url):
+    config.save_login("p1", "tok", url, home=tmp_path)
+    assert config.load_token("p1", home=tmp_path) == (url, "tok")
+
+
+def test_a_hand_edited_unencrypted_address_is_refused(tmp_path):
+    config.save(tmp_path, "login.json", {"server_url": "http://evil.example", "projects": {"p1": "tok"}})
+    with pytest.raises(config.InsecureServer):
+        config.load_token("p1", home=tmp_path)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="file modes are a macOS/Linux thing")
 def test_login_file_is_private(tmp_path):
-    config.save_login("tok", "https://x", home=tmp_path)
+    config.save_login("p1", "tok", "https://x", home=tmp_path)
     assert (tmp_path / ".relay" / "login.json").stat().st_mode & 0o777 == 0o600
 
 
