@@ -17,6 +17,28 @@ Each daemon decides what to do with a change based on its **sync mode** (live mo
 - `broadcast(project_id, event)`.
 - Clean removal when a connection drops.
 
-## Think about before coding
-- A daemon disconnects for 10 seconds and misses 3 events. How does it catch up? Each event carries the project version, and on reconnect the daemon asks `sync.py` for "changes since version N". That means the hub doesn't need to be perfectly reliable: the version number is the source of truth.
-- The registry lives in memory, so it only works with one server process. That's fine for the MVP.
+## Pseudocode
+```
+connections = {project_id: set of open WebSockets}      # in memory: one server process (fine for the MVP)
+
+WS /ws/projects/{id}
+    member = who_is_this(token)          # daemons send the Authorization header; browsers can't set
+                                         # headers on a WebSocket, so the dashboard passes ?token=
+    if member isn't in this project:  close with code 4403
+    accept; connections[id].add(ws)
+    try:
+        loop: await ws.receive_text()    # nothing to receive; this just notices when it closes
+    finally:
+        connections[id].discard(ws)
+
+broadcast(project_id, event):            # called by sync.py AFTER the change is committed
+    text = event.model_dump_json()
+    for ws in a copy of connections[project_id]:
+        try:  await ws.send_text(text)  (timeout ~2 s)
+        except: connections[project_id].discard(ws)      # a dead or stuck connection: drop it
+```
+
+## Answers to the old "think about" questions
+- **A daemon misses events while disconnected:** the hub doesn't try to catch it up. Every event carries the project version, and on reconnect the daemon's engine runs `changes_since(seen)`. The hub can be simple because the version number is the source of truth.
+- **One server process:** the registry is in memory, so yes. (The publish lock is in Postgres now, so only the hub would need changing to run several processes, e.g. with Postgres `LISTEN/NOTIFY` or Redis.)
+- **A slow client:** each send has a timeout; a client that can't keep up is dropped, reconnects, and catches up through `changes_since`.
