@@ -14,7 +14,7 @@ Reads and writes the daemon's own notes on disk: its **state**. It never touches
 So the size depends on **how many files** the project has (about 120 bytes each), not on how many changes were made. 300 files ≈ 36 KB, after 10 changes or 10,000. The **history** of every version lives on the server.
 
 ## Two places
-- `~/.relay/login.json` (your home folder): your login token and the server's URL. One per laptop, shared by all projects. Readable only by you.
+- `~/.relay/login.json` (your home folder): the server's URL and one token per project. One file per laptop. Readable only by you.
 - `<project>/.relay/`: one project's state, split by topic so each save rewrites only a small file:
 
 | File | Holds | Saved when |
@@ -45,6 +45,19 @@ So **only the daemon writes state**:
 - A command checks `daemon.json`. If the daemon is running, the command **sends it a request** ("switch to review mode") over that local port, and the daemon changes its memory, saves, and replies.
 - If the daemon isn't running, the command is the only program touching the folder, so it may load and save state directly.
 - A second daemon on the same folder refuses to start ("Relay is already running for this folder"), for the same reason.
+
+## Decided: `login.json` holds one token per project (not coded yet)
+```
+{"server_url": "https://...", "projects": {"<project id>": "<token>"}}
+
+save_login(project_id, token, server_url):
+    login = what's saved now, or an empty one
+    if a different server_url is saved: stop and say so      # never send old tokens to a new server
+    add or replace this project's token; keep the others; save
+load_token(project_id) -> (server_url, token), or None if you haven't joined
+```
+- **Why:** a token belongs to one member of one project, so someone in two projects has two.
+- If your own server moves to a new address, change `server_url` with a separate, deliberate command.
 
 ## Pseudocode
 ```

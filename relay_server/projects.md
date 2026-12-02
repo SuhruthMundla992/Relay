@@ -15,5 +15,40 @@ The **API** endpoints (URLs that other programs call, as opposed to pages for pe
 ## Talks to
 permissions.py, db.py, storage.py.
 
-## Think about before coding
-- Uploading a 300-file project: one big request, or a **manifest** first (the list of path → hash), so the server can reply "I already have 280 of these, send only these 20"?
+## Pseudocode: create and join (project codes, `dev_mode`)
+```
+POST /projects    body: ProjectCreate(name, your_name)    reply: ProjectJoined
+    code = 6 random characters from "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no 0/O or 1/I: easy to read out
+    in one transaction:
+        project = INSERT INTO projects (name, code, current_version = 0)     # retry with a new code if taken
+        member  = INSERT INTO members (project_id, name = your_name)
+        token, token_hash = new_device_token()
+        INSERT INTO devices (member_id, token_hash)
+    return ProjectJoined(project.id, code, token, version = 0)
+
+POST /join        body: JoinRequest(code, your_name)       reply: ProjectJoined
+    project = SELECT ... FROM projects WHERE code = upper(code)      # 404 if none
+    member, device: same as above
+    return ProjectJoined(project.id, code, token, version = project.current_version)
+    # the daemon then downloads with GET /projects/{id}/files and fetches what it's missing
+
+GET /projects/{id}/files     reply: FileList
+    the newest change for every path, skipping deletes:
+    SELECT DISTINCT ON (path) path, hash, size FROM changes ... ORDER BY path, version DESC
+
+new_device_token():
+    token = secrets.token_urlsafe(32)          # sent to the laptop ONCE, saved in ~/.relay/login.json
+    return token, sha256(token)                 # only the hash is stored (if the database leaks, tokens don't)
+
+who_is_this(request) -> member:                 # a FastAPI dependency every endpoint uses
+    token from "Authorization: Bearer <token>"
+    SELECT member FROM devices WHERE token_hash = sha256(token)      # 401 if none
+```
+
+## Decisions
+| Question | Decision | Why |
+| --- | --- | --- |
+| Accounts for the MVP? | **Project codes**, behind `dev_mode` (as planned for Phase 1). Supabase accounts on Days 8–9. | Gets sync working first. `who_is_this` is the only thing accounts will replace. |
+| Who is a "member"? | **One row per person per project**, with a name. No accounts yet. | The board, the feed and conflict notices need names. Accounts later attach a user to members. |
+| Upload a new project? | **Publish each file** (no base). | No second upload path. A manifest ("send only the 20 I'm missing") is a later speed-up. |
+| Code guessing | 6 characters ≈ 900 million codes. Fine for a demo. | Add rate limiting before the server has a public URL for long. |
