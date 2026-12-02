@@ -1,6 +1,6 @@
 # conflicts.py
 
-**Status:** MVP (Week 1 Days 6–7 for opening conflicts; Day 12 for advice and the dashboard card).
+**Status:** MVP. `resolve` and `state` are written and tested (`tests/test_conflicts.py`). Advice, reopening and the dashboard list are not.
 
 ## What it is
 The server's record of **conflicts**: places where two people changed the same lines differently at the same time. It opens them, stores the agent's advice, and closes them when someone decides. Full design: `relay.md`, Component 4b.
@@ -22,3 +22,11 @@ The merge engine can only *detect* a conflict. Something has to remember it whil
 - The live version changes again before anyone decides (Alex keeps editing other lines of `login()`). Does the conflict update, or does choosing "theirs" re-merge Sam's version onto the newest main version?
 - Both people click a choice at the same moment. First one wins: use one transaction with `status = 'open'` in the `WHERE`, so the second update changes nothing.
 - How long can a conflict stay open before it's flagged on the dashboard as stale?
+
+## As written
+- `sync.py` opens conflicts. `conflicts.py` decides them and answers "what was decided?"
+- **Nobody can publish the file while it's open,** so the live version can't change before the decision. (This answers the first question above.)
+- **mine** = the waiting file, whoever decides. **theirs** = the live file; it makes no new version. **combined** = new content, sent with the decision.
+- Only the two people involved can decide. The first decision wins, and a second one gets the first one's answer back.
+- `GET /projects/{id}/conflicts/{conflict_id}`: still open, or the decision. Laptops ask this in case they missed the announcement.
+- `POST /projects/{id}/conflicts/{conflict_id}/resolve`: decide.

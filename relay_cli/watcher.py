@@ -1,4 +1,4 @@
-"""Notices every file save in the project folder. See watcher.md.
+"""Notices every file save in the project folder. See plan/relay_cli/watcher.md.
 
 Events are hints; the disk is the truth. An OS event only means "this path
 might have changed". The watcher marks the path, waits until it's been quiet

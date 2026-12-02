@@ -1,4 +1,4 @@
-"""Tests for relay_cli/loop_guard.py. See test_loop_guard.md."""
+"""Tests for relay_cli/loop_guard.py. See plan/tests/test_loop_guard.md."""
 
 from relay_cli.loop_guard import DEFAULT_TTL, LoopGuard
 from relay_core.hashing import hash_bytes

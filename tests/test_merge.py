@@ -1,4 +1,6 @@
-"""Tests for relay_core/merge.py. See test_merge.md."""
+"""Tests for relay_core/merge.py. See plan/tests/test_merge.md."""
+
+import time
 
 from relay_core.merge import merge
 
@@ -127,3 +129,36 @@ def test_many_separate_edits_in_a_longer_file():
     for s in ("MINE 10", "MINE 200", "THEIRS 100", "THEIRS 299"):
         assert s in r.text
     assert r.text.count("\n") == 300
+
+
+def test_a_long_file_of_identical_lines_merges_quickly():
+    same = "a\n" * 20_000  # took minutes before the matching start and end were skipped
+    started = time.perf_counter()
+    result = merge(same + "x\n", "top\n" + same + "x\n", same + "y\n")
+    assert result.clean and result.text == "top\n" + same + "y\n"
+    assert time.perf_counter() - started < 5
+
+
+def test_far_apart_edits_in_a_repetitive_file_stop_at_the_cap():
+    same = "a\n" * 4_000
+    started = time.perf_counter()
+    mine = "mine\n" + same + "mine\n"
+    result = merge("top\n" + same + "end\n", mine, "theirs\n" + same + "theirs\n")
+    assert time.perf_counter() - started < 2
+    [conflict] = result.conflicts  # one big edit against another: a person decides
+    assert conflict.mine == mine and "theirs" in conflict.theirs
+
+
+def test_the_cap_never_loses_a_one_sided_edit():
+    same = "a\n" * 4_000
+    base = "top\n" + same + "end\n" + "gap\n" * 3 + "last\n"
+    mine = "mine\n" + same + "mine\n" + "gap\n" * 3 + "last\n"
+    result = merge(base, mine, base.replace("last", "theirs"))
+    assert result.clean and result.text == mine.replace("last", "theirs")
+
+
+def test_normal_long_files_still_merge_far_apart_edits():
+    middle = "".join(f"line {i}\n" + ("\n" if i % 5 == 0 else "") for i in range(4_000))
+    result = merge("a\n" + middle + "z\n", "A\n" + middle + "Z\n",
+                   "a\n" + middle.replace("line 2000\n", "theirs\n") + "z\n")
+    assert result.clean and result.text == "A\n" + middle.replace("line 2000\n", "theirs\n") + "Z\n"

@@ -1,4 +1,4 @@
-"""Three-way merge engine. See merge.md.
+"""Three-way merge engine. See plan/relay_core/merge.md.
 
 merge(base, mine, theirs) combines two sets of edits made to the same starting
 file (base) without losing either one. It is a pure function: no disk, no
@@ -7,8 +7,14 @@ network, so the server and the daemon can both call it.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+
+# The cap on searching between one person's first and last edit, so one odd file
+# can't hold everyone up. Over it, that whole stretch counts as one big edit.
+MAX_LINES = 10_000
+MAX_PAIRS = 1_000_000  # pairs of identical lines; huge only when a file repeats itself
 
 # diff3-style conflict markers: mine, then the original, then theirs.
 MARK_MINE = "<<<<<<< mine\n"
@@ -115,14 +121,37 @@ def _lines(text: str) -> list[str]:
 
 def _hunks(base: list[str], other: list[str], side: str) -> list[_Hunk]:
     """The blocks of base that `other` changed."""
+    # Skip the matching start and end first. The search below gets very slow when
+    # many lines are the same, and most edits leave nearly all of a file alone.
+    start, shortest = 0, min(len(base), len(other))
+    while start < shortest and base[start] == other[start]:
+        start += 1
+    end = 0
+    while end < shortest - start and base[-1 - end] == other[-1 - end]:
+        end += 1
+    old, new = base[start : len(base) - end], other[start : len(other) - end]
+
+    if _too_much(old, new):
+        return [_Hunk(start, start + len(old), tuple(new), side)]
+
     # autojunk=False: by default difflib ignores very common lines (like blank
     # lines in files over 200 lines), which produces strange diffs for code.
-    matcher = SequenceMatcher(None, base, other, autojunk=False)
+    matcher = SequenceMatcher(None, old, new, autojunk=False)
     return [
-        _Hunk(i1, i2, tuple(other[j1:j2]), side)
+        _Hunk(start + i1, start + i2, tuple(new[j1:j2]), side)
         for tag, i1, i2, j1, j2 in matcher.get_opcodes()
         if tag != "equal"
     ]
+
+
+def _too_much(old: list[str], new: list[str]) -> bool:
+    """Would searching these lines take too long?"""
+    if not old or not new:
+        return False  # nothing to search
+    if max(len(old), len(new)) > MAX_LINES:
+        return True
+    counts = Counter(new)
+    return sum(n * counts[line] for line, n in Counter(old).items()) > MAX_PAIRS
 
 
 def _group(hunks: list[_Hunk]) -> list[list[_Hunk]]:

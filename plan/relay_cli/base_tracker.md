@@ -3,7 +3,7 @@
 **Status:** MVP. Written and tested (`tests/test_base_tracker.py`, 17 cases).
 
 ## What it is
-Remembers, for each file in your copy, which version of the main project it was last synced from, and that version's content hash. This is the **Base** in the three-way merge (see `relay_core/merge.md`). It keeps the bases in memory and saves them to `.relay/bases.json` through `config.py` every time one changes.
+Remembers, for each file in your copy, which version of the main project it was last synced from, and that version's content hash. This is the **Base** in the three-way merge (see `plan/relay_core/merge.md`). It keeps the bases in memory and saves them to `.relay/bases.json` through `config.py` every time one changes.
 
 ## Why
 To merge, Relay has to know what *you* changed, and the only way to tell is to compare your file now with how it looked when you last synced. Without the base, any difference between your file and main could be yours or theirs, and there's no way to know which.

@@ -37,3 +37,4 @@ packages = ["relay_core", "relay_server", "relay_cli"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = ["real_db: uses a real database; runs only with --db"]

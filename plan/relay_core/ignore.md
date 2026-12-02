@@ -11,7 +11,7 @@ It stays **pure** (no disk, no network), like everything in `relay_core`: the da
 | Decision | Example | What the daemon does |
 | --- | --- | --- |
 | `IGNORE` | `node_modules/`, `.venv/`, `__pycache__/`, `*.log`, `.git/`, `.relay/` | Nothing. Never syncs. |
-| `SECRET` | `.env`, `.env.local`, `.env.production` | Never syncs automatically. Asks you whether to share it (see `relay_cli/env_share.md`). |
+| `SECRET` | `.env`, `.env.local`, `.env.production` | Never syncs automatically. Asks you whether to share it (see `plan/relay_cli/env_share.md`). |
 | `TEXT` | `app.py`, `README.md`, a small `.json` | Normal sync with three-way merge. |
 | `BINARY` | `logo.png`, `click.mp3`, a 5 MB `.csv` | Syncs as a whole file. No line-by-line merge is possible. |
 | `ASK` | a 40 MB `demo.mp4`, a 200 MB `data/train.csv` | Big. Asks once: "Sync it?" The answer is remembered for the whole project. |

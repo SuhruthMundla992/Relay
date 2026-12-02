@@ -3,7 +3,7 @@
 **Status:** MVP. Used by `test_sync_engine.py`.
 
 ## What it is
-An in-memory stand-in for the Relay server, so the daemon can be tested before the real server exists, and without a network. It keeps every version of every file, merges with `relay_core/merge.py`, and answers publishes exactly as the contract in `relay_core/schemas.md` says: `Accepted` (with `merged_content` when it merged), `Conflict`, or `Failed`.
+An in-memory stand-in for the Relay server, so the daemon can be tested before the real server exists, and without a network. It keeps every version of every file, merges with `relay_core/merge.py`, and answers publishes exactly as the contract in `plan/relay_core/schemas.md` says: `Accepted` (with `merged_content` when it merged), `Conflict`, or `Failed`.
 
 ## What it does like the real server
 - One version counter for the project; every accepted change becomes the next version.

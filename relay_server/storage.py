@@ -1,4 +1,4 @@
-"""File contents (blobs), stored by content hash, separately per project. See storage.md.
+"""File contents (blobs), stored by content hash, separately per project. See plan/relay_server/storage.md.
 
 For the MVP the bytes live in a Postgres table, so a blob is written in the same
 transaction as the change that points at it. Both functions take the caller's

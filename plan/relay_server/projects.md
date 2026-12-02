@@ -1,6 +1,6 @@
 # projects.py
 
-**Status:** MVP.
+**Status:** MVP. Create, join, info and the file list are written and tested (`tests/test_projects.py`), with plain codes for our own testing. Sign-in and owner approval are not built.
 
 ## What it is
 The **API** endpoints (URLs that other programs call, as opposed to pages for people) for whole projects.
@@ -52,3 +52,20 @@ who_is_this(request) -> member:                 # a FastAPI dependency every end
 | Who is a "member"? | **One row per person per project**, with a name. No accounts yet. | The board, the feed and conflict notices need names. Accounts later attach a user to members. |
 | Upload a new project? | **Publish each file** (no base). | No second upload path. A manifest ("send only the 20 I'm missing") is a later speed-up. |
 | Code guessing | 6 characters ≈ 900 million codes. Fine for a demo. | Add rate limiting before the server has a public URL for long. |
+
+## Decided Dec 2, 2026 (replaces "project codes without accounts" above; not built)
+- **You must sign in on the website** to create or join a project.
+- **A join code only asks to join.** The owner is notified, then accepts or declines. Nothing in the project is readable until they accept.
+- **Same name, different person:** "Alex", then "Alex(2)". The same account on a second laptop is the same member, with another device.
+- **Wrong codes:** 8 wrong tries, then you have to wait.
+
+- **Sign-in method:** Google, through Supabase.
+
+Proposed, not confirmed: after the owner accepts, the website shows a one-time code (10 minutes) that the laptop swaps for its token.
+
+## As written
+- **Plain codes work only in `dev_mode`.** They're for our own testing until sign-in is built.
+- **Names:** "Alex", then "Alex(2)". Capitals don't count as different. Until there are accounts, a second laptop also becomes "Alex(2)".
+- **Wrong codes:** 8 in a minute, counted across everyone, then joining pauses. A try is counted before its code is looked up, so many at once can't slip past.
+- **Two people joining at once** take turns, because joining locks the project's row.
+- `GET /projects/{id}` gives the name, code, version and members. `GET /projects/{id}/files` gives every file at one version.

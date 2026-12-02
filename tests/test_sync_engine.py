@@ -1,4 +1,4 @@
-"""Tests for relay_cli/sync_engine.py. See test_sync_engine.md.
+"""Tests for relay_cli/sync_engine.py. See plan/tests/test_sync_engine.md.
 
 Each test runs one or two "laptops" (a folder, a watcher, a base tracker, a
 loop guard and an engine) against one FakeServer that really merges. Events
@@ -14,6 +14,7 @@ from fake_server import FakeServer
 from relay_cli.base_tracker import BaseTracker
 from relay_cli.loop_guard import LoopGuard
 from relay_cli.sync_engine import (
+    HELD_CHECK,
     MAX_PUBLISH_WAIT,
     PUBLISH_DELAY,
     Reconnected,
@@ -313,6 +314,193 @@ async def test_held_files_survive_a_restart(world):
     server, alex, sam = await make_conflict(world)
     sam.restart()
     assert sam.engine.held == ["app.py"]
+
+
+# --- Conflicts decided while a laptop was offline ---
+
+def decide(server, choice, by, content):
+    server.resolve(next(iter(server.conflicts)), choice, by.person, content)
+
+
+def miss_events(laptop):
+    """Everything announced so far never reaches this laptop."""
+    laptop.delivered = len(laptop.server.events)
+
+
+@pytest.mark.parametrize("choice, content", [
+    ("mine", b"name = 'sam'\n"), ("theirs", b"name = 'alex'\n"), ("combined", b"name = 'both'\n")])
+async def test_reconnecting_finds_a_missed_decision(world, choice, content):
+    server, alex, sam = await make_conflict(world)
+    decide(server, choice, alex, content)
+    miss_events(sam)
+    await sam.engine.handle(Reconnected())
+    assert sam.engine.held == [] and sam.read("app.py") == content
+    await sam.save("app.py", b"name = 'next'\n")  # and the file really syncs again
+    await sam.settle()
+    assert server.current("app.py") == b"name = 'next'\n"
+
+
+async def test_restarting_finds_a_missed_decision(world):
+    server, alex, sam = await make_conflict(world)
+    decide(server, "theirs", alex, b"name = 'alex'\n")
+    sam.restart()
+    await sam.engine.startup()
+    assert sam.engine.held == [] and sam.read("app.py") == b"name = 'alex'\n"
+
+
+async def test_an_undecided_conflict_stays_held(world):
+    server, _, sam = await make_conflict(world)
+    await sam.engine.handle(Reconnected())
+    assert sam.engine.held == ["app.py"] and sam.read("app.py") == b"name = 'sam'\n"
+
+
+async def test_a_missed_announcement_is_found_while_online(world):
+    server, alex, sam = await make_conflict(world)
+    decide(server, "theirs", alex, b"name = 'alex'\n")
+    miss_events(sam)
+    sam.clock.advance(HELD_CHECK - 5)
+    await sam.engine.handle(Tick())
+    assert server.asked == 0 and sam.engine.held == ["app.py"]
+    sam.clock.advance(5)
+    await sam.engine.handle(Tick())
+    assert sam.engine.held == []
+    await sam.engine.handle(Tick())
+    assert server.asked == 1  # nothing held any more, so it stops asking
+
+
+async def test_asking_while_offline_waits_for_the_next_check(world):
+    server, alex, sam = await make_conflict(world)
+    decide(server, "theirs", alex, b"name = 'alex'\n")
+    miss_events(sam)
+    server.offline = True
+    sam.clock.advance(HELD_CHECK)
+    await sam.engine.handle(Tick())
+    assert sam.engine.held == ["app.py"]
+    server.offline = False
+    sam.clock.advance(HELD_CHECK)
+    await sam.engine.handle(Tick())
+    assert sam.engine.held == [] and sam.read("app.py") == b"name = 'alex'\n"
+
+
+async def test_edits_made_offline_are_backed_up(world):
+    server, alex, sam = await make_conflict(world)
+    decide(server, "theirs", alex, b"name = 'alex'\n")
+    await sam.save("app.py", b"name = 'sam, offline'\n")
+    miss_events(sam)
+    await sam.engine.handle(Reconnected())
+    assert sam.read("app.py") == b"name = 'alex'\n"
+    [backup] = (sam.root / ".relay" / "backups").iterdir()
+    assert backup.read_bytes() == b"name = 'sam, offline'\n"
+
+
+async def test_deleting_a_held_file_does_not_block_the_decision(world):
+    server, alex, sam = await make_conflict(world)
+    (sam.root / "app.py").unlink()
+    decide(server, "theirs", alex, b"name = 'alex'\n")
+    await sam.receive()
+    assert sam.engine.held == [] and sam.read("app.py") == b"name = 'alex'\n"
+
+
+@pytest.mark.parametrize("newer_first", [True, False])
+async def test_changes_after_the_decision_arrive_too(world, newer_first):
+    server, alex, sam = await make_conflict(world)
+    decide(server, "theirs", alex, b"name = 'alex'\n")
+    await alex.receive()
+    await alex.save("app.py", b"name = 'newer'\n")
+    await alex.settle()
+    if newer_first:  # Sam sees the newer change while the file is still held, so it's skipped at first
+        await sam.engine.handle(server.events[-1])
+    miss_events(sam)
+    await sam.engine.handle(Reconnected())
+    assert sam.engine.held == [] and sam.read("app.py") == b"name = 'newer'\n"
+
+
+async def test_old_news_about_another_conflict_is_ignored(world):
+    server, alex, sam = await make_conflict(world)
+    decide(server, "theirs", alex, b"name = 'alex'\n")
+    old = server.events[-1]
+    await sam.receive()
+    await alex.receive()
+    await alex.save("app.py", b"name = 'alex2'\n")
+    await alex.settle()
+    await sam.save("app.py", b"name = 'sam2'\n")
+    await sam.settle()
+    assert sam.engine.held == ["app.py"]  # a second conflict
+    await sam.engine.handle(old)
+    assert sam.engine.held == ["app.py"] and sam.read("app.py") == b"name = 'sam2'\n"
+
+
+async def third_laptop_held(world, tmp_path, data=b"name = 'kim'\n"):
+    """Kim edits a file that Alex and Sam already have a conflict in."""
+    server, alex, sam = await make_conflict(world)
+    kim = Laptop(tmp_path / "kim", server, "Kim", alex.clock)
+    await kim.engine.startup()
+    miss_events(kim)
+    await kim.save("app.py", data)
+    await kim.settle()
+    assert kim.engine.held == ["app.py"]
+    return server, alex, sam, kim
+
+
+@pytest.mark.parametrize("missed", [True, False])
+@pytest.mark.parametrize("choice, content", [("mine", b"name = 'sam'\n"), ("combined", b"name = 'both'\n")])
+async def test_a_third_persons_edits_never_overwrite_the_decision(world, tmp_path, choice, content, missed):
+    server, alex, _, kim = await third_laptop_held(world, tmp_path)
+    decide(server, choice, alex, content)
+    if missed:
+        miss_events(kim)
+        await kim.engine.handle(Reconnected())
+    else:
+        await kim.receive()
+    assert server.current("app.py") == content
+    assert kim.read("app.py") == b"name = 'kim'\n"  # Kim's work is kept: it's a conflict of its own now
+    assert kim.engine.held == ["app.py"]
+
+
+async def test_a_third_persons_other_edits_merge_after_the_decision(world, tmp_path):
+    server, alex, sam = world
+    base = b"name = 'x'\n2\n3\n4\n5\n"
+    await synced(world, "app.py", base)
+    await alex.save("app.py", base.replace(b"x", b"alex"))
+    await alex.settle()
+    await sam.save("app.py", base.replace(b"x", b"sam"))
+    await sam.receive()
+    kim = Laptop(tmp_path / "kim", server, "Kim", alex.clock)
+    await kim.engine.startup()
+    miss_events(kim)
+    await kim.save("app.py", kim.read("app.py").replace(b"5", b"FIVE"))
+    await kim.settle()
+    decide(server, "mine", alex, base.replace(b"x", b"sam"))
+    await kim.receive()
+    expected = base.replace(b"x", b"sam").replace(b"5", b"FIVE")
+    assert kim.engine.held == [] and kim.read("app.py") == expected == server.current("app.py")
+
+
+async def test_a_third_person_who_undoes_their_edit_gets_the_decision(world, tmp_path):
+    server, alex, _, kim = await third_laptop_held(world, tmp_path)
+    await kim.save("app.py", b"name = 'alex'\n")  # back to what main had
+    decide(server, "mine", alex, b"name = 'sam'\n")
+    await kim.engine.handle(server.events[-2])  # the change itself, skipped while held
+    await kim.receive()
+    assert kim.engine.held == [] and kim.read("app.py") == b"name = 'sam'\n"
+
+
+async def test_a_third_person_is_told_once_while_it_stays_held(world, tmp_path):
+    *_, kim = await third_laptop_held(world, tmp_path)
+    for _ in range(3):
+        kim.clock.advance(HELD_CHECK)
+        await kim.engine.handle(Tick())
+    assert kim.engine.held == ["app.py"] and len(kim.notes) == 1
+
+
+async def test_catching_up_asks_until_there_is_nothing_left(world):
+    server, alex, sam = world
+    for i in range(7):
+        await alex.save(f"f{i}.py", b"x\n")
+    await alex.settle()
+    server.page = 2
+    await sam.engine.handle(Reconnected())
+    assert [sam.read(f"f{i}.py") for i in range(7)] == [b"x\n"] * 7
 
 
 # --- The server's other answers ---

@@ -1,4 +1,4 @@
-"""Postgres connection pool and transactions. See db.md.
+"""Postgres connection pool and transactions. See plan/relay_server/db.md.
 
 The only file that knows how to reach the database. Everything else asks it for
 a connection (`connection()`) or an all-or-nothing block (`transaction()`).
@@ -45,7 +45,7 @@ class Database:
             min_size=MIN_SIZE,
             max_size=MAX_SIZE,
             command_timeout=QUERY_TIMEOUT,
-            init=self._setup_connection,
+            setup=self._setup_connection,
         )
 
     async def close(self) -> None:
@@ -72,7 +72,7 @@ class Database:
                 yield conn
 
     async def _setup_connection(self, conn: asyncpg.Connection) -> None:
-        """Runs once for each new connection the pool opens."""
+        """Runs every time a connection is borrowed, because returning one resets its settings."""
         if self.schema is not None:
             # A $1 placeholder, never string formatting, even for a schema name.
             await conn.execute("SELECT set_config('search_path', $1, false)", self.schema)

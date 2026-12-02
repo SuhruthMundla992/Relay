@@ -45,12 +45,16 @@ uv run uvicorn relay_server.main:app --reload
 | `pages.py` | Website HTML pages | MVP |
 
 ## More work to do
-- [ ] Write `auth.py`, and update `auth.md`, which still describes email login. `sync.py` can't load until this is done.
-- [ ] Save one token per project in `login.json` (the plan is in `relay_cli/config.md`).
-- [ ] Choose the test database: a second Supabase project, or Postgres on the laptop.
-- [ ] Set up Supabase, and write `migrations/001_initial.sql`.
-- [ ] Test `sync.py`, and run `db.py`, `storage.py` and `sync.py` on a real database.
+- [x] Write `auth.py`.
+- [x] Save one token per project in `login.json` (the plan is in `plan/relay_cli/config.md`).
+- [x] Choose the test database: a temporary schema in the same Supabase project (`pytest --db`).
+- [x] Set up Supabase, and write and run `migrations/001_initial.sql`.
+- [x] Test `sync.py`, and run `db.py`, `storage.py` and `sync.py` on a real database.
 - [ ] Make `tests/fake_server.py` use `judge` from `sync.py`.
-- [ ] Write `config.py`, `projects.py`, `hub.py` and `main.py`.
+- [x] Write `conflicts.py`, and handle decisions missed while offline.
+- [x] Write `config.py`.
+- [x] Write `projects.py` (plain codes, for testing).
+- [ ] Write `hub.py` and `main.py`.
+- [ ] Add Google sign-in and owner approval (the plan is in `plan/relay_server/projects.md`).
 - [ ] Connect the daemon: `api_client.py`, `ws_client.py` and the `relay` commands.
 - [ ] Fix the old `env_share` and `offline_queue` rows in `relay_cli/README.md`.

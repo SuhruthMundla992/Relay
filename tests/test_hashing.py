@@ -1,4 +1,4 @@
-"""Tests for relay_core/hashing.py. See test_hashing.md."""
+"""Tests for relay_core/hashing.py. See plan/tests/test_hashing.md."""
 
 import pytest
 

@@ -8,7 +8,7 @@ Google Drive for your codebase, built for coding agents. Sign in, share a projec
 - **Map of the code:** [ARCHITECTURE.md](ARCHITECTURE.md)
 
 ## How the docs in this repo work
-Every code file has a Markdown file with the same name next to it (`merge.py` → `merge.md`). The `.md` says what the file will do, why it exists, what it talks to, and what to think through before writing it. Each folder also has a `README.md` describing the folder as a whole.
+Every code file has a Markdown file with the same name. While the code is still to be written, it sits next to it (`hub.py` → `hub.md`). Once the code is written, it moves to the same place inside `plan/` (`relay_core/merge.py` → `plan/relay_core/merge.md`). The `.md` says what the file does, why it exists, what it talks to, and what to think through. Each folder also has a `README.md` describing the folder as a whole.
 
 Technical terms are explained in parentheses the first time they appear in each file, so you can read any file on its own.
 

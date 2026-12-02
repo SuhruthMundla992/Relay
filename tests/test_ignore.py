@@ -1,4 +1,4 @@
-"""Tests for relay_core/ignore.py. See test_ignore.md."""
+"""Tests for relay_core/ignore.py. See plan/tests/test_ignore.md."""
 
 import pytest
 

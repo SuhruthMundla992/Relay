@@ -1,4 +1,4 @@
-"""Remembers which version each file was last synced from. See base_tracker.md.
+"""Remembers which version each file was last synced from. See plan/relay_cli/base_tracker.md.
 
 The "base" is the Base in the three-way merge: how a file looked when you last
 synced it. Kept in memory, saved to .relay/bases.json on every change (state,

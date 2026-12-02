@@ -14,7 +14,7 @@ Accepts changes that daemons **publish** (send to the main version), merges them
 6. Clean merge: save the blob, add a `changes` row, bump the project's **version counter** (a number that goes up by one with every published change), and tell `hub.py` to broadcast it.
 7. Conflict: **don't** change the main version (first to arrive stays live). Open a conflict record through `conflicts.py`, reply "conflict" with its id, and broadcast `conflict_opened` to both people involved. Never store conflict markers as the main version.
 
-## Replies (contract in `relay_core/schemas.md`)
+## Replies (contract in `plan/relay_core/schemas.md`)
 - **`Accepted(version, summary, merged_content)`**: steps 4 and 6. `merged_content` only when step 5 merged, so the publisher's folder matches main. `summary` names who else's change was merged in and where ("Merged with Sam's change to lines 40–52 (`login()`)").
 - **`Conflict(conflict_id, live_version, other, regions, summary)`**: step 7.
 - **`Failed(reason, retryable, message)`**: everything else that stops a publish: `not_allowed`, `too_big`, `bad_path`, `bad_content`, `unknown_base`, `file_held`, and `server_error` (the only retryable one). Checked **before** taking the project's lock where possible, so bad requests don't make good ones wait.

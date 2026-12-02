@@ -26,7 +26,7 @@ The **async** in `asyncpg` means code can wait on the database without blocking 
 ## Decided: tables live in their own `relay` schema
 A schema is a folder of tables inside the database. Supabase puts a public web API (reachable with the anon key, which is meant to be public) on top of the `public` schema. Relay never uses that API, because every read and write goes through our server, which checks membership. So the tables go in a `relay` schema, which isn't on Supabase's "exposed schemas" list and can't be reached from the web API at all.
 - **Why not `public` plus Row Level Security:** every table would need RLS switched on, and forgetting it on one future table (`sessions`, `claims`, ...) would expose it. With the `relay` schema there's nothing to forget.
-- **How:** the migration starts with `CREATE SCHEMA IF NOT EXISTS relay;`. `main.py` creates `Database(url, schema="relay")`, which sets each connection's `search_path`, so SQL keeps saying `projects`, not `relay.projects`.
+- **How:** the migration starts with `CREATE SCHEMA relay;`. `main.py` creates `Database(url, schema="relay")`, which sets each connection's `search_path`, so SQL keeps saying `projects`, not `relay.projects`.
 - **Tests** use the same knob with a throwaway schema per run (e.g. `test_a8f3`), dropped afterwards.
 - **Do not** add `relay` to Supabase's exposed schemas (Settings → API).
 - **Cost:** in the dashboard's Table Editor, pick `relay` from the schema dropdown.
