@@ -30,7 +30,7 @@ from relay_cli.base_tracker import BaseTracker
 from relay_cli.loop_guard import LoopGuard
 from relay_cli.watcher import Changed, Gone, Watcher
 from relay_core.hashing import hash_bytes
-from relay_core.ignore import HEAD_SIZE, MERGE_LIMIT, Decision
+from relay_core.ignore import Decision, is_text
 from relay_core.merge import merge
 from relay_core.schemas import (
     Accepted,
@@ -494,17 +494,6 @@ class SyncEngine:
 
 
 # --- What the server stores ---
-
-def is_text(data: bytes) -> bool:
-    """Same rule as classify()'s TEXT: no null byte up front, not too big, and valid UTF-8."""
-    if b"\x00" in data[:HEAD_SIZE] or len(data) > MERGE_LIMIT:
-        return False
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    return True
-
 
 def stored_form(data: bytes) -> bytes:
     """What gets published and hashed: text with "\\n" line endings; anything else as-is."""

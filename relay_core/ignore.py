@@ -102,6 +102,21 @@ def classify(rel_path: str, size: int, head: bytes, rules: Rules) -> Decision:
     return Decision.TEXT
 
 
+def is_text(data: bytes) -> bool:
+    """Whole-content version of the TEXT rule: no null byte up front, not too big, valid UTF-8.
+
+    Used where all the bytes are at hand: the daemon (what to normalize, how to
+    write) and the server (what can be merged line by line).
+    """
+    if b"\x00" in data[:HEAD_SIZE] or len(data) > MERGE_LIMIT:
+        return False
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def is_secret(name: str) -> bool:
     """True for .env and .env.* files, except templates like .env.example."""
     name = name.lower()  # Windows doesn't care about case, so .ENV is .env
