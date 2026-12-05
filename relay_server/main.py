@@ -1,1 +1,75 @@
-"""Server entry point: creates the app and wires everything together. See main.md."""
+"""Starts the server and plugs every part into it. See plan/relay_server/main.md.
+
+Wiring only: no decisions about projects or files belong here.
+
+Run it:   relay-server            (or: python -m relay_server.main)
+"""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+
+import asyncpg
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from relay_server import conflicts, hub, projects, sync
+from relay_server.config import Settings
+from relay_server.db import Database
+
+log = logging.getLogger(__name__)
+
+HOST = "127.0.0.1"  # this computer only: everyone else comes in through the encrypted tunnel
+PORT = 8000
+SCHEMA = "relay"
+
+
+def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAPI:
+    settings = settings or Settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        await app.state.db.connect()  # the database must be reachable before anyone is let in
+        try:
+            yield
+        finally:
+            await app.state.hub.close_all()
+            await app.state.db.close()
+
+    # The automatic API pages are a map of every route: only while testing.
+    docs = "/docs" if settings.dev_mode else None
+    app = FastAPI(title="Relay", lifespan=lifespan, docs_url=docs, redoc_url=None,
+                  openapi_url="/openapi.json" if docs else None)
+    app.state.settings = settings
+    app.state.db = Database(settings.database_url.get_secret_value(), schema=schema)
+    app.state.hub = hub.Hub()
+
+    for part in (projects, sync, conflicts, hub):
+        app.include_router(part.router)
+
+    @app.get("/health")
+    async def health() -> dict:
+        """Is the server up? Says nothing about any project."""
+        return {"ok": True}
+
+    async def database_trouble(request: Request, error: Exception) -> JSONResponse:
+        # A database problem is "try again soon", never "you did something wrong".
+        log.error("Database problem on %s %s: %s", request.method, request.url.path, type(error).__name__)
+        return JSONResponse({"detail": "The server can't reach its database right now. Try again soon."},
+                            status_code=503, headers={"Retry-After": "5"})
+
+    for error in (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):  # TimeoutError is an OSError
+        app.add_exception_handler(error, database_trouble)
+    return app
+
+
+def run() -> None:
+    import uvicorn
+
+    logging.basicConfig(level=logging.INFO)
+    uvicorn.run(create_app(), host=HOST, port=PORT, proxy_headers=False)
+
+
+if __name__ == "__main__":
+    run()

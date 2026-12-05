@@ -16,11 +16,11 @@ request → auth.py (who are you?) → permissions.py (are you allowed?)
         → hub.py may broadcast an event to everyone in the project
 ```
 
-## Run it (once main.py exists)
+## Run it
 ```
-uv run uvicorn relay_server.main:app --reload
+relay-server
 ```
-**uvicorn** is the program that actually runs a FastAPI app and listens for network requests. `--reload` restarts it whenever you edit code.
+It runs the server with **uvicorn** (the program that listens for network requests) on `127.0.0.1:8000`, reachable only from this computer. Settings come from `.env`.
 
 ## Files
 | File | Purpose | Status |
@@ -55,7 +55,7 @@ uv run uvicorn relay_server.main:app --reload
 - [x] Write `config.py`.
 - [x] Write `projects.py` (plain codes, for testing).
 - [x] Write `hub.py`.
-- [ ] Write `main.py`.
+- [x] Write `main.py`. Start the server with `relay-server`.
 - [ ] Add Google sign-in and owner approval (the plan is in `plan/relay_server/projects.md`).
 - [ ] Connect the daemon: `api_client.py`, `ws_client.py` and the `relay` commands.
 - [ ] Fix the old `env_share` and `offline_queue` rows in `relay_cli/README.md`.

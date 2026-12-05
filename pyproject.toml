@@ -25,6 +25,7 @@ dev = ["pytest", "pytest-asyncio", "ruff"]
 
 [project.scripts]
 relay = "relay_cli.main:app"
+relay-server = "relay_server.main:run"
 
 [build-system]
 requires = ["hatchling"]
