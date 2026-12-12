@@ -1,6 +1,6 @@
 # test_integration.py
 
-**Status:** MVP (end of Week 1). This is the "done" test for the sync engine.
+**Status:** MVP. Written and passing: three folders, three running copies of Relay, one real server.
 
 ## What it does
 Starts one server and three daemons in three temporary folders, then runs scripted edits: different files, the same file on different lines, and near-simultaneous saves. After everything settles, it checks that all three folders are **byte-identical** (every file exactly the same, down to each byte).

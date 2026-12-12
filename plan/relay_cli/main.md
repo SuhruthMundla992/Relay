@@ -1,6 +1,6 @@
 # main.py
 
-**Status:** MVP.
+**Status:** MVP. The first commands are written and tested (`tests/test_commands.py`). The rest of the table below isn't built.
 
 ## What it is
 The CLI's **entry point** (where the program starts): it defines every `relay ...` command. `pyproject.toml` points the `relay` command at the `app` object in this file.
@@ -26,3 +26,19 @@ The CLI's **entry point** (where the program starts): it defines every `relay ..
 
 ## Think about before coding
 - Does `relay open` run in the **foreground** (it occupies the terminal; stop it with Ctrl+C) or detach into the background? The foreground is far simpler for the MVP.
+
+## Written so far (plain join codes, for testing)
+| Command | What it does |
+| --- | --- |
+| `relay create NAME --name YOU` | Makes a project, links this folder, prints the join code |
+| `relay join CODE --name YOU` | Joins with a code and links this folder |
+| `relay up` | Syncs this folder until Ctrl+C, then sends what's pending |
+| `relay status` | The project, whether Relay is running, paused and unsent files |
+| `relay resolve PATH mine/theirs` | Decides a conflict in one of your paused files |
+
+- **Options:** `--folder` (default: here) and `--server` (default `http://127.0.0.1:8000`, or `RELAY_SERVER`).
+- **`relay up` runs in the foreground.** This answers the question above: it's far simpler, and you see what's happening.
+- **The folder remembers its project** in `.relay/settings.json`. The token stays in `login.json` in your home folder, never in the project.
+- **One person per project per computer:** `login.json` holds one token per project. To act as several people on one computer (testing, or a demo), give each folder its own `RELAY_HOME`.
+- The wiring for `relay up` is in `daemon.py`, so tests can run several folders at once.
+- Not built yet: choosing a combined version, listing conflicts you're on the other side of, and everything for agents and sign-in.
