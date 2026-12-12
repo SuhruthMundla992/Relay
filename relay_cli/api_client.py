@@ -1,1 +1,163 @@
-"""HTTP requests from the daemon to the server. See api_client.md."""
+"""The laptop's requests to the server. See plan/relay_cli/api_client.md.
+
+One method per server route, each sending this laptop's token. It's the real
+`Server` that sync_engine.py talks to (tests use tests/fake_server.py).
+
+What a failure becomes:
+- can't connect, timed out, or a server-side error (5xx) -> Offline: keep it and retry later.
+  Retrying a publish is safe: it reuses its request_id, so the server never applies it twice.
+- 401 -> NotLoggedIn (join again)      - 403 -> NotAllowed
+- 429 -> TooManyTries (wait)           - anything else -> Refused, with the server's reason
+"""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+import httpx
+
+from relay_cli.config import check_server_url
+from relay_cli.sync_engine import Offline
+from relay_core.schemas import (
+    ChangesSince,
+    ConflictResolved,
+    ConflictState,
+    FileList,
+    JoinRequest,
+    ProjectCreate,
+    ProjectInfo,
+    ProjectJoined,
+    PublishChange,
+    PublishResult,
+    ResolveConflict,
+    publish_result,
+)
+
+TIMEOUT = httpx.Timeout(30.0, connect=10.0)  # a big file can take a while; connecting shouldn't
+
+
+class Refused(Exception):
+    """The server said no. The message is its reason, for the person."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+class NotLoggedIn(Refused):
+    """The server doesn't know this laptop's token."""
+
+
+class NotAllowed(Refused):
+    """This laptop isn't a member of that project."""
+
+
+class TooManyTries(Refused):
+    def __init__(self, status: int, message: str, wait: int):
+        super().__init__(status, message)
+        self.wait = wait  # seconds
+
+
+class ApiClient:
+    def __init__(self, server_url: str, token: str | None = None, project_id: UUID | None = None,
+                 transport: httpx.AsyncBaseTransport | None = None):
+        self.server_url = check_server_url(server_url)  # never send a token unencrypted
+        self.project_id = project_id
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        # Redirects aren't followed: a redirect could send the token somewhere else.
+        self._http = httpx.AsyncClient(base_url=self.server_url, headers=headers, timeout=TIMEOUT,
+                                       follow_redirects=False, transport=transport)
+
+    async def close(self) -> None:
+        await self._http.aclose()
+
+    async def __aenter__(self) -> ApiClient:
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self.close()
+
+    # --- Joining (no token yet) ---
+
+    async def create_project(self, name: str, your_name: str) -> ProjectJoined:
+        body = ProjectCreate(name=name, your_name=your_name)
+        return ProjectJoined.model_validate_json(await self._send("POST", "/projects", body))
+
+    async def join(self, code: str, your_name: str) -> ProjectJoined:
+        body = JoinRequest(code=code, your_name=your_name)
+        return ProjectJoined.model_validate_json(await self._send("POST", "/join", body))
+
+    # --- The project (sync_engine's Server, plus a few for the commands) ---
+
+    async def info(self) -> ProjectInfo:
+        return ProjectInfo.model_validate_json(await self._send("GET", self._project()))
+
+    async def files(self) -> FileList:
+        return FileList.model_validate_json(await self._send("GET", f"{self._project()}/files"))
+
+    async def publish(self, change: PublishChange) -> PublishResult:
+        return publish_result.validate_json(await self._send("POST", f"{self._project()}/publish", change))
+
+    async def changes_since(self, version: int) -> ChangesSince:
+        reply = await self._send("GET", f"{self._project()}/changes", params={"since": version})
+        return ChangesSince.model_validate_json(reply)
+
+    async def fetch(self, content_hash: str) -> bytes:
+        return await self._send("GET", f"{self._project()}/blobs/{content_hash}")
+
+    async def conflict(self, conflict_id: UUID) -> ConflictState | None:
+        try:
+            reply = await self._send("GET", f"{self._project()}/conflicts/{conflict_id}")
+        except Refused as e:
+            if e.status == 404:
+                return None  # the engine keeps the file held and logs it
+            raise
+        return ConflictState.model_validate_json(reply)
+
+    async def resolve(self, conflict_id: UUID, decision: ResolveConflict) -> ConflictResolved:
+        reply = await self._send("POST", f"{self._project()}/conflicts/{conflict_id}/resolve", decision)
+        return ConflictResolved.model_validate_json(reply)
+
+    # --- Sending ---
+
+    def _project(self) -> str:
+        if self.project_id is None:
+            raise ValueError("this client isn't for a project yet")
+        return f"/projects/{self.project_id}"
+
+    async def _send(self, method: str, path: str, body=None, params=None) -> bytes:
+        content = body.model_dump_json() if body is not None else None
+        headers = {"Content-Type": "application/json"} if body is not None else None
+        try:
+            reply = await self._http.request(method, path, content=content, headers=headers, params=params)
+        except httpx.TransportError as e:  # couldn't connect, timed out, connection dropped
+            raise Offline() from e
+        if reply.status_code < 300:
+            return reply.content
+        if reply.status_code >= 500:
+            raise Offline()  # the server's problem: try again later
+        message = _reason(reply)
+        if reply.status_code == 401:
+            raise NotLoggedIn(401, message)
+        if reply.status_code == 403:
+            raise NotAllowed(403, message)
+        if reply.status_code == 429:
+            raise TooManyTries(429, message, _wait(reply))
+        raise Refused(reply.status_code, message)
+
+
+def _reason(reply: httpx.Response) -> str:
+    try:
+        detail = reply.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    if isinstance(detail, str):
+        return detail
+    return f"The server refused that ({reply.status_code})."
+
+
+def _wait(reply: httpx.Response) -> int:
+    try:
+        return max(1, int(reply.headers.get("Retry-After", "60")))
+    except ValueError:
+        return 60
