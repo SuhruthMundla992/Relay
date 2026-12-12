@@ -1,1 +1,151 @@
-"""The relay terminal commands. See main.md."""
+"""The relay terminal commands. See plan/relay_cli/main.md.
+
+Short on purpose: each command reads what it needs, calls one part of Relay,
+and prints the result in plain words.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+from uuid import UUID
+
+import typer
+
+from relay_cli import config
+from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused, TooManyTries
+from relay_cli.daemon import NotLinked, link_folder, read_link, run_folder
+from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
+from relay_core.schemas import ResolveConflict
+
+DEFAULT_SERVER = "http://127.0.0.1:8000"
+
+app = typer.Typer(help="Relay: keep a project folder in sync with your team.", no_args_is_help=True,
+                  add_completion=False)
+
+FOLDER = typer.Option(Path("."), "--folder", "-f", help="The project folder (default: here).")
+SERVER = typer.Option(DEFAULT_SERVER, "--server", "-s", envvar="RELAY_SERVER", help="The Relay server's address.")
+NAME = typer.Option(..., "--name", "-n", help="Your name, as teammates will see it.")
+
+
+@app.command()
+def create(project: str = typer.Argument(..., help="The project's name."), name: str = NAME,
+           folder: Path = FOLDER, server: str = SERVER) -> None:
+    """Make a new project and link this folder to it."""
+    joined = _call(_create(server, project, name))
+    link_folder(folder, joined.project_id, server, joined.device_token)
+    typer.echo(f"Made '{project}'. Teammates join with:  relay join {joined.code} --name THEIR_NAME")
+    typer.echo("Start syncing with:  relay up")
+
+
+@app.command()
+def join(code: str = typer.Argument(..., help="The join code a teammate gave you."), name: str = NAME,
+         folder: Path = FOLDER, server: str = SERVER) -> None:
+    """Join a project with its code and link this folder to it."""
+    joined = _call(_join(server, code, name))
+    link_folder(folder, joined.project_id, server, joined.device_token)
+    typer.echo("Joined. Start syncing with:  relay up")
+
+
+@app.command()
+def up(folder: Path = FOLDER) -> None:
+    """Sync this folder until you press Ctrl+C."""
+    _linked(folder)
+    if config.running_daemon(folder):
+        _fail("Relay is already running for this folder.")
+    typer.echo("Syncing. Press Ctrl+C to stop.")
+    try:
+        asyncio.run(run_folder(folder, notify=_note))
+    except KeyboardInterrupt:
+        typer.echo("Stopped.")
+    except (NotLoggedIn, NotAllowed) as e:
+        _fail(str(e))
+
+
+@app.command()
+def status(folder: Path = FOLDER) -> None:
+    """Show the project, whether Relay is running, and files waiting to sync."""
+    link = _linked(folder)
+    typer.echo(f"Project:  {link.project_id}")
+    typer.echo(f"Server:   {link.server_url}")
+    typer.echo(f"Relay:    {'running' if config.running_daemon(folder) else 'not running (start it with: relay up)'}")
+    held = config.load(folder, HELD_FILE, {})
+    unsent = config.load(folder, UNSENT_FILE, {})
+    for path in sorted(held):
+        typer.echo(f"Paused:   {path}  (decide with: relay resolve {path} mine|theirs)")
+    for path in sorted(unsent):
+        typer.echo(f"Unsent:   {path}  (it will be sent when the server can be reached)")
+    if not held and not unsent:
+        typer.echo("Nothing waiting.")
+
+
+@app.command()
+def resolve(path: str = typer.Argument(..., help="The paused file, as `relay status` shows it."),
+            choice: str = typer.Argument(..., help="mine (your version) or theirs (the version teammates have)."),
+            folder: Path = FOLDER) -> None:
+    """Decide a conflict in one of your paused files."""
+    if choice not in ("mine", "theirs"):
+        _fail("Choose `mine` or `theirs`.")
+    link = _linked(folder)
+    held = config.load(folder, HELD_FILE, {}).get(path)
+    if held is None:
+        _fail(f"{path} isn't paused. `relay status` lists paused files.")
+    if held.get("conflict_id") is None:
+        _fail(f"{path} is waiting on someone else's conflict, so there's nothing for you to decide.")
+    decided = _call(_resolve(link, UUID(held["conflict_id"]), choice))
+    typer.echo(f"Decided: {decided.choice} for {path}. "
+               f"{'Your running Relay applies it now.' if config.running_daemon(folder) else 'Run `relay up` to apply it.'}")
+
+
+# --- Helpers ---
+
+async def _create(server, project, name):
+    async with ApiClient(server) as api:
+        return await api.create_project(project, name)
+
+
+async def _join(server, code, name):
+    async with ApiClient(server) as api:
+        return await api.join(code, name)
+
+
+async def _resolve(link, conflict_id, choice):
+    async with ApiClient(link.server_url, link.token, link.project_id) as api:
+        return await api.resolve(conflict_id, ResolveConflict(choice=choice))
+
+
+def _call(work):
+    """Run one request and turn failures into plain sentences."""
+    try:
+        return asyncio.run(work)
+    except Offline:
+        _fail("Can't reach the Relay server. Check that it's running and the address is right.")
+    except TooManyTries as e:
+        _fail(f"{e} (wait {e.wait} seconds)")
+    except Refused as e:
+        _fail(str(e))
+    except (config.InsecureServer, config.DifferentServer) as e:
+        _fail(str(e))
+
+
+def _linked(folder: Path):
+    try:
+        return read_link(folder)
+    except NotLinked as e:
+        _fail(str(e))
+    except config.InsecureServer as e:
+        _fail(str(e))
+
+
+def _note(text: str) -> None:
+    typer.echo(f"[{time.strftime('%H:%M:%S')}] {text}")
+
+
+def _fail(text: str):
+    typer.echo(text, err=True)
+    raise typer.Exit(1)
+
+
+if __name__ == "__main__":
+    app()
