@@ -57,5 +57,7 @@ It runs the server with **uvicorn** (the program that listens for network reques
 - [x] Write `hub.py`.
 - [x] Write `main.py`. Start the server with `relay-server`.
 - [ ] Add Google sign-in and owner approval (the plan is in `plan/relay_server/projects.md`).
-- [ ] Connect the daemon: `api_client.py`, `ws_client.py` and the `relay` commands.
+- [x] Write `api_client.py`.
+- [x] Write `ws_client.py`.
+- [ ] Write the `relay` commands.
 - [ ] Fix the old `env_share` and `offline_queue` rows in `relay_cli/README.md`.
