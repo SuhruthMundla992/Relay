@@ -13,3 +13,4 @@ A **migration** is a numbered SQL script that changes the database's structure: 
 | File | Purpose |
 | --- | --- |
 | `001_initial.sql` | Creates the tables needed for sync. Later features add `002_...`. See `001_initial.md`. |
+| `002_accounts.sql` | Google sign-in accounts, project owners and join requests. See `002_accounts.md`. |

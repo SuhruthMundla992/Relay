@@ -17,7 +17,7 @@ from relay_core.hashing import hash_bytes
 from relay_core.schemas import JoinRequest, ProjectCreate
 from relay_server import projects
 from relay_server.auth import hash_token, member_for_token, project_member
-from relay_server.projects import CODE_LETTERS, CodeGuard, _clean, _free_name
+from relay_server.projects import CODE_LETTERS, CodeGuard, _free_name, clean
 
 real_db = pytest.mark.real_db
 
@@ -52,7 +52,7 @@ def test_a_numbered_name_still_fits_the_limit():
 @pytest.mark.parametrize("name", ["", "   ", "a\x00b", "a\nb"])
 def test_unusable_names_are_refused(name):
     with pytest.raises(HTTPException) as e:
-        _clean(name)
+        clean(name)
     assert e.value.status_code == 422
 
 

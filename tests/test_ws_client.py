@@ -64,12 +64,13 @@ class Watcher:
         await asyncio.sleep(0)
 
 
-async def run_against(plans, until, token="tok"):
+async def run_against(plans, until, token="tok", alerts=None):
     hub, seen = StandIn(plans), Watcher()
     async with serve(hub.handler, "127.0.0.1", 0) as stand_in:
         port = stand_in.sockets[0].getsockname()[1]
         live = LiveConnection(f"http://127.0.0.1:{port}", token, PROJECT, seen.submit,
-                              notify=seen.notes.append, sleep=seen.sleep)
+                              notify=seen.notes.append, sleep=seen.sleep,
+                              alert=(lambda *a: alerts.append(a)) if alerts is not None else None)
         task = asyncio.create_task(live.run())
         try:
             for _ in range(500):
@@ -120,6 +121,16 @@ async def test_a_new_conflict_is_told_to_the_person():
                             between=[Person(name="Alex"), Person(name="Sam")])
     _, seen, _ = await run_against([([opened.model_dump_json()], None)], until=lambda s: s.notes)
     assert seen.notes == ["Alex and Sam both changed a.py. It stays as it is until one of them decides."]
+
+
+async def test_a_new_conflict_pops_up_on_the_screen():
+    opened = ConflictOpened(conflict_id=uuid.uuid4(), path="a.py",
+                            regions=[ConflictRegion(start_line=1, base="", mine="a", theirs="b")],
+                            between=[Person(name="Alex"), Person(name="Sam")])
+    alerts = []
+    await run_against([([opened.model_dump_json()], None)], until=lambda s: s.notes, alerts=alerts)
+    assert alerts == [("Conflict in a.py",
+                       "Alex and Sam both changed the same lines. Open Relay to choose which version to keep.")]
 
 
 async def test_unknown_or_broken_messages_are_ignored():

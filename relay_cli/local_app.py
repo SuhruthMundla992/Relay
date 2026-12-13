@@ -13,6 +13,9 @@ can't press the buttons.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import logging
 import os
 import secrets
 import socket
@@ -25,22 +28,26 @@ from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from uuid import UUID
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from relay_cli import config
-from relay_cli.api_client import ApiClient, Refused, TooManyTries
+from relay_cli import config, popup
+from relay_cli.api_client import ApiClient, NotLoggedIn, Refused, TooManyTries
 from relay_cli.daemon import SETTINGS_FILE, link_folder, relay_home, run_folder
 from relay_cli.main import DEFAULT_SERVER
 from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
-from relay_core.schemas import ResolveConflict
+from relay_core.schemas import ProjectJoined, ResolveConflict, SignInSetup
 
 FOLDERS_FILE = "folders.json"  # in ~/.relay/: which folders this computer has linked
+ACCOUNT_FILE = "account.json"  # in ~/.relay/: who is signed in with Google, and the account's token
+JOINS_FILE = "joins.json"  # in ~/.relay/: requests to join that the owner hasn't answered yet
+SIGN_IN_WAIT = 600.0  # seconds a Google sign-in may take before it has to start again
+CHECK_ACCOUNT_EVERY = 4.0  # seconds between asking the server about join requests
 PAGE = Path(__file__).with_name("app_page") / "index.html"
 LOG_LINES = 50  # activity lines kept per project
 SERVER_COMMAND = [sys.executable, "-m", "relay_server.main"]  # what `relay-server` runs
@@ -82,6 +89,51 @@ def _find(project_id: str) -> dict:
         if entry["project_id"] == project_id:
             return entry
     raise Problem("Relay doesn't know that project on this computer.")
+
+
+# --- Who is signed in (Google, through the server's Supabase) ---
+
+def signed_in(url: str) -> dict | None:
+    """{server_url, account_token, email, name} if this computer is signed in to that server."""
+    account = config.load(relay_home(), ACCOUNT_FILE, None)
+    return account if account and account.get("server_url") == url else None
+
+
+def _save_account(url: str, token: str, email: str, name: str) -> None:
+    config.save(relay_home(), ACCOUNT_FILE, {"server_url": url, "account_token": token, "email": email, "name": name})
+
+
+def _forget_account() -> None:
+    config.save(relay_home(), ACCOUNT_FILE, None)
+
+
+def waiting_joins() -> list[dict]:
+    """Requests to join this computer made, with where the folder goes once the owner accepts."""
+    return config.load(relay_home(), JOINS_FILE, {"joins": []})["joins"]
+
+
+def _save_joins(joins: list[dict]) -> None:
+    config.save(relay_home(), JOINS_FILE, {"joins": joins})
+
+
+def _pkce() -> tuple[str, str]:
+    """(verifier, challenge): proves the sign-in that comes back is the one this app started."""
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+async def supabase_access_token(supabase_url: str, anon_key: str, code: str, verifier: str) -> str:
+    """Swap the code Google sign-in sent back for Supabase's access token."""
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as http:
+            reply = await http.post(f"{supabase_url}/auth/v1/token", params={"grant_type": "pkce"},
+                                    json={"auth_code": code, "code_verifier": verifier}, headers={"apikey": anon_key})
+    except httpx.HTTPError:
+        raise Problem("Couldn't reach Google sign-in. Check the internet connection and try again.") from None
+    if reply.status_code != 200 or "access_token" not in reply.json():
+        raise Problem("Google sign-in didn't finish. Try again.")
+    return reply.json()["access_token"]
 
 
 # --- Folders ---
@@ -162,8 +214,9 @@ class Syncing:
 class Folders:
     """Starts and stops run_folder() for each project. One task per folder, all in this program."""
 
-    def __init__(self) -> None:
+    def __init__(self, alert=None) -> None:
         self.syncing: dict[str, Syncing] = {}
+        self.alert = alert  # alert(project_id, title, text): a pop-up on the screen
 
     def get(self, project_id: str) -> Syncing:
         folder = Path(_find(project_id)["folder"])
@@ -184,7 +237,8 @@ class Folders:
             return
         s.problem = None
         s.note("Started syncing.")
-        s.task = asyncio.create_task(run_folder(s.folder, notify=s.note))
+        alert = (lambda title, text: self.alert(project_id, title, text)) if self.alert else None
+        s.task = asyncio.create_task(run_folder(s.folder, notify=s.note, alert=alert))
         s.task.add_done_callback(lambda task: self._ended(s, task))
 
     @staticmethod
@@ -376,11 +430,148 @@ def _describe(entry: dict, s: Syncing | None) -> dict:
 
 # --- The app ---
 
-def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalServer | None = None) -> FastAPI:
-    """The page and its buttons. `token` is the secret every button press must send."""
-    folders = Folders()
+class Answer(BaseModel):
+    approve: bool
+
+
+def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalServer | None = None,
+               alert=None, page_url: str | None = None, check_every: float | None = CHECK_ACCOUNT_EVERY) -> FastAPI:
+    """The page and its buttons. `token` is the secret every button press must send.
+
+    alert(title, text, open_url): how pop-ups are shown (popup.show, or a stand-in in tests).
+    page_url: this page's address, so clicking a pop-up opens it.
+    check_every: seconds between account checks in the background; None for none (tests call check_account).
+    """
+    show = alert if alert is not None else popup.show
     server = server or LocalServer()
+    folders = Folders(alert=lambda pid, title, text: show(title, text, _page(pid)))
     picking = asyncio.Lock()  # one folder chooser at a time
+    sign_ins: dict[str, dict] = {}  # Google sign-ins started here, by their `state`
+    known: dict = {"me": None, "setup": {}}  # the latest GET /me, and each server's sign-in setup
+    seen_asking: set[str] = set()  # join requests already shown as a pop-up
+
+    def _page(project_id: str | None = None) -> str | None:
+        if page_url is None:
+            return None
+        return f"{page_url}?open={project_id}" if project_id else page_url
+
+    async def setup(url: str):
+        """Whether this server signs people in with Google. None if it can't be reached (asked again later)."""
+        if url not in known["setup"]:
+            try:
+                async with ApiClient(url) as api:
+                    known["setup"][url] = await api.sign_in_setup()
+            except Offline:
+                return None
+            except Refused:  # an older server, from before sign-in
+                known["setup"][url] = SignInSetup(google=False)
+        return known["setup"][url]
+
+    async def uses_google(url: str) -> bool:
+        found = await setup(url)
+        return bool(found and found.google)
+
+    def account_for(url: str) -> dict:
+        account = signed_in(url)
+        if account is None:
+            raise Problem("Sign in with Google first: projects belong to your Google account.")
+        return account
+
+    async def as_account(url: str, work):
+        """Run work(api) with the account's token. A token the server forgot signs this computer out."""
+        account = account_for(url)
+
+        async def call():
+            async with ApiClient(url, account["account_token"]) as api:
+                try:
+                    return await work(api)
+                except NotLoggedIn:
+                    _forget_account()
+                    known["me"] = None
+                    raise Problem("You've been signed out. Sign in with Google again.") from None
+
+        return await _ask(call())
+
+    async def finish_join(url: str, joined: ProjectJoined, place: Path, wanted: str | None, use_existing: bool) -> dict:
+        """The owner said yes (or there was nobody to ask): make the folder, link it, and start syncing."""
+        async def look():
+            async with ApiClient(url, joined.device_token, joined.project_id) as api:
+                return await api.info()
+
+        info = await _ask(look())
+        pid = str(joined.project_id)
+        if any(p["project_id"] == pid for p in known_projects()):
+            raise Problem(f"This computer is already in '{info.name}'. It's in your list.")
+        if use_existing:
+            folder = _existing_folder(place)  # its files are shared, and the project's files arrive in it
+        else:
+            folder = _free_folder(place, wanted or _clean_name(info.name, "project name"))
+            folder.mkdir(parents=True, exist_ok=True)
+        _link(folder, joined.project_id, url, joined.device_token)
+        _remember({"project_id": pid, "name": info.name, "code": info.code, "folder": str(folder)})
+        folders.start(pid)
+        return {"id": pid, "code": info.code, "folder": str(folder), "name": info.name}
+
+    async def check_account() -> None:
+        """Who's asking to join your projects, and has an owner answered you? Pop-ups for both."""
+        url = server.url
+        account = signed_in(url)
+        if account is None:
+            known["me"] = None
+            return
+        async with ApiClient(url, account["account_token"]) as api:
+            try:
+                me = await api.me()
+            except NotLoggedIn:  # signed out somewhere else, or the server forgot this computer
+                _forget_account()
+                known["me"] = None
+                return
+            except (Offline, Refused):
+                return
+            known["me"] = me
+            for asking in me.asking:
+                if str(asking.request_id) not in seen_asking:
+                    seen_asking.add(str(asking.request_id))
+                    show(f"{asking.name} wants to join {asking.project_name}",
+                         f"{asking.email} used the join code. Open Relay to accept or decline.", _page())
+            for entry in waiting_joins():
+                if entry["server_url"] != url or entry["status"] != "waiting":
+                    continue
+                try:
+                    answer = await api.join_status(UUID(entry["request_id"]))
+                except ValueError:  # a damaged joins.json: say so, and keep checking the others
+                    _update_join(entry["request_id"], status="problem", problem="This request was damaged. Remove it and join again.")
+                    continue
+                except (Offline, NotLoggedIn):
+                    return
+                except Refused:  # the request is gone (the project was deleted)
+                    _update_join(entry["request_id"], status="declined", problem="That project doesn't exist any more.")
+                    continue
+                if answer.status == "joined":
+                    await _joined_later(url, entry, answer.joined)
+                elif answer.status == "declined":
+                    _update_join(entry["request_id"], status="declined")
+                    show("Your request to join was declined", f"The owner of the project with code {entry['code']} "
+                         "said no. Ask them if that's a mistake.", _page())
+
+    async def _joined_later(url: str, entry: dict, joined: ProjectJoined) -> None:
+        try:
+            made = await finish_join(url, joined, Path(entry["location"]), entry["folder_name"] or None,
+                                     entry["use_existing"])
+        except Problem as e:
+            _update_join(entry["request_id"], status="problem", problem=str(e))
+            return
+        _save_joins([j for j in waiting_joins() if j["request_id"] != entry["request_id"]])
+        show(f"You're in {made['name']}", f"The owner accepted you. The files are arriving in {made['folder']}.",
+             _page(made["id"]))
+
+    async def watch_account() -> None:
+        while True:
+            try:
+                await check_account()
+            except Exception:
+                logging.getLogger(__name__).exception("Checking the account failed")
+            await asyncio.sleep(check_every)
 
     async def open_relay():
         """Start the server if it's ours to start, then sync everything, like Google Drive does on opening."""
@@ -395,14 +586,18 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
     @asynccontextmanager
     async def lifespan(_app):
         opening = asyncio.create_task(open_relay())  # in the background, so the page opens straight away
+        watching = asyncio.create_task(watch_account() if check_every else asyncio.sleep(0))
         yield
-        opening.cancel()
-        await asyncio.gather(opening, return_exceptions=True)
+        for task in (opening, watching):
+            task.cancel()
+        await asyncio.gather(opening, watching, return_exceptions=True)
         await folders.stop_all()  # first, so pending changes reach the server
         await server.stop()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.folders = folders
+    app.state.check_account = check_account  # for tests: check now instead of waiting
+    app.state.exchange = supabase_access_token  # for tests: they swap in a pretend Supabase
 
     @app.middleware("http")
     async def only_this_page(request: Request, call_next):
@@ -424,11 +619,107 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
 
     @app.get("/api/state")
     async def state():
+        url = server.url
+        account = signed_in(url)
+        found = await setup(url)
+        me = known["me"] if account else None
         return {
             "server": await server.describe(),
             "default_location": str(Path.home() / "Relay"),
             "projects": [_describe(e, folders.syncing.get(e["project_id"])) for e in known_projects()],
+            "google": None if found is None else found.google,  # None: the server can't be reached yet
+            "account": {"email": account["email"], "name": account["name"]} if account else None,
+            "asking": [a.model_dump(mode="json") for a in me.asking] if me else [],
+            "waiting": [{k: j[k] for k in ("request_id", "code", "asked_at", "status", "problem", "location")}
+                        for j in waiting_joins() if j["server_url"] == url],
         }
+
+    # --- Google sign-in ---
+
+    @app.post("/api/sign-in")
+    async def start_sign_in(request: Request):
+        await server.ensure()
+        url = server.url
+        found = await setup(url)
+        if found is None:
+            raise Problem(f"Can't reach the Relay server at {url}. Check that it's running.")
+        if not found.google:
+            raise Problem("This Relay server doesn't have Google sign-in set up. Whoever hosts it adds "
+                          "SUPABASE_URL and SUPABASE_ANON_KEY to its .env, then restarts it.")
+        verifier, challenge = _pkce()
+        state_key = secrets.token_urlsafe(24)
+        now = time.monotonic()
+        for old in [k for k, v in sign_ins.items() if now - v["started"] > SIGN_IN_WAIT]:
+            del sign_ins[old]
+        sign_ins[state_key] = {"verifier": verifier, "url": url, "started": now,
+                               "supabase_url": found.supabase_url, "anon_key": found.anon_key}
+        # Always 127.0.0.1, the address the page was opened on, so Supabase's allowed list needs one entry.
+        port = f":{request.url.port}" if request.url.port else ""
+        back = f"http://127.0.0.1{port}/sign-in/done/{state_key}"
+        query = urlencode({"provider": "google", "redirect_to": back, "code_challenge": challenge,
+                           "code_challenge_method": "s256"})
+        return {"url": f"{found.supabase_url}/auth/v1/authorize?{query}"}
+
+    @app.get("/sign-in/done/{state_key}")
+    async def sign_in_done(state_key: str, code: str = "", error: str = "", error_description: str = ""):
+        """Where Google sign-in comes back to. Not under /api: it's opened by the browser, not the page.
+
+        Only a sign-in this app started (a `state` it made, used once, within 10 minutes) counts,
+        so another website can't sign this computer in to someone else's account.
+        """
+        def back(message: str) -> RedirectResponse:
+            return RedirectResponse(f"/?signin={quote(message)}", status_code=303)
+
+        pending = sign_ins.pop(state_key, None)
+        if pending is None or time.monotonic() - pending["started"] > SIGN_IN_WAIT:
+            return back("That sign-in expired. Try again.")
+        if error or not code:
+            return back(error_description or "Sign-in was cancelled.")
+        try:
+            access = await app.state.exchange(pending["supabase_url"], pending["anon_key"], code, pending["verifier"])
+
+            async def swap():
+                async with ApiClient(pending["url"]) as api:
+                    return await api.sign_in(access)
+
+            signed = await _ask(swap())
+        except Problem as e:
+            return back(str(e))
+        _save_account(pending["url"], signed.account_token, signed.account.email, signed.account.name)
+        known["me"] = None
+        seen_asking.clear()
+        return back("ok")
+
+    @app.post("/api/sign-out")
+    async def sign_out():
+        url = server.url
+        account = signed_in(url)
+        if account is not None:
+            try:
+                async with ApiClient(url, account["account_token"]) as api:
+                    await api.sign_out()
+            except (Offline, Refused):
+                pass  # signed out here either way
+        _forget_account()
+        known["me"] = None
+        return {"ok": True}
+
+    # --- Join requests ---
+
+    @app.post("/api/requests/{request_id}")
+    async def answer_request(request_id: UUID, body: Answer):
+        decided = await as_account(server.url, lambda api: api.decide_request(request_id, body.approve))
+        if known["me"] is not None:
+            known["me"] = known["me"].model_copy(
+                update={"asking": [a for a in known["me"].asking if a.request_id != request_id]})
+        return {"status": decided.status}
+
+    @app.post("/api/waiting/{request_id}/remove")
+    async def remove_waiting(request_id: str):
+        _save_joins([j for j in waiting_joins() if j["request_id"] != request_id])
+        return {"ok": True}
+
+    # --- Server ---
 
     @app.post("/api/server/start")
     async def start_server():
@@ -449,6 +740,8 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         async with picking:
             return {"path": await asyncio.to_thread(_pick_folder)}
 
+    # --- Projects ---
+
     @app.post("/api/projects")
     async def create(body: NewProject):
         name = _clean_name(body.name, "project name")
@@ -462,11 +755,14 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         await server.ensure()  # starts it here if this computer hosts it
         url = server.url
 
-        async def make():
-            async with ApiClient(url) as api:
-                return await api.create_project(name, your_name)
+        if await uses_google(url):
+            made = await as_account(url, lambda api: api.create_owned_project(name, your_name))
+        else:  # a server without sign-in: plain codes (dev_mode)
+            async def make():
+                async with ApiClient(url) as api:
+                    return await api.create_project(name, your_name)
 
-        made = await _ask(make())
+            made = await _ask(make())
         folder.mkdir(parents=True, exist_ok=True)  # an existing folder is fine: its files are shared
         _link(folder, made.project_id, url, made.device_token)
         pid = str(made.project_id)
@@ -481,30 +777,30 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         if body.use_existing:
             _existing_folder(place)  # check before joining, so a bad folder doesn't leave a half-made member
         wanted = _clean_name(body.folder_name, "folder name") if body.folder_name.strip() else None
-        if not body.code.strip():
+        code = body.code.strip()
+        if not code:
             raise Problem("Type the join code a teammate gave you.")
         await server.ensure()
         url = server.url
 
-        async def enter():
-            async with ApiClient(url) as api:
-                joined = await api.join(body.code.strip(), your_name)
-            async with ApiClient(url, joined.device_token, joined.project_id) as api:
-                return joined, await api.info()
+        if not await uses_google(url):  # a server without sign-in: plain codes join straight away
+            async def enter():
+                async with ApiClient(url) as api:
+                    return await api.join(code, your_name)
 
-        joined, info = await _ask(enter())
-        pid = str(joined.project_id)
-        if any(p["project_id"] == pid for p in known_projects()):
-            raise Problem(f"This computer is already in '{info.name}'. It's in your list.")
-        if body.use_existing:
-            folder = place  # its files are shared, and the project's files arrive in it
-        else:
-            folder = _free_folder(place, wanted or _clean_name(info.name, "project name"))
-            folder.mkdir(parents=True, exist_ok=True)
-        _link(folder, joined.project_id, url, joined.device_token)
-        _remember({"project_id": pid, "name": info.name, "code": info.code, "folder": str(folder)})
-        folders.start(pid)
-        return {"id": pid, "code": info.code, "folder": str(folder)}
+            joined = await _ask(enter())
+            return {**await finish_join(url, joined, place, wanted, body.use_existing), "waiting": False}
+
+        answer = await as_account(url, lambda api: api.ask_to_join(code, your_name))
+        if answer.status == "joined":  # already a member (another laptop of yours)
+            return {**await finish_join(url, answer.joined, place, wanted, body.use_existing), "waiting": False}
+        others = [j for j in waiting_joins() if j["request_id"] != str(answer.request_id)]
+        _save_joins([*others, {
+            "request_id": str(answer.request_id), "server_url": url, "code": code.upper(), "your_name": your_name,
+            "location": str(place), "folder_name": wanted or "", "use_existing": body.use_existing,
+            "asked_at": time.strftime("%Y-%m-%d %H:%M"), "status": "waiting", "problem": None,
+        }])
+        return {"waiting": True, "request_id": str(answer.request_id)}
 
     @app.post("/api/projects/{project_id}/start")
     async def start(project_id: str):
@@ -561,6 +857,10 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
     return app
 
 
+def _update_join(request_id: str, **changes) -> None:
+    _save_joins([{**j, **changes} if j["request_id"] == request_id else j for j in waiting_joins()])
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -574,7 +874,7 @@ def run(open_browser: bool = True) -> None:
     port = _free_port()
     token = secrets.token_urlsafe(24)
     link = f"http://127.0.0.1:{port}/#{token}"  # after #, so the secret is never sent in a request line
-    app = create_app(token, {f"127.0.0.1:{port}", f"localhost:{port}"})
+    app = create_app(token, {f"127.0.0.1:{port}", f"localhost:{port}"}, page_url=f"http://127.0.0.1:{port}/")
     print(f"Relay is open at:\n  {link}\nKeep this window open. Press Ctrl+C to stop syncing and close Relay.")
     if open_browser:
         threading.Timer(1.0, webbrowser.open, [link]).start()

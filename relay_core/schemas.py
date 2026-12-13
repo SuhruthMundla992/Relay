@@ -89,6 +89,86 @@ class FileList(Message):
     files: list[FileEntry]
 
 
+# --- Accounts: Google sign-in through Supabase, and asking to join ---
+
+class SignInSetup(Message):
+    """GET /sign-in: how this server signs people in. The anon key is public by design."""
+
+    google: bool
+    supabase_url: str | None = None
+    anon_key: str | None = None
+
+
+class SignIn(Message):
+    """POST /sign-in: the access token Supabase gave after the Google sign-in."""
+
+    access_token: str = Field(min_length=1, max_length=20000)
+
+
+class Account(Message):
+    email: str
+    name: str
+
+
+class SignedIn(Message):
+    """Reply to POST /sign-in. Keep account_token secret: it's this computer's key to the account."""
+
+    account_token: str
+    account: Account
+
+
+class AccountProject(Message):
+    id: UUID
+    name: str
+    code: str
+    owner: bool  # True: you made it, and you accept or decline who joins
+
+
+class Asking(Message):
+    """Someone waiting to join a project you own."""
+
+    request_id: UUID
+    project_id: UUID
+    project_name: str
+    name: str
+    email: str
+
+
+class Me(Message):
+    """GET /me"""
+
+    account: Account
+    projects: list[AccountProject]
+    asking: list[Asking]
+
+
+class JoinAnswer(Message):
+    """Reply to POST /account/join and GET /account/join/{id}.
+
+    joined: here is this laptop's token. waiting: the owner hasn't decided. declined: they said no.
+    """
+
+    status: Literal["joined", "waiting", "declined"]
+    request_id: UUID | None = None
+    joined: ProjectJoined | None = None
+
+    @model_validator(mode="after")
+    def _token_only_when_joined(self) -> JoinAnswer:
+        if (self.status == "joined") != (self.joined is not None):
+            raise ValueError("only a joined answer carries the laptop's token")
+        return self
+
+
+class DecideRequest(Message):
+    """POST /account/requests/{id}: the owner's answer."""
+
+    approve: bool
+
+
+class RequestDecided(Message):
+    status: Literal["approved", "declined"]
+
+
 # --- Publishing a change ---
 
 class PublishChange(Message):

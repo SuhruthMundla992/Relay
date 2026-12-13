@@ -13,7 +13,9 @@ from dotenv import dotenv_values
 from relay_server.db import Database
 
 ROOT = Path(__file__).parent.parent
-MIGRATION = ROOT / "relay_server" / "migrations" / "001_initial.sql"
+MIGRATIONS = ROOT / "relay_server" / "migrations"
+# Each migration, in order, with how many times it names the real `relay` schema.
+SCHEMA_MENTIONS = {"001_initial.sql": 3, "002_accounts.sql": 1}
 
 
 def pytest_addoption(parser):
@@ -28,12 +30,18 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason="needs a real database: run pytest --db"))
 
 
-def migration_for(schema: str) -> str:
-    """001_initial.sql, aimed at a throwaway schema instead of `relay`."""
+def migration_for(schema: str) -> list[str]:
+    """Every migration, in order, aimed at a throwaway schema instead of `relay`."""
     _check_test_schema(schema)
-    sql, changed = re.subn(r"\b(SCHEMA|search_path TO) relay\b", rf"\1 {schema}", MIGRATION.read_text(encoding="utf-8"))
-    assert changed == 3, "001_initial.sql changed: make sure tests can't touch the real tables"
-    return sql
+    found = sorted(p.name for p in MIGRATIONS.glob("[0-9][0-9][0-9]_*.sql"))
+    assert found == sorted(SCHEMA_MENTIONS), "a migration was added: list it in SCHEMA_MENTIONS"
+    scripts = []
+    for name in found:
+        sql, changed = re.subn(r"\b(SCHEMA|search_path TO) relay\b", rf"\1 {schema}",
+                               (MIGRATIONS / name).read_text(encoding="utf-8"))
+        assert changed == SCHEMA_MENTIONS[name], f"{name} changed: make sure tests can't touch the real tables"
+        scripts.append(sql)
+    return scripts
 
 
 def _check_test_schema(schema: str) -> None:
@@ -55,15 +63,16 @@ def db_schema(db_url):
     """A fresh set of tables for this run, dropped at the end even if tests fail."""
     schema = f"test_{secrets.token_hex(6)}"
 
-    async def run(sql):
+    async def run(*scripts):
         conn = await asyncpg.connect(db_url)
         try:
-            await conn.execute(sql)
+            for sql in scripts:
+                await conn.execute(sql)
         finally:
             await conn.close()
 
     try:
-        asyncio.run(run(migration_for(schema)))
+        asyncio.run(run(*migration_for(schema)))
         yield schema
     finally:
         _check_test_schema(schema)  # never drop anything else
@@ -76,3 +85,9 @@ async def db(db_url, db_schema):
     await database.connect()
     yield database
     await database.close()
+
+
+@pytest.fixture(autouse=True)
+def no_popups(monkeypatch):
+    """Tests never put a real pop-up on the screen (relay_cli/popup.py)."""
+    monkeypatch.setenv("RELAY_NO_POPUPS", "1")

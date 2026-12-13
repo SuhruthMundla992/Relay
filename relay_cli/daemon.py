@@ -65,8 +65,13 @@ def read_link(folder: Path, home: Path | None = None) -> Link:
     return Link(UUID(settings["project_id"]), server_url, token)
 
 
-async def run_folder(folder: Path, notify: Callable[[str], None] = print, home: Path | None = None) -> None:
-    """Sync the folder until cancelled (Ctrl+C), then send what's pending and stop cleanly."""
+async def run_folder(folder: Path, notify: Callable[[str], None] = print, home: Path | None = None,
+                     alert: Callable[[str, str], None] | None = None) -> None:
+    """Sync the folder until cancelled (Ctrl+C), then send what's pending and stop cleanly.
+
+    notify(text): every message, for the log. alert(title, text): the few that need the
+    person (a conflict), shown as a pop-up on the screen.
+    """
     folder = Path(folder).absolute()
     link = read_link(folder, home)
     config.claim_daemon(folder, port=0)  # one Relay per folder
@@ -77,7 +82,8 @@ async def run_folder(folder: Path, notify: Callable[[str], None] = print, home: 
         engine: SyncEngine | None = None
         watcher = Watcher(folder, lambda report: engine.submit(report), guard, bases)
         engine = SyncEngine(folder, api, bases, guard, watcher, notify=notify)
-        live = LiveConnection(link.server_url, link.token, link.project_id, engine.submit, notify=notify)
+        live = LiveConnection(link.server_url, link.token, link.project_id, engine.submit, notify=notify,
+                              alert=alert)
 
         watcher.start()
         working = asyncio.create_task(engine.run())

@@ -20,6 +20,13 @@ from relay_cli.config import check_server_url
 from relay_cli.sync_engine import Offline
 from relay_core.schemas import (
     ChangesSince,
+    DecideRequest,
+    JoinAnswer,
+    Me,
+    RequestDecided,
+    SignedIn,
+    SignIn,
+    SignInSetup,
     ConflictResolved,
     ConflictState,
     FileList,
@@ -86,6 +93,35 @@ class ApiClient:
     async def join(self, code: str, your_name: str) -> ProjectJoined:
         body = JoinRequest(code=code, your_name=your_name)
         return ProjectJoined.model_validate_json(await self._send("POST", "/join", body))
+
+    # --- Accounts: Google sign-in. Made with the account token, not a project's device token ---
+
+    async def sign_in_setup(self) -> SignInSetup:
+        return SignInSetup.model_validate_json(await self._send("GET", "/sign-in"))
+
+    async def sign_in(self, access_token: str) -> SignedIn:
+        return SignedIn.model_validate_json(await self._send("POST", "/sign-in", SignIn(access_token=access_token)))
+
+    async def sign_out(self) -> None:
+        await self._send("POST", "/sign-out")
+
+    async def me(self) -> Me:
+        return Me.model_validate_json(await self._send("GET", "/me"))
+
+    async def create_owned_project(self, name: str, your_name: str) -> ProjectJoined:
+        body = ProjectCreate(name=name, your_name=your_name)
+        return ProjectJoined.model_validate_json(await self._send("POST", "/account/projects", body))
+
+    async def ask_to_join(self, code: str, your_name: str) -> JoinAnswer:
+        body = JoinRequest(code=code, your_name=your_name)
+        return JoinAnswer.model_validate_json(await self._send("POST", "/account/join", body))
+
+    async def join_status(self, request_id: UUID) -> JoinAnswer:
+        return JoinAnswer.model_validate_json(await self._send("GET", f"/account/join/{request_id}"))
+
+    async def decide_request(self, request_id: UUID, approve: bool) -> RequestDecided:
+        reply = await self._send("POST", f"/account/requests/{request_id}", DecideRequest(approve=approve))
+        return RequestDecided.model_validate_json(reply)
 
     # --- The project (sync_engine's Server, plus a few for the commands) ---
 

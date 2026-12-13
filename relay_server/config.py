@@ -18,6 +18,30 @@ class Settings(BaseSettings):
 
     database_url: SecretStr = Field(validation_alias="DATABASE_URL")
     dev_mode: bool = Field(False, validation_alias="RELAY_DEV_MODE")  # joining with project codes
+    # Google sign-in goes through Supabase Auth. Both empty: sign-in is off.
+    # The anon key is public by design (it ships in every Supabase web page); it is not the service key.
+    supabase_url: str | None = Field(None, validation_alias="SUPABASE_URL")
+    supabase_anon_key: str | None = Field(None, validation_alias="SUPABASE_ANON_KEY")
+
+    @property
+    def google_sign_in(self) -> bool:
+        return bool(self.supabase_url and self.supabase_anon_key)
+
+    @field_validator("supabase_url", "supabase_anon_key")
+    @classmethod
+    def _blank_is_none(cls, value: str | None) -> str | None:
+        return (value or "").strip() or None
+
+    @field_validator("supabase_url")
+    @classmethod
+    def _supabase_over_https(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parts = urlsplit(value)
+        local = parts.hostname in ("localhost", "127.0.0.1", "::1")
+        if not parts.hostname or (parts.scheme != "https" and not local):
+            raise ValueError("SUPABASE_URL must be your project's https address, like https://abc.supabase.co")
+        return value.rstrip("/")
 
     @field_validator("database_url")
     @classmethod

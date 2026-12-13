@@ -114,6 +114,33 @@
   .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #2b2f36; color: #fff; padding: 10px 18px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; }
   .toast.show { opacity: 1; }
   .locked { max-width: 520px; margin: 120px auto; text-align: center; color: var(--muted); }
+
+  /* Google sign-in */
+  .account { display: flex; align-items: center; gap: 8px; }
+  .google { display: inline-flex; align-items: center; gap: 10px; border: 1px solid #c6cbd2; background: var(--paper); border-radius: 20px; padding: 6px 14px 6px 10px; color: var(--ink); white-space: nowrap; }
+  .google:hover { background: var(--band); }
+  .google svg { width: 18px; height: 18px; }
+  .me { display: inline-flex; align-items: center; gap: 8px; border: 0; background: none; padding: 4px; border-radius: 20px; }
+  .me:hover { background: var(--band); }
+  .avatar { width: 32px; height: 32px; border-radius: 50%; background: #7b5be0; color: #fff; display: grid; place-items: center; font-weight: 600; }
+  .gbig { display: flex; justify-content: center; margin-top: 18px; }
+  .gbig .google { padding: 10px 22px 10px 16px; font-size: 15px; }
+
+  /* Pop-up cards, bottom right */
+  .popups { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 10px; z-index: 30; width: min(380px, calc(100vw - 40px)); }
+  .pop { background: var(--paper); border-radius: 10px; box-shadow: 0 6px 28px rgba(0,0,0,.22); padding: 14px 16px; border-left: 4px solid var(--accent); animation: rise .18s ease-out; }
+  .pop.warn { border-left-color: var(--warn); }
+  .pop .top { display: flex; align-items: flex-start; gap: 8px; }
+  .pop .top b { flex: 1; font-weight: 600; }
+  .pop .x { font-size: 18px; padding: 0 6px; }
+  .pop p { margin: 4px 0 10px; color: var(--muted); font-size: 13px; word-break: break-word; }
+  .pop .row { justify-content: flex-end; flex-wrap: wrap; }
+  @keyframes rise { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+  /* Waiting to join */
+  .waiting { margin-top: 26px; }
+  .waiting .item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; }
+  .waiting .item .grow { flex: 1; min-width: 0; }
   @media (max-width: 760px) {
     th:nth-child(3), td:nth-child(3) { display: none; }  /* the folder column; the panel still shows it */
     .search { margin-left: 8px; }
@@ -129,6 +156,7 @@
   <h1>Relay</h1>
   <div class="search"><input id="search" type="search" placeholder="Search your projects" aria-label="Search your projects"></div>
   <button class="server" id="server" title="The Relay server this computer uses"></button>
+  <div class="account" id="account"></div>
 </header>
 
 <main id="main">
@@ -165,6 +193,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="#5f6670" stroke-width="1.2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
         <p>No projects yet. Make one, or join one with a code.</p>
       </div>
+      <div class="waiting" id="waiting" hidden></div>
     </div>
   </section>
 </main>
@@ -262,6 +291,30 @@
   </div>
 </dialog>
 
+<!-- Sign in -->
+<dialog id="signDlg">
+  <div class="dlg">
+    <h3>Sign in to Relay</h3>
+    <p class="lead">Projects belong to your Google account. When someone uses your join code, you choose whether to let them in.</p>
+    <div class="gbig"><button class="google" data-signin><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.6c-.5 2.9-2.2 5.4-4.7 7.1l7.6 5.9c4.4-4.1 7-10.1 7-17.5z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C.9 16.6 0 20.2 0 24s.9 7.4 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg>Sign in with Google</button></div>
+    <div class="error" id="signError"></div>
+    <div class="actions"><button class="btn" data-close>Not now</button></div>
+  </div>
+</dialog>
+
+<!-- Account -->
+<dialog id="accountDlg">
+  <div class="dlg">
+    <h3 id="accName"></h3>
+    <p class="lead" id="accEmail"></p>
+    <div class="hint">Signed in with Google on this computer. Signing out keeps your projects syncing; you need to sign in again to make or join projects, or to let people in.</div>
+    <div class="actions">
+      <button class="btn" data-close>Close</button>
+      <button class="btn danger" id="signOut">Sign out</button>
+    </div>
+  </div>
+</dialog>
+
 <!-- Remove -->
 <dialog id="removeDlg">
   <div class="dlg">
@@ -284,20 +337,23 @@
 </aside>
 
 <div class="toast" id="toast"></div>
+<div class="popups" id="popups" aria-live="polite"></div>
 
 <script>
 "use strict";
 
 // The secret from the link `relay app` opened. It's after the #, so it never travels in a request line.
+// Kept for this address only, so the Google sign-in coming back, or a click on a pop-up, opens a working page.
 const fromLink = location.hash.slice(1);
-if (fromLink) { sessionStorage.setItem("relayToken", fromLink); history.replaceState(null, "", location.pathname); }
-const TOKEN = sessionStorage.getItem("relayToken") || "";
+if (fromLink) { localStorage.setItem("relayToken", fromLink); history.replaceState(null, "", location.pathname + location.search); }
+const TOKEN = localStorage.getItem("relayToken") || "";
+const GOOGLE_G = `<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.6c-.5 2.9-2.2 5.4-4.7 7.1l7.6 5.9c4.4-4.1 7-10.1 7-17.5z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C.9 16.6 0 20.2 0 24s.9 7.4 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg>`;
 
 const $ = (id) => document.getElementById(id);
 const esc = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const sep = navigator.userAgent.includes("Windows") ? "\\" : "/";
 
-let state = { projects: [], server: { url: "", log: [] }, default_location: "" };
+let state = { projects: [], server: { url: "", log: [] }, default_location: "", google: null, account: null, asking: [], waiting: [] };
 let openId = null;
 let removeId = null;
 
@@ -342,6 +398,9 @@ const folderIcon = (color) => `<svg viewBox="0 0 24 24" fill="${color}"><path d=
 // --- Drawing ---
 function render() {
   renderServer();
+  renderAccount();
+  renderWaiting();
+  renderPopups();
   const query = $("search").value.trim().toLowerCase();
   const shown = state.projects.filter((p) => !query || p.name.toLowerCase().includes(query) || p.folder.toLowerCase().includes(query));
   $("table").hidden = state.projects.length === 0;
@@ -356,6 +415,89 @@ function render() {
   }).join("") || `<tr><td colspan="4" class="muted">No projects match “${esc(query)}”.</td></tr>`);
   renderPanel();
 }
+
+// --- Google sign-in ---
+const needsSignIn = () => state.google === true && !state.account;
+
+function renderAccount() {
+  const a = state.account;
+  setHtml($("account"), a
+    ? `<button class="me" id="meBtn" title="${esc(a.email)}"><span class="avatar">${esc((a.name || a.email).trim()[0].toUpperCase())}</span></button>`
+    : state.google ? `<button class="google" data-signin>${GOOGLE_G}Sign in</button>` : "");
+}
+
+async function signIn(button) {
+  if (button) button.disabled = true;
+  try { const { url } = await call("/api/sign-in", {}); location.href = url; }
+  catch (err) { if ($("signDlg").open) showError("signError", err.message); else toast(err.message); if (button) button.disabled = false; }
+}
+document.addEventListener("click", (e) => { const b = e.target.closest("[data-signin]"); if (b) signIn(b); });
+$("account").addEventListener("click", (e) => {
+  if (!e.target.closest("#meBtn")) return;
+  $("accName").textContent = state.account.name; $("accEmail").textContent = state.account.email;
+  $("accountDlg").showModal();
+});
+$("signOut").addEventListener("click", async () => {
+  try { await call("/api/sign-out", {}); toast("Signed out"); } catch (err) { toast(err.message); }
+  $("accountDlg").close(); refresh();
+});
+
+// --- Waiting to join (the owner hasn't answered) ---
+function renderWaiting() {
+  const w = state.waiting;
+  $("waiting").hidden = w.length === 0;
+  setHtml($("waiting"), !w.length ? "" : `<h2>Asked to join</h2>` + w.map((j) => {
+    const chip = j.status === "waiting" ? `<span class="chip warn">Waiting for the owner</span>`
+               : j.status === "declined" ? `<span class="chip bad">Declined</span>` : `<span class="chip bad">Needs attention</span>`;
+    return `<div class="item"><div class="grow"><div>Code <span class="code">${esc(j.code)}</span> · asked ${esc(j.asked_at)}</div>
+      <div class="hint">${esc(j.problem || (j.status === "waiting" ? "You'll get a pop-up when the owner lets you in. The files then arrive in " + j.location : "The owner said no."))}</div></div>
+      ${chip}<button class="btn small" data-unwait="${esc(j.request_id)}">Remove</button></div>`;
+  }).join(""));
+}
+$("waiting").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-unwait]"); if (!b) return;
+  try { await call(`/api/waiting/${b.dataset.unwait}/remove`, {}); } catch (err) { toast(err.message); }
+  refresh();
+});
+
+// --- Pop-up cards: someone asking to join, and conflicts that need your decision ---
+const dismissed = new Set();
+function popupsWanted() {
+  const cards = state.asking.map((a) => ({ key: "ask:" + a.request_id, cls: "",
+    title: `${a.name} wants to join ${a.project_name}`, text: `${a.email} used your join code.`,
+    buttons: `<button class="btn small" data-pop="decline" data-id="${esc(a.request_id)}">Decline</button>
+              <button class="btn small primary" data-pop="accept" data-id="${esc(a.request_id)}">Let them in</button>` }));
+  for (const p of state.projects) for (const f of p.paused.filter((x) => x.yours)) cards.push({
+    key: `conflict:${p.id}:${f.path}`, cls: "warn", title: `Conflict in ${f.path}`,
+    text: `${f.summary || "You and a teammate changed the same lines."} (${p.name})`,
+    buttons: `<button class="btn small" data-pop="open" data-project="${esc(p.id)}">Details</button>
+              <button class="btn small" data-pop="theirs" data-project="${esc(p.id)}" data-path="${esc(f.path)}">Take theirs</button>
+              <button class="btn small primary" data-pop="mine" data-project="${esc(p.id)}" data-path="${esc(f.path)}">Keep mine</button>` });
+  return cards.filter((c) => !dismissed.has(c.key));
+}
+function renderPopups() {
+  setHtml($("popups"), popupsWanted().map((c) => `<div class="pop ${c.cls}" data-key="${esc(c.key)}">
+    <div class="top"><b>${esc(c.title)}</b><button class="x" data-pop="dismiss" aria-label="Dismiss">×</button></div>
+    <p>${esc(c.text)}</p><div class="row">${c.buttons}</div></div>`).join(""));
+}
+$("popups").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-pop]"); if (!b) return;
+  const key = b.closest(".pop").dataset.key, act = b.dataset.pop;
+  if (act === "dismiss") { dismissed.add(key); return renderPopups(); }
+  if (act === "open") { dismissed.add(key); openId = b.dataset.project; return render(); }
+  b.disabled = true;
+  try {
+    if (act === "accept" || act === "decline") {
+      const r = await call(`/api/requests/${b.dataset.id}`, { approve: act === "accept" });
+      toast(r.status === "approved" ? "Let them in. Their laptop joins in a few seconds." : "Declined");
+    } else {
+      await call(`/api/projects/${b.dataset.project}/resolve`, { path: b.dataset.path, choice: act });
+      toast(act === "mine" ? "Kept your version" : "Took their version");
+    }
+    dismissed.add(key);
+  } catch (err) { toast(err.message); b.disabled = false; }
+  refresh();
+});
 
 // --- The server ---
 function serverStatus(s) {
@@ -422,7 +564,7 @@ function renderPanel() {
       <h4>Share</h4>
       <div class="kv"><span class="grow">Join code: <span class="code">${esc(p.code)}</span></span>
         <button class="btn small" data-act="copy">Copy</button></div>
-      <div class="hint">Teammates choose “Join with a code” and type it in.</div>
+      <div class="hint">Teammates choose “Join with a code” and type it in.${state.account ? " You get a pop-up to let each one in." : ""}</div>
     </div>
     <div class="section">
       <h4>Folder</h4>
@@ -537,8 +679,9 @@ function previewJoin() {
 document.querySelectorAll('input[name="newKind"]').forEach((r) => r.addEventListener("change", previewNew));
 document.querySelectorAll('input[name="joinKind"]').forEach((r) => r.addEventListener("change", previewJoin));
 
-$("newTile").addEventListener("click", () => { openForm("newDlg", "newPlace", "newName", "newError"); previewNew(); });
-$("joinTile").addEventListener("click", () => { openForm("joinDlg", "joinPlace", "joinCode", "joinError"); previewJoin(); });
+function askToSignIn() { $("signError").classList.remove("show"); $("signDlg").showModal(); }
+$("newTile").addEventListener("click", () => { if (needsSignIn()) return askToSignIn(); openForm("newDlg", "newPlace", "newName", "newError"); previewNew(); });
+$("joinTile").addEventListener("click", () => { if (needsSignIn()) return askToSignIn(); openForm("joinDlg", "joinPlace", "joinCode", "joinError"); previewJoin(); });
 
 function showError(id, text) { $(id).textContent = text; $(id).classList.add("show"); }
 
@@ -568,8 +711,8 @@ $("joinForm").addEventListener("submit", async (e) => {
                                              use_existing: kind("join") === "existing" });
     localStorage.setItem("relayName", $("joinYou").value.trim());
     $("joinDlg").close(); $("joinCode").value = ""; $("joinFolder").value = "";
-    toast("Joined. The project's files are arriving in " + joined.folder);
-    openId = joined.id;
+    if (joined.waiting) toast("Asked to join. You'll get a pop-up when the owner lets you in.");
+    else { toast("Joined. The project's files are arriving in " + joined.folder); openId = joined.id; }
   } catch (err) { showError("joinError", err.message); }
   go.disabled = false; go.textContent = "Join";
   refresh();
@@ -587,6 +730,13 @@ $("madeCopy").addEventListener("click", () => copy($("madeCode").textContent));
 $("madeOpen").addEventListener("click", () => call(`/api/projects/${madeId}/open`, {}).catch((err) => toast(err.message)));
 
 // --- Start ---
+const params = new URLSearchParams(location.search);
+if (params.has("open")) openId = params.get("open");
+if (params.has("signin")) {
+  const said = params.get("signin");
+  setTimeout(() => toast(said === "ok" ? "Signed in with Google" : said), 300);
+}
+if (params.toString()) history.replaceState(null, "", location.pathname);
 if (!TOKEN) lock(); else { refresh(); setInterval(refresh, 1500); }
 </script>
 </body>

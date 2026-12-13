@@ -34,6 +34,7 @@ def own_home(tmp_path, monkeypatch):
     """Each test gets its own login.json and project list, never the real ones."""
     monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("RELAY_SERVER", raising=False)
+    monkeypatch.setenv("RELAY_NO_POPUPS", "1")  # never a real pop-up on the screen from a test
 
 
 def never_starts_a_server():
@@ -41,8 +42,12 @@ def never_starts_a_server():
     return local_app.LocalServer(port=-1)
 
 
-def client(allowed_hosts=None, server=None):
-    app = local_app.create_app(TOKEN, allowed_hosts, server or never_starts_a_server())
+def client(allowed_hosts=None, server=None, popups=None):
+    """The app, as the page sees it. `popups` (a list) collects (title, text, open_url) for each pop-up."""
+    shown = popups if popups is not None else []
+    app = local_app.create_app(TOKEN, allowed_hosts, server or never_starts_a_server(),
+                               alert=lambda *popup: shown.append(popup), page_url="http://127.0.0.1:5000/",
+                               check_every=None)
     return TestClient(app, headers={"X-Relay-Token": TOKEN})
 
 
@@ -258,3 +263,177 @@ def test_a_wrong_code_says_so(server_url, tmp_path, monkeypatch):  # noqa: F811
         r = c.post("/api/join", json={"code": "ZZZZZZ", "your_name": "Sam", "location": str(tmp_path)})
     assert r.status_code == 400 and "No project has that code." in r.json()["error"]
     assert [p.name for p in tmp_path.iterdir() if p.name != "home"] == []  # no folder was made
+
+
+# --- Google sign-in (a real server, with a pretend Supabase) ---
+
+PEOPLE = {"ana-code": "ana-token", "ben-code": "ben-token"}  # what Google sign-in "sends back" for each
+
+
+@pytest.fixture
+def google_server(db_url, db_schema):
+    """The real server with Google sign-in on. Supabase is never called: tokens map to people here."""
+    import threading
+
+    import uvicorn
+
+    from relay_server import main as server_main
+    from relay_server.accounts import Identity
+    from relay_server.config import Settings
+
+    import uuid
+
+    fresh = uuid.uuid4().hex  # new people for each test: the database is shared by the whole run
+    people = {"ana-token": Identity(f"auth-ana-{fresh}", "ana@example.com", "Ana"),
+              "ben-token": Identity(f"auth-ben-{fresh}", "ben@example.com", "Ben")}
+
+    async def check(token):
+        return people.get(token)
+
+    settings = Settings(_env_file=None, DATABASE_URL=db_url, SUPABASE_URL="https://abc.supabase.co",
+                        SUPABASE_ANON_KEY="public-anon-key")
+    app = server_main.create_app(settings, schema=db_schema)
+    app.state.check_sign_in = check
+    running = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
+    thread = threading.Thread(target=running.run, daemon=True)
+    thread.start()
+    for _ in range(500):
+        if running.started:
+            break
+        time.sleep(0.02)
+    try:
+        yield f"http://127.0.0.1:{running.servers[0].sockets[0].getsockname()[1]}"
+    finally:
+        running.should_exit = True
+        thread.join(10)
+
+
+def sign_in(c, who):
+    """Press "Sign in with Google", then come back from Google the way the browser would."""
+    from urllib.parse import parse_qs, urlsplit
+
+    async def pretend_supabase(supabase_url, anon_key, code, verifier):
+        assert supabase_url == "https://abc.supabase.co" and anon_key == "public-anon-key" and len(verifier) >= 43
+        return PEOPLE[code]
+
+    c.app.state.exchange = pretend_supabase
+    started = c.post("/api/sign-in", json={})
+    assert started.status_code == 200, started.text
+    query = parse_qs(urlsplit(started.json()["url"]).query)
+    assert query["provider"] == ["google"] and query["code_challenge_method"] == ["s256"]
+    back = urlsplit(query["redirect_to"][0])
+    assert back.hostname == "127.0.0.1" and back.path.startswith("/sign-in/done/")
+    done = c.get(f"{back.path}?code={who}-code", follow_redirects=False)
+    assert done.status_code == 303 and done.headers["location"] == "/?signin=ok"
+
+
+@pytest.mark.real_db
+def test_sign_in_ask_to_join_and_the_owner_lets_them_in(google_server, tmp_path, monkeypatch):
+    monkeypatch.setenv("RELAY_SERVER", google_server)
+    ana_popups, ben_popups = [], []
+
+    # Ana: signed out, so making a project asks her to sign in first.
+    with client(popups=ana_popups) as c:
+        state = c.get("/api/state").json()
+        assert state["google"] is True and state["account"] is None
+        refused = c.post("/api/projects", json={"name": "demo", "your_name": "Ana", "location": str(tmp_path / "a")})
+        assert refused.status_code == 400 and "Sign in with Google" in refused.json()["error"]
+        sign_in(c, "ana")
+        assert c.get("/api/state").json()["account"] == {"email": "ana@example.com", "name": "Ana"}
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Ana", "location": str(tmp_path / "a")})
+        assert made.status_code == 200, made.text
+        code, project_id = made.json()["code"], made.json()["id"]
+    # The account token is kept in the Relay home, never in the project folder.
+    account = config.load(tmp_path / "home", "account.json", None)
+    assert account["email"] == "ana@example.com"
+    assert account["account_token"] not in (tmp_path / "a" / "demo" / ".relay" / "settings.json").read_text()
+
+    # Ben, on another computer: the code only asks.
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home2"))
+    with client(popups=ben_popups) as c:
+        sign_in(c, "ben")
+        asked = c.post("/api/join", json={"code": code, "your_name": "Ben", "location": str(tmp_path / "b")})
+        assert asked.status_code == 200 and asked.json()["waiting"] is True
+        [waiting] = c.get("/api/state").json()["waiting"]
+        assert waiting["status"] == "waiting" and waiting["code"] == code
+        assert c.get("/api/state").json()["projects"] == [] and not (tmp_path / "b").exists()
+
+    # Ana gets a pop-up and lets him in.
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home"))
+    with client(popups=ana_popups) as c:
+        _run(c, c.app.state.check_account())
+        [asking] = c.get("/api/state").json()["asking"]
+        assert asking["name"] == "Ben" and asking["email"] == "ben@example.com"
+        assert any(title == "Ben wants to join demo" for title, _, _ in ana_popups)
+        _run(c, c.app.state.check_account())
+        assert sum(title == "Ben wants to join demo" for title, _, _ in ana_popups) == 1  # once, not every check
+        assert c.post(f"/api/requests/{asking['request_id']}", json={"approve": True}).json() == {"status": "approved"}
+        assert c.get("/api/state").json()["asking"] == []
+
+    # Ben's next check: the folder appears and syncs, with a pop-up that opens it.
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home2"))
+    with client(popups=ben_popups) as c:
+        _run(c, c.app.state.check_account())
+        state = c.get("/api/state").json()
+        assert state["waiting"] == []
+        [project] = state["projects"]
+        assert project["id"] == project_id and project["folder"] == str(tmp_path / "b" / "demo")
+        title, _, url = ben_popups[-1]
+        assert title == "You're in demo" and url == f"http://127.0.0.1:5000/?open={project_id}"
+
+        # Signing out forgets the account here; the project keeps syncing.
+        assert c.post("/api/sign-out", json={}).status_code == 200
+        state = c.get("/api/state").json()
+        assert state["account"] is None and state["projects"][0]["syncing"]
+
+
+@pytest.mark.real_db
+def test_a_declined_request_says_so(google_server, tmp_path, monkeypatch):
+    monkeypatch.setenv("RELAY_SERVER", google_server)
+    with client() as c:
+        # Cancelled on Google's page: it says so, and nothing is signed in.
+        from urllib.parse import parse_qs, urlsplit
+        started = c.post("/api/sign-in", json={}).json()["url"]
+        back = urlsplit(parse_qs(urlsplit(started).query)["redirect_to"][0]).path
+        done = c.get(f"{back}?error=access_denied&error_description=Cancelled+by+you", follow_redirects=False)
+        assert done.headers["location"] == "/?signin=Cancelled%20by%20you"
+        assert c.get("/api/state").json()["account"] is None
+        # A sign-in can only come back once.
+        assert "expired" in c.get(f"{back}?code=ana-code", follow_redirects=False).headers["location"]
+
+        sign_in(c, "ana")
+        code = c.post("/api/projects", json={"name": "x", "your_name": "Ana",
+                                             "location": str(tmp_path / "a")}).json()["code"]
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home2"))
+    with client() as c:
+        sign_in(c, "ben")
+        request_id = c.post("/api/join", json={"code": code, "your_name": "Ben",
+                                               "location": str(tmp_path / "b")}).json()["request_id"]
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home"))
+    with client() as c:
+        assert c.post(f"/api/requests/{request_id}", json={"approve": False}).json() == {"status": "declined"}
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home2"))
+    popups = []
+    with client(popups=popups) as c:
+        _run(c, c.app.state.check_account())
+        [waiting] = c.get("/api/state").json()["waiting"]
+        assert waiting["status"] == "declined" and popups[-1][0] == "Your request to join was declined"
+        assert c.post(f"/api/waiting/{request_id}/remove", json={}).status_code == 200
+        assert c.get("/api/state").json()["waiting"] == []
+
+
+def test_a_sign_in_this_app_didnt_start_is_refused():
+    with client() as c:
+        done = c.get("/sign-in/done/made-up?code=x", follow_redirects=False)
+    assert done.status_code == 303 and "expired" in done.headers["location"]
+
+
+def test_signing_in_needs_a_server_with_google():
+    with client() as c:
+        r = c.post("/api/sign-in", json={})
+    assert r.status_code == 400
+
+
+def _run(c, work):
+    """Run a coroutine on the app's own event loop (where its syncing tasks live)."""
+    return c.portal.call(lambda: work)
