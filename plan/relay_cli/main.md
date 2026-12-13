@@ -35,6 +35,7 @@ The CLI's **entry point** (where the program starts): it defines every `relay ..
 | `relay up` | Syncs this folder until Ctrl+C, then sends what's pending |
 | `relay status` | The project, whether Relay is running, paused and unsent files |
 | `relay resolve PATH mine/theirs` | Decides a conflict in one of your paused files |
+| `relay app` | Opens Relay in the browser to do all of the above without the terminal (see `local_app.md`) |
 
 - **Options:** `--folder` (default: here) and `--server` (default `http://127.0.0.1:8000`, or `RELAY_SERVER`).
 - **`relay up` runs in the foreground.** This answers the question above: it's far simpler, and you see what's happening.
