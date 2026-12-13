@@ -1,0 +1,260 @@
+"""Tests for the Relay app (relay_cli/local_app.py). See plan/tests/test_app.md.
+
+The page's buttons are pressed by sending what the page sends. The real-server cases run with: pytest --db
+"""
+
+import socket
+import sys
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from test_commands import server_url  # noqa: F401  (a fixture: the real server in its own thread)
+
+from relay_cli import config, local_app
+
+TOKEN = "test-secret"
+
+# A stand-in for relay-server: answers /health on the port it's given, and nothing else.
+FAKE_SERVER = """
+import http.server, sys
+class Health(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path == "/health" else 404)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+print("fake server listening", flush=True)
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Health).serve_forever()
+"""
+
+
+@pytest.fixture(autouse=True)
+def own_home(tmp_path, monkeypatch):
+    """Each test gets its own login.json and project list, never the real ones."""
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("RELAY_SERVER", raising=False)
+
+
+def never_starts_a_server():
+    """Tests mustn't start the real relay-server: this one's port never matches, so it never tries."""
+    return local_app.LocalServer(port=-1)
+
+
+def client(allowed_hosts=None, server=None):
+    app = local_app.create_app(TOKEN, allowed_hosts, server or never_starts_a_server())
+    return TestClient(app, headers={"X-Relay-Token": TOKEN})
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture
+def fake_server(tmp_path):
+    """A LocalServer that runs the stand-in instead of relay-server."""
+    script = tmp_path / "fake_server.py"
+    script.write_text(FAKE_SERVER)
+    port = free_port()
+    return local_app.LocalServer([sys.executable, str(script), str(port)], url=f"http://127.0.0.1:{port}", port=port)
+
+
+# --- No server needed ---
+
+def test_the_page_loads_without_the_secret_but_the_buttons_need_it():
+    with client() as c:
+        assert c.get("/", headers={"X-Relay-Token": ""}).status_code == 200
+        assert c.get("/api/state", headers={"X-Relay-Token": ""}).status_code == 403
+        assert c.get("/api/state", headers={"X-Relay-Token": "wrong"}).status_code == 403
+        assert c.get("/api/state").status_code == 200
+
+
+def test_another_address_pointing_here_is_refused():
+    with client(allowed_hosts={"127.0.0.1:5000"}) as c:
+        assert c.get("/api/state", headers={"Host": "evil.example"}).status_code == 403
+        assert c.get("/api/state", headers={"Host": "127.0.0.1:5000"}).status_code == 200
+
+
+def test_a_new_computer_has_no_projects_and_uses_its_own_server():
+    with client() as c:
+        state = c.get("/api/state").json()
+    assert state["projects"] == [] and state["server"]["url"] == "http://127.0.0.1:8000"
+
+
+def test_relay_server_changes_the_server(monkeypatch):
+    monkeypatch.setenv("RELAY_SERVER", "https://relay.example")
+    with client() as c:
+        shown = c.get("/api/state").json()["server"]
+    assert shown["url"] == "https://relay.example" and not shown["can_start"]
+
+
+# --- Starting the server ---
+
+async def test_the_app_starts_the_server_and_stops_only_its_own(fake_server):
+    await fake_server.ensure()
+    assert await fake_server.answering() and fake_server.ours
+    assert any("fake server listening" in line for line in fake_server.log)
+    await fake_server.ensure()  # already up: nothing new starts
+    await fake_server.stop()
+    assert not await fake_server.answering() and not fake_server.ours
+
+
+async def test_a_server_that_wont_start_says_why(tmp_path):
+    port = free_port()
+    broken = local_app.LocalServer([sys.executable, "-c", "print('DATABASE_URL is missing'); raise SystemExit(1)"],
+                                   url=f"http://127.0.0.1:{port}", port=port)
+    with pytest.raises(local_app.Problem, match="DATABASE_URL is missing"):
+        await broken.ensure()
+
+
+async def test_a_server_on_another_computer_isnt_started():
+    elsewhere = local_app.LocalServer(url="https://127.0.0.1.example:8000")
+    assert not elsewhere.can_start
+    with pytest.raises(local_app.Problem, match="Whoever hosts it"):
+        await elsewhere.ensure()
+
+
+def test_opening_relay_starts_the_server_and_closing_stops_it(fake_server):
+    with client(server=fake_server) as c:
+        for _ in range(100):
+            if c.get("/api/state").json()["server"]["running"]:
+                break
+            time.sleep(0.1)
+        shown = c.get("/api/state").json()["server"]
+        assert shown["running"] and shown["ours"]
+    assert not fake_server.ours  # closed with the app
+
+
+def test_a_server_relay_didnt_start_isnt_stopped_from_the_page():
+    with client() as c:
+        r = c.post("/api/server/stop", json={})
+    assert r.status_code == 400 and "didn't start" in r.json()["error"]
+
+
+@pytest.mark.parametrize("name", ["", "  ", "a/b", "what?", ".."])
+def test_bad_project_names_are_refused(tmp_path, name):
+    with client() as c:
+        r = c.post("/api/projects", json={"name": name, "your_name": "Alex", "location": str(tmp_path)})
+    assert r.status_code == 400 and "can't be empty" in r.json()["error"]
+
+
+@pytest.mark.parametrize("name", ["CON", "nul.txt", "ends with a dot."])
+def test_names_windows_cant_make_are_refused(tmp_path, name):
+    with client() as c:
+        r = c.post("/api/projects", json={"name": name, "your_name": "Alex", "location": str(tmp_path)})
+    assert r.status_code == 400 and "Windows can't" in r.json()["error"]
+
+
+def test_using_a_folder_that_doesnt_exist_is_refused(tmp_path):
+    with client() as c:
+        r = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path / "nope"),
+                                          "use_existing": True})
+    assert r.status_code == 400 and "isn't a folder" in r.json()["error"]
+
+
+def test_the_whole_home_folder_cant_be_a_project(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_app.Path, "home", classmethod(lambda cls: tmp_path))
+    with client() as c:
+        r = c.post("/api/join", json={"code": "ABCDEF", "your_name": "Sam", "location": str(tmp_path),
+                                      "use_existing": True})
+    assert r.status_code == 400 and "whole home folder" in r.json()["error"]
+
+
+def test_the_location_must_be_a_full_path():
+    with client() as c:
+        r = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": "relative/place"})
+    assert r.status_code == 400 and "full path" in r.json()["error"]
+
+
+def test_a_server_that_isnt_running_says_so_and_makes_no_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("RELAY_SERVER", "http://127.0.0.1:9")
+    with client() as c:
+        r = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path)})
+    assert r.status_code == 400 and "Can't reach the Relay server" in r.json()["error"]
+    assert not (tmp_path / "demo").exists()
+
+
+def test_a_project_this_computer_doesnt_know_is_refused():
+    with client() as c:
+        r = c.post("/api/projects/00000000-0000-0000-0000-000000000000/start", json={})
+    assert r.status_code == 400 and "doesn't know" in r.json()["error"]
+
+
+# --- The real server ---
+
+@pytest.mark.real_db
+def test_create_then_join_from_another_computer(server_url, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    with client() as c:
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path / "a")})
+        assert made.status_code == 200, made.text
+        made = made.json()
+        folder = tmp_path / "a" / "demo"
+        assert made["folder"] == str(folder) and len(made["code"]) == 6
+        assert (folder / ".relay" / "settings.json").exists()
+        [shown] = c.get("/api/state").json()["projects"]
+        assert shown["syncing"] and shown["code"] == made["code"] and shown["name"] == "demo"
+        # The token is in login.json, never in the project folder.
+        token = config.load(tmp_path / "home", "login.json", {})["projects"][made["id"]]
+        assert token not in (folder / ".relay" / "settings.json").read_text()
+
+        # Stop and start again.
+        assert c.post(f"/api/projects/{made['id']}/stop", json={}).status_code == 200
+        assert not c.get("/api/state").json()["projects"][0]["syncing"]
+        assert c.post(f"/api/projects/{made['id']}/start", json={}).status_code == 200
+        assert c.get("/api/state").json()["projects"][0]["syncing"]
+
+        # Making it again in the same place is refused.
+        again = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path / "a")})
+        assert again.status_code == 400 and "already linked" in again.json()["error"]
+
+    # Another computer: its own home. The folder is named after the project, and gets a new name if taken.
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home2"))
+    (tmp_path / "b" / "demo").mkdir(parents=True)
+    (tmp_path / "b" / "demo" / "notes.txt").write_text("someone else's")
+    with client() as c:
+        joined = c.post("/api/join", json={"code": made["code"].lower(), "your_name": "Sam",
+                                           "location": str(tmp_path / "b")})
+        assert joined.status_code == 200, joined.text
+        assert joined.json()["folder"] == str(tmp_path / "b" / "demo (2)")
+        twice = c.post("/api/join", json={"code": made["code"], "your_name": "Sam", "location": str(tmp_path / "b")})
+        assert twice.status_code == 400 and "already in" in twice.json()["error"]
+
+        # Removing stops syncing and forgets it, but the folder stays.
+        assert c.post(f"/api/projects/{made['id']}/remove", json={}).status_code == 200
+        assert c.get("/api/state").json()["projects"] == []
+        assert (tmp_path / "b" / "demo (2)").exists()
+
+
+@pytest.mark.real_db
+def test_a_folder_you_already_have_becomes_the_project(server_url, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    mine = tmp_path / "Somewhere" / "my code"
+    mine.mkdir(parents=True)
+    (mine / "app.py").write_text("print('hi')\n")
+    with client() as c:
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(mine),
+                                             "use_existing": True})
+        assert made.status_code == 200, made.text
+        assert made.json()["folder"] == str(mine)  # no new folder inside it
+        assert (mine / ".relay" / "settings.json").exists() and (mine / "app.py").exists()
+
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home2"))
+    theirs = tmp_path / "Elsewhere" / "empty"
+    theirs.mkdir(parents=True)
+    with client() as c:
+        joined = c.post("/api/join", json={"code": made.json()["code"], "your_name": "Sam", "location": str(theirs),
+                                           "use_existing": True})
+        assert joined.status_code == 200, joined.text
+        assert joined.json()["folder"] == str(theirs)
+
+
+@pytest.mark.real_db
+def test_a_wrong_code_says_so(server_url, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    with client() as c:
+        r = c.post("/api/join", json={"code": "ZZZZZZ", "your_name": "Sam", "location": str(tmp_path)})
+    assert r.status_code == 400 and "No project has that code." in r.json()["error"]
+    assert [p.name for p in tmp_path.iterdir() if p.name != "home"] == []  # no folder was made

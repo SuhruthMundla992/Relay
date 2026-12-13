@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay</title>
+<style>
+  :root {
+    --ink: #1f2328; --muted: #5f6670; --line: #e3e6ea; --band: #f3f5f8; --paper: #fff;
+    --accent: #2f5bea; --accent-soft: #e8eefe; --ok: #1e8e4e; --warn: #b26a00; --bad: #c62828;
+    --radius: 10px; --shadow: 0 1px 2px rgba(0,0,0,.08), 0 2px 8px rgba(0,0,0,.06);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; color: var(--ink); background: var(--paper); }
+  button { font: inherit; cursor: pointer; }
+  input { font: inherit; }
+
+  /* Top bar */
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 24px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--paper); z-index: 5; }
+  .logo { width: 34px; height: 34px; border-radius: 8px; background: var(--accent); display: grid; place-items: center; }
+  .logo svg { width: 20px; height: 20px; }
+  header h1 { font-size: 20px; font-weight: 500; margin: 0; }
+  .search { flex: 1; max-width: 560px; margin-left: 40px; }
+  .search input { width: 100%; padding: 10px 16px; border-radius: 24px; border: 0; background: var(--band); }
+  .search input:focus { outline: 2px solid var(--accent); background: var(--paper); }
+  .server { margin-left: auto; color: var(--muted); font-size: 12px; background: var(--band); padding: 6px 12px; border-radius: 16px; white-space: nowrap; border: 0; display: inline-flex; align-items: center; gap: 6px; }
+  .server:hover { filter: brightness(.96); }
+  .server::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #9aa1aa; }
+  .server.ok { color: var(--ok); background: #e6f4ea; } .server.ok::before { background: var(--ok); }
+  .server.warn { color: var(--warn); background: #fff4e0; } .server.warn::before { background: var(--warn); }
+  .server.bad { color: var(--bad); background: #fdecea; } .server.bad::before { background: var(--bad); }
+  .serverlog { font: 12px/1.4 Consolas, "SF Mono", monospace; background: #f6f7f9; border-radius: 6px; padding: 10px; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin-top: 12px; }
+
+  /* "Start a new project" band */
+  .band { background: var(--band); padding: 18px 24px 26px; }
+  .inner { max-width: 980px; margin: 0 auto; }
+  .band h2, .list h2 { font-size: 15px; font-weight: 500; margin: 0 0 14px; }
+  .tiles { display: flex; gap: 18px; flex-wrap: wrap; }
+  .tile { width: 168px; background: none; border: 0; padding: 0; text-align: left; color: var(--ink); }
+  .tile .card { height: 212px; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; display: grid; place-items: center; transition: border-color .15s; }
+  .tile:hover .card, .tile:focus-visible .card { border-color: var(--accent); }
+  .tile svg { width: 64px; height: 64px; }
+  .tile .label { margin-top: 8px; font-weight: 500; }
+  .tile .sub { color: var(--muted); font-size: 12px; }
+
+  /* Project list */
+  .list { padding: 18px 24px 60px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: 500; color: var(--muted); font-size: 13px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  td { padding: 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: var(--accent-soft); }
+  .pname { display: flex; align-items: center; gap: 12px; font-weight: 500; }
+  .pname svg { width: 22px; height: 22px; flex: none; }
+  .path { color: var(--muted); font-size: 12px; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .code { font-family: Consolas, "SF Mono", monospace; letter-spacing: 1px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 10px; border-radius: 12px; background: var(--band); color: var(--muted); white-space: nowrap; }
+  .chip::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .chip.ok { color: var(--ok); background: #e6f4ea; }
+  .chip.warn { color: var(--warn); background: #fff4e0; }
+  .chip.bad { color: var(--bad); background: #fdecea; }
+  .empty { text-align: center; color: var(--muted); padding: 48px 0; }
+  .empty svg { width: 96px; height: 96px; opacity: .5; }
+
+  /* Dialogs */
+  dialog { border: 0; border-radius: 12px; padding: 0; width: min(480px, 92vw); box-shadow: 0 8px 40px rgba(0,0,0,.25); }
+  dialog::backdrop { background: rgba(20,24,30,.45); }
+  .dlg { padding: 24px; }
+  .dlg h3 { margin: 0 0 4px; font-size: 20px; font-weight: 500; }
+  .dlg p.lead { margin: 0 0 18px; color: var(--muted); }
+  label { display: block; font-size: 13px; font-weight: 500; margin: 14px 0 6px; }
+  .field { width: 100%; padding: 9px 12px; border: 1px solid #c6cbd2; border-radius: 6px; }
+  .field:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  .row { display: flex; gap: 8px; }
+  .row .field { flex: 1; min-width: 0; }
+  .choice { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 16px; }
+  .choice label { display: flex; align-items: center; gap: 6px; margin: 0; font-weight: 400; cursor: pointer; }
+  .choice input { accent-color: var(--accent); margin: 0; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; word-break: break-all; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
+  .btn { border: 1px solid #c6cbd2; background: var(--paper); color: var(--ink); padding: 8px 16px; border-radius: 6px; }
+  .btn:hover { background: var(--band); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn.danger { color: var(--bad); }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .btn.small { padding: 4px 10px; font-size: 12px; }
+  .error { color: var(--bad); background: #fdecea; border-radius: 6px; padding: 10px 12px; margin-top: 14px; display: none; }
+  .error.show { display: block; }
+  .bigcode { font: 600 34px Consolas, "SF Mono", monospace; letter-spacing: 6px; text-align: center; background: var(--band); border-radius: 8px; padding: 18px 0; margin: 8px 0 4px; }
+
+  /* Project panel */
+  .panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 100vw); background: var(--paper); box-shadow: -6px 0 30px rgba(0,0,0,.15); transform: translateX(105%); transition: transform .2s; z-index: 10; display: flex; flex-direction: column; }
+  .panel.open { transform: none; }
+  .panel-head { display: flex; align-items: center; gap: 12px; padding: 18px 20px; border-bottom: 1px solid var(--line); }
+  .panel-head h3 { margin: 0; font-size: 18px; font-weight: 500; flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .x { border: 0; background: none; font-size: 22px; line-height: 1; color: var(--muted); padding: 4px 8px; border-radius: 6px; }
+  .x:hover { background: var(--band); }
+  .panel-body { padding: 4px 20px 24px; overflow: auto; flex: 1; }
+  .section { padding: 16px 0; border-bottom: 1px solid var(--line); }
+  .section:last-child { border-bottom: 0; }
+  .section h4 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .kv { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+  .kv .grow { flex: 1; min-width: 0; word-break: break-all; }
+  .banner { border-radius: 8px; padding: 10px 12px; margin-top: 14px; }
+  .banner.bad { background: #fdecea; color: var(--bad); }
+  .file { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
+  .file .grow { flex: 1; min-width: 0; }
+  .file .summary { font-size: 12px; color: var(--muted); }
+  .log { font-size: 12px; }
+  .log div { padding: 3px 0; display: flex; gap: 10px; }
+  .log time { color: var(--muted); font-family: Consolas, monospace; flex: none; }
+  .muted { color: var(--muted); }
+  .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #2b2f36; color: #fff; padding: 10px 18px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; }
+  .toast.show { opacity: 1; }
+  .locked { max-width: 520px; margin: 120px auto; text-align: center; color: var(--muted); }
+  @media (max-width: 760px) {
+    th:nth-child(3), td:nth-child(3) { display: none; }  /* the folder column; the panel still shows it */
+    .search { margin-left: 8px; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11l-3-3M20 17H9l3 3"/></svg>
+  </div>
+  <h1>Relay</h1>
+  <div class="search"><input id="search" type="search" placeholder="Search your projects" aria-label="Search your projects"></div>
+  <button class="server" id="server" title="The Relay server this computer uses"></button>
+</header>
+
+<main id="main">
+  <section class="band">
+    <div class="inner">
+      <h2>Start a new project</h2>
+      <div class="tiles">
+        <button class="tile" id="newTile">
+          <div class="card">
+            <svg viewBox="0 0 64 64"><path d="M32 12v40M12 32h40" stroke="#2f5bea" stroke-width="5" stroke-linecap="round"/></svg>
+          </div>
+          <div class="label">New project</div>
+          <div class="sub">Make a folder and get a code to share</div>
+        </button>
+        <button class="tile" id="joinTile">
+          <div class="card">
+            <svg viewBox="0 0 64 64" fill="none" stroke="#2f5bea" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><circle cx="22" cy="32" r="10"/><path d="M32 32h22M46 32v8M54 32v6"/></svg>
+          </div>
+          <div class="label">Join with a code</div>
+          <div class="sub">A teammate gave you a code</div>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <section class="list">
+    <div class="inner">
+      <h2>Your projects</h2>
+      <table id="table" hidden>
+        <thead><tr><th>Name</th><th>Status</th><th>Folder</th><th>Code</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="empty" id="empty">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#5f6670" stroke-width="1.2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <p>No projects yet. Make one, or join one with a code.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="locked" id="locked" hidden>
+  <h2>Open Relay from the terminal</h2>
+  <p>For safety, this page only works from the link that <code>relay app</code> prints. Run <code>relay app</code> again, and it opens the right link for you.</p>
+</div>
+
+<!-- New project -->
+<dialog id="newDlg">
+  <form class="dlg" id="newForm" method="dialog">
+    <h3>New project</h3>
+    <p class="lead">Everything in the project's folder is shared with the people who join. Put the folder anywhere.</p>
+    <label for="newName">Project name</label>
+    <input class="field" id="newName" required maxlength="100" autocomplete="off" placeholder="My app">
+    <label for="newYou">Your name</label>
+    <input class="field" id="newYou" required maxlength="60" placeholder="As teammates will see it">
+    <div class="choice" role="radiogroup" aria-label="Project folder">
+      <label><input type="radio" name="newKind" value="new" checked> Make a new folder</label>
+      <label><input type="radio" name="newKind" value="existing"> Use a folder I already have</label>
+    </div>
+    <label for="newPlace" id="newPlaceLabel">Where the new folder goes</label>
+    <div class="row">
+      <input class="field" id="newPlace" required>
+      <button type="button" class="btn" data-browse="newPlace">Browse…</button>
+    </div>
+    <div class="hint" id="newPreview"></div>
+    <div class="error" id="newError"></div>
+    <div class="actions">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button class="btn primary" id="newGo">Create</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Join -->
+<dialog id="joinDlg">
+  <form class="dlg" id="joinForm" method="dialog">
+    <h3>Join a project</h3>
+    <p class="lead">The project's files arrive in a folder on your computer, wherever you choose.</p>
+    <label for="joinCode">Join code</label>
+    <input class="field code" id="joinCode" required maxlength="20" autocomplete="off" placeholder="K7P2QX">
+    <label for="joinYou">Your name</label>
+    <input class="field" id="joinYou" required maxlength="60" placeholder="As teammates will see it">
+    <div class="choice" role="radiogroup" aria-label="Project folder">
+      <label><input type="radio" name="joinKind" value="new" checked> Make a new folder</label>
+      <label><input type="radio" name="joinKind" value="existing"> Use a folder I already have</label>
+    </div>
+    <label for="joinPlace" id="joinPlaceLabel">Where the new folder goes</label>
+    <div class="row">
+      <input class="field" id="joinPlace" required>
+      <button type="button" class="btn" data-browse="joinPlace">Browse…</button>
+    </div>
+    <div id="joinNameBox">
+      <label for="joinFolder">Folder name <span class="muted">(optional)</span></label>
+      <input class="field" id="joinFolder" maxlength="100" placeholder="The project's name">
+    </div>
+    <div class="hint" id="joinPreview"></div>
+    <div class="error" id="joinError"></div>
+    <div class="actions">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button class="btn primary" id="joinGo">Join</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Made: show the code -->
+<dialog id="madeDlg">
+  <div class="dlg">
+    <h3 id="madeTitle">Project ready</h3>
+    <p class="lead">Give teammates this code. They choose "Join with a code" in Relay.</p>
+    <div class="bigcode" id="madeCode"></div>
+    <div class="hint" id="madeFolder"></div>
+    <div class="actions">
+      <button class="btn" id="madeCopy">Copy code</button>
+      <button class="btn" id="madeOpen">Open folder</button>
+      <button class="btn primary" data-close>Done</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Server -->
+<dialog id="serverDlg">
+  <div class="dlg">
+    <h3>Server</h3>
+    <p class="lead">Every project syncs through this server. When it's on this computer, Relay starts it for you and stops it when you close Relay.</p>
+    <div id="serverBody"></div>
+    <div class="error" id="serverError"></div>
+    <div class="actions">
+      <button class="btn" data-close>Close</button>
+      <button class="btn" id="serverStop" hidden>Stop server</button>
+      <button class="btn primary" id="serverStart" hidden>Start server</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Remove -->
+<dialog id="removeDlg">
+  <div class="dlg">
+    <h3>Remove from Relay?</h3>
+    <p class="lead" id="removeText"></p>
+    <div class="actions">
+      <button class="btn" data-close>Cancel</button>
+      <button class="btn primary" id="removeGo">Remove</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Project panel -->
+<aside class="panel" id="panel" aria-label="Project details">
+  <div class="panel-head">
+    <h3 id="pTitle"></h3>
+    <button class="x" id="pClose" aria-label="Close">×</button>
+  </div>
+  <div class="panel-body" id="pBody"></div>
+</aside>
+
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+
+// The secret from the link `relay app` opened. It's after the #, so it never travels in a request line.
+const fromLink = location.hash.slice(1);
+if (fromLink) { sessionStorage.setItem("relayToken", fromLink); history.replaceState(null, "", location.pathname); }
+const TOKEN = sessionStorage.getItem("relayToken") || "";
+
+const $ = (id) => document.getElementById(id);
+const esc = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const sep = navigator.userAgent.includes("Windows") ? "\\" : "/";
+
+let state = { projects: [], server: { url: "", log: [] }, default_location: "" };
+let openId = null;
+let removeId = null;
+
+async function call(path, body) {
+  const res = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "X-Relay-Token": TOKEN, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = {};
+  try { data = await res.json(); } catch { /* no body */ }
+  if (res.status === 403) { lock(); throw new Error(data.error || "Not allowed."); }
+  if (!res.ok) {
+    const detail = Array.isArray(data.detail) ? "Please fill in every field." : data.detail;
+    throw new Error(data.error || detail || `Something went wrong (${res.status}).`);
+  }
+  return data;
+}
+
+function lock() { $("main").hidden = true; $("locked").hidden = false; $("panel").classList.remove("open"); }
+
+function toast(text) {
+  const t = $("toast"); t.textContent = text; t.classList.add("show");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 2200);
+}
+
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Couldn't copy. Select it and press Ctrl+C."); }
+}
+
+// --- Status for one project ---
+function status(p) {
+  if (p.problem) return { cls: "bad", text: "Needs attention" };
+  if (p.paused.some((f) => f.yours)) return { cls: "warn", text: "Your decision needed" };
+  if (!p.syncing) return { cls: "", text: "Not syncing" };
+  if (p.unsent.length) return { cls: "warn", text: "Waiting to send" };
+  return { cls: "ok", text: "Syncing" };
+}
+
+const folderIcon = (color) => `<svg viewBox="0 0 24 24" fill="${color}"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`;
+
+// --- Drawing ---
+function render() {
+  renderServer();
+  const query = $("search").value.trim().toLowerCase();
+  const shown = state.projects.filter((p) => !query || p.name.toLowerCase().includes(query) || p.folder.toLowerCase().includes(query));
+  $("table").hidden = state.projects.length === 0;
+  $("empty").hidden = state.projects.length !== 0;
+  setHtml($("rows"), shown.map((p) => {
+    const s = status(p);
+    return `<tr data-id="${esc(p.id)}" tabindex="0">
+      <td><div class="pname">${folderIcon(s.cls === "bad" ? "#c62828" : "#2f5bea")}${esc(p.name)}</div></td>
+      <td><span class="chip ${s.cls}">${esc(s.text)}</span></td>
+      <td><div class="path" title="${esc(p.folder)}">${esc(p.folder)}</div></td>
+      <td class="code">${esc(p.code)}</td></tr>`;
+  }).join("") || `<tr><td colspan="4" class="muted">No projects match “${esc(query)}”.</td></tr>`);
+  renderPanel();
+}
+
+// --- The server ---
+function serverStatus(s) {
+  if (s.running) return { cls: "ok", text: s.ours ? "Server running here" : "Server running" };
+  if (s.starting) return { cls: "warn", text: "Starting server…" };
+  if (s.problem) return { cls: "bad", text: "Server won't start" };
+  return { cls: "bad", text: s.can_start ? "Server stopped" : "Server unreachable" };
+}
+
+function renderServer() {
+  const s = state.server, st = serverStatus(s);
+  const pill = $("server");
+  pill.className = "server " + st.cls;
+  pill.textContent = st.text;
+  const where = s.can_start ? "this computer" : s.url.replace(/^https?:\/\//, "");
+  setHtml($("serverBody"), `
+    <div class="kv"><span class="grow"><span class="chip ${st.cls}">${esc(st.text)}</span></span></div>
+    <div class="kv"><span class="grow">Address: <span class="code">${esc(s.url)}</span> (${esc(where)})</span></div>
+    ${s.can_start ? "" : `<div class="hint">This server is on another computer. Whoever hosts it starts and stops it.</div>`}
+    ${s.running && !s.ours ? `<div class="hint">It was started outside Relay (for example with <code>relay-server</code>), so Relay leaves it alone.</div>` : ""}
+    ${s.problem ? `<div class="banner bad" style="white-space:pre-wrap">${esc(s.problem)}</div>` : ""}
+    ${s.log.length ? `<div class="serverlog">${esc(s.log.join("\n"))}</div>` : ""}`);
+  $("serverStart").hidden = !(s.can_start && !s.running && !s.starting);
+  $("serverStop").hidden = !(s.running && s.ours);
+}
+
+$("server").addEventListener("click", () => { $("serverError").classList.remove("show"); renderServer(); $("serverDlg").showModal(); });
+
+$("serverStart").addEventListener("click", async () => {
+  const b = $("serverStart"); b.disabled = true; b.textContent = "Starting…";
+  $("serverError").classList.remove("show");
+  try { await call("/api/server/start", {}); toast("Server running"); }
+  catch (err) { showError("serverError", err.message); }
+  b.disabled = false; b.textContent = "Start server";
+  refresh();
+});
+
+$("serverStop").addEventListener("click", async () => {
+  if (!confirm("Stop the server? Nobody can sync, here or on other computers, until it starts again.")) return;
+  try { await call("/api/server/stop", {}); toast("Server stopped"); } catch (err) { showError("serverError", err.message); }
+  refresh();
+});
+
+// Redraw only when something changed, so a click never lands on a button that's being replaced.
+function setHtml(el, html) { if (el.dataset.drawn !== html) { el.innerHTML = html; el.dataset.drawn = html; } }
+
+function renderPanel() {
+  const p = state.projects.find((x) => x.id === openId);
+  if (!p) { $("panel").classList.remove("open"); openId = null; return; }
+  $("pTitle").textContent = p.name;
+  const s = status(p);
+  const mine = p.paused.filter((f) => f.yours);
+  const others = p.paused.filter((f) => !f.yours);
+  setHtml($("pBody"), `
+    ${p.problem ? `<div class="banner bad">${esc(p.problem)}</div>` : ""}
+    <div class="section">
+      <h4>Syncing</h4>
+      <div class="kv"><span class="grow"><span class="chip ${s.cls}">${esc(s.text)}</span></span>
+        ${p.syncing ? `<button class="btn" data-act="stop">Stop syncing</button>`
+                    : `<button class="btn primary" data-act="start" ${p.folder_exists ? "" : "disabled"}>Start syncing</button>`}
+      </div>
+    </div>
+    <div class="section">
+      <h4>Share</h4>
+      <div class="kv"><span class="grow">Join code: <span class="code">${esc(p.code)}</span></span>
+        <button class="btn small" data-act="copy">Copy</button></div>
+      <div class="hint">Teammates choose “Join with a code” and type it in.</div>
+    </div>
+    <div class="section">
+      <h4>Folder</h4>
+      <div class="kv"><span class="grow">${esc(p.folder)}</span>
+        <button class="btn small" data-act="open" ${p.folder_exists ? "" : "disabled"}>Open</button></div>
+      ${p.folder_exists ? "" : `<div class="hint" style="color:var(--bad)">This folder is missing.</div>`}
+    </div>
+    ${mine.length ? `<div class="section"><h4>Your decision needed</h4>
+      <div class="hint" style="margin:0 0 6px">You and a teammate changed the same lines. Relay paused these files instead of overwriting anyone.</div>
+      ${mine.map((f) => `<div class="file"><div class="grow"><div>${esc(f.path)}</div>${f.summary ? `<div class="summary">${esc(f.summary)}</div>` : ""}</div>
+        <button class="btn small" data-act="mine" data-path="${esc(f.path)}">Keep mine</button>
+        <button class="btn small" data-act="theirs" data-path="${esc(f.path)}">Take theirs</button></div>`).join("")}
+    </div>` : ""}
+    ${others.length ? `<div class="section"><h4>Waiting on teammates</h4>
+      ${others.map((f) => `<div class="file"><div class="grow">${esc(f.path)}<div class="summary">Someone else is deciding a conflict in this file.</div></div></div>`).join("")}
+    </div>` : ""}
+    ${p.unsent.length ? `<div class="section"><h4>Waiting to send</h4>
+      <div class="hint" style="margin:0 0 6px">These are sent when the server can be reached.</div>
+      ${p.unsent.map((path) => `<div class="file">${esc(path)}</div>`).join("")}
+    </div>` : ""}
+    <div class="section">
+      <h4>Activity</h4>
+      <div class="log">${p.log.length ? p.log.map((l) => `<div><time>${esc(l.time)}</time><span>${esc(l.text)}</span></div>`).join("")
+                                      : `<span class="muted">Nothing yet. Files you save are sent quietly.</span>`}</div>
+    </div>
+    <div class="section">
+      <button class="btn danger" data-act="remove">Remove from Relay</button>
+      <div class="hint">Stops syncing and takes it off this list. The folder and its files stay on your computer.</div>
+    </div>`);
+  $("panel").classList.add("open");
+}
+
+async function refresh() {
+  try { state = await call("/api/state"); render(); }
+  catch (e) { if (!$("main").hidden) toast(e.message); }
+}
+
+// --- Project list and panel ---
+$("rows").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-id]"); if (tr) { openId = tr.dataset.id; renderPanel(); } });
+$("rows").addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.closest("tr[data-id]")?.click(); });
+$("search").addEventListener("input", render);
+$("pClose").addEventListener("click", () => { openId = null; $("panel").classList.remove("open"); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && openId && !document.querySelector("dialog[open]")) $("pClose").click(); });
+
+$("pBody").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-act]");
+  if (!b || !openId) return;
+  const p = state.projects.find((x) => x.id === openId);
+  const act = b.dataset.act;
+  if (act === "copy") return copy(p.code);
+  if (act === "remove") { removeId = p.id; $("removeText").textContent = `“${p.name}” stops syncing and leaves this list. The folder ${p.folder} and its files stay on your computer.`; return $("removeDlg").showModal(); }
+  b.disabled = true;
+  try {
+    if (act === "mine" || act === "theirs") {
+      await call(`/api/projects/${p.id}/resolve`, { path: b.dataset.path, choice: act });
+      toast(act === "mine" ? "Kept your version" : "Took their version");
+    } else {
+      await call(`/api/projects/${p.id}/${act}`, {});
+      if (act === "stop") toast("Stopped. Pending changes were sent first.");
+    }
+  } catch (err) { toast(err.message); }
+  await refresh();
+});
+
+$("removeGo").addEventListener("click", async () => {
+  try { await call(`/api/projects/${removeId}/remove`, {}); toast("Removed from Relay"); } catch (err) { toast(err.message); }
+  $("removeDlg").close(); openId = null; await refresh();
+});
+
+// --- Dialogs ---
+document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));
+
+document.querySelectorAll("[data-browse]").forEach((b) => b.addEventListener("click", async () => {
+  b.disabled = true;
+  try {
+    const { path } = await call("/api/pick-folder", {});
+    if (path) { $(b.dataset.browse).value = path; previewNew(); previewJoin(); }
+  } catch (err) { toast(err.message); }
+  b.disabled = false;
+}));
+
+function openForm(dlg, placeId, focusId, errorId) {
+  $(errorId).classList.remove("show");
+  if (!$(placeId).value) $(placeId).value = state.default_location;
+  const you = localStorage.getItem("relayName") || "";
+  ["newYou", "joinYou"].forEach((id) => { if (!$(id).value) $(id).value = you; });
+  $(dlg).showModal(); $(focusId).focus();
+}
+
+const kind = (form) => document.querySelector(`input[name="${form}Kind"]:checked`).value;  // "new" or "existing"
+const trimPath = (id) => $(id).value.trim().replace(/[\\/]+$/, "");
+
+function previewNew() {
+  const name = $("newName").value.trim(), place = trimPath("newPlace"), existing = kind("new") === "existing";
+  $("newPlaceLabel").textContent = existing ? "Your folder" : "Where the new folder goes";
+  $("newPreview").textContent = !place ? "" : existing
+    ? `${place} becomes the project folder. The files already in it are shared with the people who join.`
+    : name ? `Relay makes: ${place}${sep}${name}` : "";
+}
+
+function previewJoin() {
+  const place = trimPath("joinPlace"), existing = kind("join") === "existing", name = $("joinFolder").value.trim();
+  $("joinPlaceLabel").textContent = existing ? "Your folder" : "Where the new folder goes";
+  $("joinNameBox").hidden = existing;
+  $("joinPreview").textContent = !place ? "" : existing
+    ? `The project's files arrive in ${place}. Files already in it are shared too, so an empty folder is best.`
+    : `Relay makes: ${place}${sep}${name || "(the project's name)"}`;
+}
+
+["newName", "newPlace"].forEach((id) => $(id).addEventListener("input", previewNew));
+["joinPlace", "joinFolder"].forEach((id) => $(id).addEventListener("input", previewJoin));
+document.querySelectorAll('input[name="newKind"]').forEach((r) => r.addEventListener("change", previewNew));
+document.querySelectorAll('input[name="joinKind"]').forEach((r) => r.addEventListener("change", previewJoin));
+
+$("newTile").addEventListener("click", () => { openForm("newDlg", "newPlace", "newName", "newError"); previewNew(); });
+$("joinTile").addEventListener("click", () => { openForm("joinDlg", "joinPlace", "joinCode", "joinError"); previewJoin(); });
+
+function showError(id, text) { $(id).textContent = text; $(id).classList.add("show"); }
+
+$("newForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const go = $("newGo"); go.disabled = true;
+  go.textContent = state.server.running ? "Creating…" : "Starting server…";
+  try {
+    const name = $("newName").value.trim();
+    const made = await call("/api/projects", { name, your_name: $("newYou").value.trim(), location: $("newPlace").value.trim(),
+                                               use_existing: kind("new") === "existing" });
+    localStorage.setItem("relayName", $("newYou").value.trim());
+    $("newDlg").close(); $("newName").value = "";
+    showMade(name, made);
+  } catch (err) { showError("newError", err.message); }
+  go.disabled = false; go.textContent = "Create";
+  refresh();
+});
+
+$("joinForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const go = $("joinGo"); go.disabled = true;
+  go.textContent = state.server.running || !state.server.can_start ? "Joining…" : "Starting server…";
+  try {
+    const joined = await call("/api/join", { code: $("joinCode").value.trim(), your_name: $("joinYou").value.trim(),
+                                             location: $("joinPlace").value.trim(), folder_name: $("joinFolder").value.trim(),
+                                             use_existing: kind("join") === "existing" });
+    localStorage.setItem("relayName", $("joinYou").value.trim());
+    $("joinDlg").close(); $("joinCode").value = ""; $("joinFolder").value = "";
+    toast("Joined. The project's files are arriving in " + joined.folder);
+    openId = joined.id;
+  } catch (err) { showError("joinError", err.message); }
+  go.disabled = false; go.textContent = "Join";
+  refresh();
+});
+
+let madeId = null;
+function showMade(name, made) {
+  madeId = made.id;
+  $("madeTitle").textContent = `“${name}” is ready`;
+  $("madeCode").textContent = made.code;
+  $("madeFolder").textContent = "Folder: " + made.folder;
+  $("madeDlg").showModal();
+}
+$("madeCopy").addEventListener("click", () => copy($("madeCode").textContent));
+$("madeOpen").addEventListener("click", () => call(`/api/projects/${madeId}/open`, {}).catch((err) => toast(err.message)));
+
+// --- Start ---
+if (!TOKEN) lock(); else { refresh(); setInterval(refresh, 1500); }
+</script>
+</body>
+</html>

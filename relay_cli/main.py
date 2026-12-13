@@ -98,6 +98,14 @@ def resolve(path: str = typer.Argument(..., help="The paused file, as `relay sta
                f"{'Your running Relay applies it now.' if config.running_daemon(folder) else 'Run `relay up` to apply it.'}")
 
 
+@app.command("app")
+def open_app(no_browser: bool = typer.Option(False, "--no-browser", help="Print the link instead of opening it.")) -> None:
+    """Open Relay in your browser: make, join and sync projects without the terminal."""
+    from relay_cli import local_app  # here, not at the top: local_app imports this file
+
+    local_app.run(open_browser=not no_browser)
+
+
 # --- Helpers ---
 
 async def _create(server, project, name):
