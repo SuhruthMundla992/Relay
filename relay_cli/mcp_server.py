@@ -75,6 +75,9 @@ class Relay:
                 started = await self.api.start_session(self.agent, self.doing)
             except (NotLoggedIn, NotAllowed) as e:
                 raise CantStart(str(e)) from None  # trying again won't help
+            except Refused as e:  # e.g. 404: a server too old to know about sessions
+                raise CantStart(f"The Relay server refused to start a session ({e.status}): {e} "
+                                "It may need restarting with the latest version.") from None
             except Offline:
                 if attempt < START_TRIES - 1:
                     await self.sleep(RETRY_WAITS[attempt])

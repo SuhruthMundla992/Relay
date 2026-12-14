@@ -94,6 +94,13 @@ async def test_start_does_not_retry_a_lost_login():
     assert waits == []
 
 
+async def test_a_server_without_sessions_gives_a_reason_not_a_crash():
+    api = FakeApi(start_failures=[Refused(404, "Not Found")])
+    with pytest.raises(CantStart, match="404.*restarting"):
+        await relay(api).start()
+    assert waits == []
+
+
 async def test_offline_then_back_shows_one_popup_each():
     alerts = Alerts()
     api = FakeApi(heartbeat_failures=[Offline(), Offline()])
