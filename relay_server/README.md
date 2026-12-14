@@ -36,7 +36,7 @@ It runs the server with **uvicorn** (the program that listens for network reques
 | `sharing.py` | Invites, share links, roles | MVP (week 2) |
 | `sync.py` | Publish and pull; ordered merging | MVP, the core |
 | `hub.py` | WebSocket fan-out | MVP |
-| `sessions.py` | Agent sessions, heartbeats, board | MVP |
+| `sessions.py` | Agent sessions, heartbeats, board | Written (see plan/relay_server/sessions.md) |
 | `claims.py` | Leased claims | MVP (files) |
 | `conflicts.py` | Open, advise on, and resolve conflicts | MVP |
 | `context_bank.py` | Shared plans and decisions | MVP (simple) |

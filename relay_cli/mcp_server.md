@@ -1,37 +1,130 @@
 # mcp_server.py
 
-**Status:** MVP: start_session, get_board, claim and release (files), record, recall, end_session.
+**Status:** Milestone 1 written and tested (Dec 14, 2026; `tests/test_mcp_server.py`): `relay mcp`, with set_task and get_board. MVP tools: set_task, get_board, claim and release (files), record, recall, get_briefing, resolve_conflict.
 
 ## What it is
 The tools coding agents can call. **MCP** (Model Context Protocol) is a standard way to give AI agents extra tools; any agent that supports it (Claude Code, Codex, Cursor) can use Relay's tools with no custom work for each one.
 
-An **MCP server** is a small program the agent launches and talks to, usually over **stdio** (the program's standard input and output streams: the two exchange text messages through a pipe). Here, the agent runs `relay mcp` in the project folder.
+`relay mcp` is a small **local** program. Claude Code starts it in the project folder and talks to it over **stdio** (its stdin and stdout). It calls relay-server over plain HTTPS through `api_client.py`; relay-server never speaks MCP (decided Dec 13, 2026: "Option A").
+
+Claude Code finds it through `.mcp.json` in the project folder:
+```json
+{ "mcpServers": { "relay": { "command": "relay", "args": ["mcp"] } } }
+```
 
 ## Tools
-| Tool | The agent uses it to | MVP? |
+| Tool | The agent uses it to | Milestone |
 | --- | --- | --- |
-| `start_session(task)` | Join the project's board with a task | Yes |
-| `get_board()` | See every session, task and claim | Yes |
-| `get_briefing()` | Get teammates' recent prompts, tasks and decisions since the last briefing | Yes |
-| `recall(targets)` | Read relevant plans and decisions before editing | Yes |
-| `claim(targets, intent)` | Reserve files | Yes |
-| `record(kind, summary, targets)` | Save a plan, decision or outcome | Yes |
-| `release(targets)` | Give claims back | Yes |
-| `end_session(summary)` | Finish and release everything | Yes |
-| `resolve_conflict(id, choice)` | Record the user's pick (`mine`, `theirs`, `advice`) after asking them | Yes |
-| `get_incoming()` | See changes waiting to be pulled | Later |
-| `get_notifications()` | Read warnings, e.g. "a function you call changed" | Later |
+| `set_task(doing)` | Say what it's working on; shown on the board | 1 |
+| `get_board()` | See every session and what it's doing (later: its claims) | 1 |
+| `claim(targets, intent)` / `release(targets)` | Reserve files / give them back | 2 |
+| `record(kind, summary, targets)` / `recall(targets)` | Save and read plans and decisions | 3 |
+| `get_briefing()` | Teammates' recent prompts, tasks and decisions since the last briefing | 4 |
+| `resolve_conflict(id, choice)` | Record the user's pick after asking them | later |
+
+**There is no `start_session` or `end_session` tool.** `relay mcp` starts the session itself at launch and ends it when the agent quits, so the model can't forget either one. `set_task` replaced `start_session(task)`.
 
 Pulling and publishing are deliberately **not** agent tools: you decide what lands in your folder.
 
-## Fallback for the shared prompt feed
-Agents with a prompt hook (`hooks.md`) get briefings automatically. For agents without one, the tool descriptions do the work: `start_session(task)` says "pass the user's request as the task", and `get_briefing()` says "call this before starting any new piece of work". Both scrub text with `relay_core/scrub.py` before sending. This is less reliable than a hook, because it depends on the agent following instructions.
+## The library: FastMCP (`MCPServer` in mcp 2.x)
+The `mcp` package's FastMCP helper was renamed `MCPServer` in version 2 (installed: 2.3.0). Same thing, new name:
+```python
+from mcp.server.mcpserver import MCPServer, Context   # mcp 1.x: from mcp.server.fastmcp import FastMCP
+```
+What it does for you:
+- **`server = MCPServer("relay", instructions=...)`**: `instructions` is sent to the model when it connects ("Relay coordinates agents on a shared project...").
+- **`@server.tool()`** on an async function makes it a tool. The **name** comes from the function name, the **description** from its docstring, and the **input schema** from its type hints (`doing: str` becomes `{"doing": {"type": "string"}}`). The return value is sent back as the result. Raising an exception sends an error result to the model, and the server keeps running.
+- **A `ctx: Context` parameter** is filled in by the library and hidden from the model. `ctx.request_context.lifespan_context` is the shared state from the lifespan.
+- **`lifespan=`**: an async context manager. Code before its `yield` runs once at startup, before any tool call; code after it runs at shutdown, when stdin closes. What it yields is the shared state. This is where the session starts and ends.
+- **`server.run("stdio")`** reads JSON-RPC from stdin, writes replies to stdout, and handles `initialize`, `tools/list` and `tools/call`. **Never `print()` to stdout**: use `logging` or `print(..., file=sys.stderr)`.
 
-## Library
-The official `mcp` Python **SDK** (software development kit: a library for building on a platform). Its `FastMCP` helper turns ordinary Python functions into tools.
+Checked in a scratch demo on Dec 14: the lifespan's start ran before the first tool call, its end ran when the client closed stdin, and the tool read the yielded state through `ctx`.
+
+## Milestone 1 pseudocode
+The code follows this. In it, the session and tools live in a `Relay` class with no MCP in it, so tests drive it directly; `build_server` wraps it in MCP.
+```
+STATE (what the lifespan yields; one per relay mcp process)
+    api          ApiClient for this folder's project and token
+    session_id   from start_session; replaced if the server says the session ended
+    doing        the last task set, so a replacement session keeps it
+    offline      True while relay-server can't be reached
+
+LIFESPAN (startup and shutdown)
+    folder = the current folder (Claude Code starts relay mcp in the project folder)
+    link = read_link(folder)                       # daemon.py: project_id, server_url, token
+        if NotLinked: log the reason to stderr, exit  # Claude Code shows the server as failed
+
+    api = ApiClient(link.server_url, link.token, link.project_id)
+    try 3 times, waiting 2 s, then 4 s, between tries:
+        started = api.start_session(agent="Claude Code", doing="")
+    if all 3 failed:
+        popup "Relay: your agent couldn't connect to the Relay server"
+        exit                                       # nothing has started yet, so exiting is fine
+    if NotLoggedIn or NotAllowed: popup with the reason, exit (retrying won't help)
+
+    state = STATE(api, started.session_id, doing="", offline=False)
+    start HEARTBEAT in the background, every started.heartbeat_every seconds
+
+    yield state                                    # tools run while we're here
+
+    # stdin closed: the agent quit
+    stop HEARTBEAT
+    try once, with a short timeout: api.end_session(state.session_id)
+        if it fails: ignore it; the board shows the session offline after 4 minutes anyway
+    close api
+
+HEARTBEAT (background loop)
+    forever:
+        wait heartbeat_every seconds
+        try: api.heartbeat(session_id)
+            if it worked and state.offline: state.offline = False, popup "Relay: reconnected"
+        on Offline (can't reach the server):
+            if not state.offline: state.offline = True, popup "Relay: lost the connection to the server"
+            keep looping                           # don't exit mid-session
+        on Refused 410 (the session ended, e.g. the board forgot it):
+            NEW_SESSION
+        on NotLoggedIn / NotAllowed: popup with the reason, stop the loop
+
+NEW_SESSION
+    started = api.start_session(agent="Claude Code", doing=state.doing)
+    state.session_id = started.session_id
+
+TOOL set_task(doing: str) -> str
+    """Tell your teammates what you're working on. Call it when you start a piece of work
+    and whenever the task changes, in a short phrase like 'fixing the login redirect'."""
+    if state.offline: return "Relay is offline; coordination is paused. Carry on with your work."
+    api.heartbeat(state.session_id, doing=doing)   # the PATCH route updates `doing`
+        on 410: NEW_SESSION (it carries `doing`)
+    state.doing = doing
+    return "Your teammates can now see: <doing>"
+
+TOOL get_board() -> str
+    """See who else is working in this project and on what. Call it before starting work
+    so you don't duplicate someone else's task."""
+    if state.offline: return "Relay is offline; the board can't be read right now."
+    board = api.board()
+    if no sessions besides yours: return "Nobody else is working right now."
+    return one short line per session, e.g.:
+        "Sam (Claude Code), online, working on: fixing login, started 12 min ago"
+        "Alex (Cursor), offline for 6 min, was working on: tests"
+      mark your own session as "(you)"
+
+MAIN (the `relay mcp` command in main.py)
+    logging goes to stderr only
+    server = MCPServer("relay", instructions=..., lifespan=LIFESPAN)
+    register set_task and get_board
+    server.run("stdio")
+```
+
+## Decisions (Dec 13–14, 2026)
+- **Session per agent launch**, started at launch: a prompt that never calls a tool still counts as work.
+- **Retries at launch: 3, then a pop-up and exit.** Mid-session it never exits: tools say "offline" and the heartbeat keeps trying, because Claude Code doesn't restart an MCP server that exited.
+- **Tool replies are short plain text,** written for a model to read, not JSON.
+- **The `agent` name is "Claude Code" for now.** Later it can come from the MCP `initialize` message (the client says who it is).
+
+## Open questions
+- Should `get_board` also show this laptop's sync state (files waiting to be sent, from `.relay/queue.json`)? Proposed for later, with a daemon-written `.relay/activity.json`.
+- Shared prompt feed for agents without a hook: see `hooks.md`. Text is scrubbed with `relay_core/scrub.py` before it's sent.
 
 ## Talks to
-The server, through api_client.py. Tool descriptions matter a lot: they're what tells the agent *when* to call each tool ("call recall before editing any file").
-
-## Think about before coding
-- The agent's process and the daemon's process are separate programs. Should mcp_server talk to the server directly, or to the running daemon (through local_api.py)? Direct is simpler for the MVP.
+The server through `api_client.py` (`start_session`, `heartbeat`, `end_session`, `board`); `daemon.read_link` for the folder's project and token; `popup.py` for pop-ups.

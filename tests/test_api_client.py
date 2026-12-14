@@ -148,6 +148,21 @@ async def test_every_request_against_the_real_server(server):  # noqa: F811
 
 
 @pytest.mark.real_db
+async def test_an_agent_session_against_the_real_server(server):  # noqa: F811
+    made, alex = await project(server)
+    async with alex:
+        started = await alex.start_session("Claude Code", "fixing login")
+        await alex.heartbeat(started.session_id, doing="testing")
+        [entry] = (await alex.board()).sessions
+        assert (entry.name, entry.agent, entry.doing, entry.online) == ("Alex", "Claude Code", "testing", True)
+        await alex.end_session(started.session_id)
+        assert (await alex.board()).sessions == []
+        with pytest.raises(Refused) as e:
+            await alex.heartbeat(started.session_id)
+        assert e.value.status == 410  # relay mcp starts a new session when it sees this
+
+
+@pytest.mark.real_db
 async def test_refusals_from_the_real_server(server):  # noqa: F811
     made, alex = await project(server)
     other, kim = await project(server, "Kim")

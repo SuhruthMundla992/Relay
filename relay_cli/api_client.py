@@ -19,7 +19,11 @@ import httpx
 from relay_cli.config import check_server_url
 from relay_cli.sync_engine import Offline
 from relay_core.schemas import (
+    Board,
     ChangesSince,
+    SessionStart,
+    SessionStarted,
+    SessionUpdate,
     DecideRequest,
     JoinAnswer,
     Me,
@@ -153,6 +157,22 @@ class ApiClient:
     async def resolve(self, conflict_id: UUID, decision: ResolveConflict) -> ConflictResolved:
         reply = await self._send("POST", f"{self._project()}/conflicts/{conflict_id}/resolve", decision)
         return ConflictResolved.model_validate_json(reply)
+
+    # --- Agent sessions (relay mcp) ---
+
+    async def start_session(self, agent: str, doing: str = "") -> SessionStarted:
+        reply = await self._send("POST", f"{self._project()}/sessions", SessionStart(agent=agent, doing=doing))
+        return SessionStarted.model_validate_json(reply)
+
+    async def heartbeat(self, session_id: UUID, doing: str | None = None) -> None:
+        """Refused with status 410 means the session ended: start a new one."""
+        await self._send("PATCH", f"{self._project()}/sessions/{session_id}", SessionUpdate(doing=doing))
+
+    async def end_session(self, session_id: UUID) -> None:
+        await self._send("DELETE", f"{self._project()}/sessions/{session_id}")
+
+    async def board(self) -> Board:
+        return Board.model_validate_json(await self._send("GET", f"{self._project()}/board"))
 
     # --- Sending ---
 

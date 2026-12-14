@@ -15,7 +15,7 @@ from relay_server.db import Database
 ROOT = Path(__file__).parent.parent
 MIGRATIONS = ROOT / "relay_server" / "migrations"
 # Each migration, in order, with how many times it names the real `relay` schema.
-SCHEMA_MENTIONS = {"001_initial.sql": 3, "002_accounts.sql": 1}
+SCHEMA_MENTIONS = {"001_initial.sql": 3, "002_accounts.sql": 1, "003_sessions.sql": 1}
 
 
 def pytest_addoption(parser):

@@ -16,7 +16,7 @@ dependencies = [
     "watchdog",
     "merge3",
     "pathspec",
-    "mcp",
+    "mcp>=2",  # relay mcp uses MCPServer, the 2.x name for FastMCP
     "typer",
 ]
 

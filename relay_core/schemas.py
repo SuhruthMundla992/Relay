@@ -11,6 +11,7 @@ added as those features are built.
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import Enum
 from typing import Annotated, Literal
 from uuid import UUID
@@ -322,6 +323,44 @@ class ChangesSince(Message):
 
     current_version: int = Field(ge=0)
     changes: list[ChangePublished]
+
+
+# --- Agent sessions: who is working right now (relay mcp sends these) ---
+
+class SessionStart(Message):
+    """POST /projects/{id}/sessions"""
+
+    agent: str = Field(min_length=1, max_length=50)  # "Claude Code"
+    doing: str = Field(default="", max_length=200)  # what it's working on; can be filled in later
+
+
+class SessionStarted(Message):
+    """Reply to starting a session. Send a heartbeat every `heartbeat_every` seconds."""
+
+    session_id: UUID
+    heartbeat_every: int = Field(gt=0)
+
+
+class SessionUpdate(Message):
+    """PATCH /projects/{id}/sessions/{id}: a heartbeat. `doing` changes it; None leaves it as it was."""
+
+    doing: str | None = Field(default=None, max_length=200)
+
+
+class BoardEntry(Message):
+    session_id: UUID
+    name: str  # the member whose agent it is
+    agent: str
+    doing: str
+    started_at: datetime
+    last_seen: datetime
+    online: bool  # heard from recently; False means it probably crashed or lost its connection
+
+
+class Board(Message):
+    """GET /projects/{id}/board: sessions that haven't ended, heard from in the last hour, newest first."""
+
+    sessions: list[BoardEntry]
 
 
 # --- Reading the unions from JSON ---
