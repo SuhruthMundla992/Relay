@@ -98,6 +98,24 @@ def resolve(path: str = typer.Argument(..., help="The paused file, as `relay sta
                f"{'Your running Relay applies it now.' if config.running_daemon(folder) else 'Run `relay up` to apply it.'}")
 
 
+@app.command()
+def mcp(folder: Path = FOLDER,
+        agent: str = typer.Option("Claude Code", "--agent", help="Which agent this is, as teammates see it.")) -> None:
+    """Relay's tools for a coding agent (MCP over stdin/stdout). The agent starts this, not you."""
+    from relay_cli import mcp_server  # here, not at the top: only this command needs the MCP library
+
+    _linked(folder)  # a plain message on stderr if the folder isn't a Relay project
+    try:
+        mcp_server.run(folder, agent)
+    except KeyboardInterrupt:
+        pass
+    except BaseException as e:  # the MCP library wraps errors in groups: find ours
+        reason = _cant_start(e, mcp_server.CantStart)
+        if reason is None:
+            raise
+        _fail(reason)
+
+
 @app.command("app")
 def open_app(no_browser: bool = typer.Option(False, "--no-browser", help="Print the link instead of opening it.")) -> None:
     """Open Relay in your browser: make, join and sync projects without the terminal."""
@@ -144,6 +162,17 @@ def _linked(folder: Path):
         _fail(str(e))
     except config.InsecureServer as e:
         _fail(str(e))
+
+
+def _cant_start(error: BaseException, kind: type) -> str | None:
+    """The message of a `kind` error, even inside exception groups, or None."""
+    if isinstance(error, kind):
+        return str(error)
+    for inner in getattr(error, "exceptions", ()):
+        found = _cant_start(inner, kind)
+        if found is not None:
+            return found
+    return None
 
 
 def _note(text: str) -> None:
