@@ -13,7 +13,7 @@ from uuid import UUID
 
 import typer
 
-from relay_cli import config
+from relay_cli import config, popup
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused, TooManyTries
 from relay_cli.daemon import NotLinked, link_folder, read_link, run_folder
 from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
@@ -56,7 +56,7 @@ def up(folder: Path = FOLDER) -> None:
         _fail("Relay is already running for this folder.")
     typer.echo("Syncing. Press Ctrl+C to stop.")
     try:
-        asyncio.run(run_folder(folder, notify=_note))
+        asyncio.run(run_folder(folder, notify=_note, alert=lambda title, text: popup.show(title, text)))
     except KeyboardInterrupt:
         typer.echo("Stopped.")
     except (NotLoggedIn, NotAllowed) as e:

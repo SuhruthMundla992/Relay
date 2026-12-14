@@ -60,15 +60,21 @@ class CodeGuard:
 
 # --- Create and join ---
 
-async def create(db: Database, request: ProjectCreate) -> ProjectJoined:
-    name, your_name = _clean(request.name), _clean(request.your_name)
+async def create(db: Database, request: ProjectCreate, owner: UUID | None = None) -> ProjectJoined:
+    """A new project. `owner`: the signed-in account that makes it (None for plain codes in dev_mode)."""
+    name, your_name = clean(request.name), clean(request.your_name)
     for _ in range(5):
         code = "".join(secrets.choice(CODE_LETTERS) for _ in range(CODE_LENGTH))
         try:
             async with db.transaction() as tx:
-                project_id = await tx.fetchval(
-                    "INSERT INTO projects (name, code) VALUES ($1, $2) RETURNING id", name, code)
-                token = await _add_member(tx, project_id, your_name)
+                if owner is None:  # the same SQL as before accounts, so dev_mode works without 002
+                    project_id = await tx.fetchval(
+                        "INSERT INTO projects (name, code) VALUES ($1, $2) RETURNING id", name, code)
+                else:
+                    project_id = await tx.fetchval(
+                        "INSERT INTO projects (name, code, owner) VALUES ($1, $2, $3) RETURNING id", name, code, owner)
+                member_id = await add_member(tx, project_id, your_name, owner)
+                token = await add_device(tx, member_id)
         except asyncpg.UniqueViolationError:
             continue  # that code is taken: try another
         return ProjectJoined(project_id=project_id, code=code, device_token=token, version=0)
@@ -76,7 +82,7 @@ async def create(db: Database, request: ProjectCreate) -> ProjectJoined:
 
 
 async def join(db: Database, request: JoinRequest, guard: CodeGuard) -> ProjectJoined:
-    code, your_name = request.code.strip().upper(), _clean(request.your_name)
+    code, your_name = request.code.strip().upper(), clean(request.your_name)
     guard.start()
     try:
         joined = await _join(db, code, your_name)
@@ -97,16 +103,24 @@ async def _join(db: Database, code: str, your_name: str) -> ProjectJoined:
             project = await tx.fetchrow("SELECT id, current_version FROM projects WHERE code = $1 FOR UPDATE", code)
         if project is None:
             raise WrongCode
-        token = await _add_member(tx, project["id"], your_name)
+        token = await add_device(tx, await add_member(tx, project["id"], your_name))
     return ProjectJoined(project_id=project["id"], code=code, device_token=token, version=project["current_version"])
 
 
-async def _add_member(tx, project_id: UUID, your_name: str) -> str:
-    """Add the person and their laptop. Returns the laptop's token, which is never stored."""
+async def add_member(tx, project_id: UUID, your_name: str, account_id: UUID | None = None) -> UUID:
+    """Add the person, with a free name. `account_id`: who they are, if they signed in."""
     taken = {r["name"].casefold() for r in
              await tx.fetch("SELECT name FROM members WHERE project_id = $1", project_id)}
-    member_id = await tx.fetchval("INSERT INTO members (project_id, name) VALUES ($1, $2) RETURNING id",
-                                  project_id, _free_name(your_name, taken))
+    name = _free_name(your_name, taken)
+    if account_id is None:
+        return await tx.fetchval("INSERT INTO members (project_id, name) VALUES ($1, $2) RETURNING id",
+                                 project_id, name)
+    return await tx.fetchval("INSERT INTO members (project_id, name, account_id) VALUES ($1, $2, $3) RETURNING id",
+                             project_id, name, account_id)
+
+
+async def add_device(tx, member_id: UUID) -> str:
+    """Add a laptop for the member. Returns its token, which is never stored."""
     token, token_hash = new_device_token()
     await tx.execute("INSERT INTO devices (member_id, token_hash) VALUES ($1, $2)", member_id, token_hash)
     return token
@@ -122,7 +136,7 @@ def _free_name(name: str, taken: set[str]) -> str:
     return found
 
 
-def _clean(name: str) -> str:
+def clean(name: str) -> str:
     name = name.strip()
     if not name or not name.isprintable():  # nothing invisible, like a null byte or a newline
         raise HTTPException(422, "That name can't be used.")

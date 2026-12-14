@@ -11,7 +11,7 @@ Relay without the terminal. `relay app` starts a small web server on **this comp
 | Button | What happens here |
 | --- | --- |
 | New project | Asks the server to make the project, then makes or uses a folder, links it (`link_folder`) and starts syncing |
-| Join with a code | Joins, reads the project's name (`info`), makes or uses a folder, links it and starts syncing |
+| Join with a code | Joins (signed in: asks the owner first), reads the project's name (`info`), makes or uses a folder, links it and starts syncing |
 | Make a new folder / Use a folder I already have | New: `location/name` is created (a join picks `name (2)` if the folder already has files). Existing: the chosen folder itself becomes the project folder |
 | Browse… | Opens the computer's own folder chooser (tkinter) |
 | Start / Stop syncing | Starts or cancels `run_folder()` for that folder. Stopping sends what's pending first |
@@ -35,5 +35,26 @@ Relay without the terminal. `relay app` starts a small web server on **this comp
 - **A secret made fresh each start** is in the link `relay app` opens, after the `#` (so it never appears in a request line). The page sends it with every button press, and requests without it are refused. Without this, any website open in the browser could press the buttons.
 - **The Host header must be 127.0.0.1 or localhost** with the right port. This stops "DNS rebinding", where another website points its own name at 127.0.0.1.
 
+## Google sign-in
+When the server has Google sign-in on (`GET /sign-in` says so), New project and Join need you signed in. Without it (a `dev_mode` server), plain codes work as before.
+
+| Step | What happens |
+| --- | --- |
+| Sign in with Google | `POST /api/sign-in` makes a one-time `state` and a PKCE pair, and returns Supabase's `/auth/v1/authorize?provider=google` address. The page goes there |
+| Google, then Supabase | Supabase sends the browser back to `http://127.0.0.1:{port}/sign-in/done/{state}?code=...` |
+| Back here | Only a `state` this app made, used once, within 10 minutes. The code and the PKCE verifier become Supabase's access token, the server swaps that for an **account token**, and it's saved in `~/.relay/account.json` |
+| Sign out | Tells the server to forget the token, and deletes `account.json`. Projects keep syncing (they use device tokens) |
+
+- **Joining only asks.** The request is kept in `~/.relay/joins.json` with where the folder goes. Every 4 seconds the app checks: when the owner accepts, the folder is made, linked and syncing, with a pop-up "You're in demo". A decline shows too.
+- **Owners** get a pop-up "Ben wants to join demo", and a card on the page with Let them in / Decline.
+- PKCE (a random secret whose hash goes to Supabase first) means a code that comes back is useless to anyone who didn't start the sign-in.
+
+**Setting it up (once):** the server's `.env` needs `SUPABASE_URL` and `SUPABASE_ANON_KEY`; run `002_accounts.sql`; and in Supabase → Authentication → URL Configuration, add `http://127.0.0.1:*/**` to the Redirect URLs (the app's port changes each start). Google must be on under Authentication → Providers.
+
+## Pop-ups
+- **On the screen** (`popup.py`): a conflict ("Conflict in app.py"), someone asking to join, your request answered. Clicking opens the page on that project.
+- **On the page:** cards in the bottom right for each conflict waiting on you (Keep mine / Take theirs / Details) and each person asking to join. × hides a card until the page reloads.
+- The page keeps its secret in `localStorage` for this address, so the browser coming back from Google, or a click on a pop-up, opens a working page.
+
 ## Not built yet
-Server settings, sharing the server with other computers from the page (starting the Cloudflare tunnel), a combined version when resolving, and Google sign-in.
+Server settings, sharing the server with other computers from the page (starting the Cloudflare tunnel), a combined version when resolving, `relay login` for the terminal commands.

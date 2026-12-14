@@ -53,11 +53,13 @@ def live_url(server_url: str, project_id: UUID) -> str:
 
 class LiveConnection:
     def __init__(self, server_url: str, token: str, project_id: UUID, submit: Callable[[Event], None],
-                 notify: Callable[[str], None] = print, sleep: Callable = asyncio.sleep):
+                 notify: Callable[[str], None] = print, sleep: Callable = asyncio.sleep,
+                 alert: Callable[[str, str], None] | None = None):
         self.url = live_url(server_url, project_id)
         self._headers = {"Authorization": f"Bearer {token}"}
         self._submit = submit  # SyncEngine.submit
         self._notify = notify
+        self._alert = alert  # (title, text): a pop-up on the screen, for things that need the person
         self._sleep = sleep  # tests replace it, so waiting takes no real time
         self.connected = False
 
@@ -104,6 +106,9 @@ class LiveConnection:
         elif isinstance(event, ConflictOpened):
             names = " and ".join(p.name for p in event.between)
             self._notify(f"{names} both changed {event.path}. It stays as it is until one of them decides.")
+            if self._alert is not None:
+                self._alert(f"Conflict in {event.path}",
+                            f"{names} both changed the same lines. Open Relay to choose which version to keep.")
 
 
 def _kind(message: str | bytes) -> str | None:
