@@ -1,6 +1,6 @@
 # mcp_server.py
 
-**Status:** Milestone 1 written and tested (Dec 14, 2026; `tests/test_mcp_server.py`): `relay mcp`, with set_task and get_board. MVP tools: set_task, get_board, claim and release (files), record, recall, get_briefing, resolve_conflict.
+**Status:** Milestones 1 and 2 written and tested (Dec 14–15, 2026; `tests/test_mcp_server.py`): `relay mcp`, with set_task, get_board, claim and release. MVP tools: set_task, get_board, claim and release (files), record, recall, get_briefing, resolve_conflict.
 
 ## What it is
 The tools coding agents can call. **MCP** (Model Context Protocol) is a standard way to give AI agents extra tools; any agent that supports it (Claude Code, Codex, Cursor) can use Relay's tools with no custom work for each one.
@@ -16,8 +16,8 @@ Claude Code finds it through `.mcp.json` in the project folder:
 | Tool | The agent uses it to | Milestone |
 | --- | --- | --- |
 | `set_task(doing)` | Say what it's working on; shown on the board | 1 |
-| `get_board()` | See every session and what it's doing (later: its claims) | 1 |
-| `claim(targets, intent)` / `release(targets)` | Reserve files / give them back | 2 |
+| `get_board()` | See every session, what it's doing, and what it has claimed | 1 |
+| `claim(files, plan)` / `release(files)` | Reserve files (or `project:structure`) with a plan / give them back. All or nothing: a refusal says who has what and their plan, so the agent rethinks and claims again | 2 (done) |
 | `record(kind, summary, targets)` / `recall(targets)` | Save and read plans and decisions | 3 |
 | `get_briefing()` | Teammates' recent prompts, tasks and decisions since the last briefing | 4 |
 | `resolve_conflict(id, choice)` | Record the user's pick after asking them | later |

@@ -45,18 +45,23 @@ async def heartbeat(db: Database, member: Member, session_id: UUID, body: Sessio
 
 
 async def end(db: Database, member: Member, session_id: UUID) -> None:
-    """The agent quit. Ending one that already ended is fine, so relay mcp can safely retry."""
-    async with db.connection() as conn:
-        found = await conn.fetchval(
+    """The agent quit, and everything it claimed is free. Ending twice is fine, so relay mcp can retry."""
+    from relay_server import claims  # here: claims.py imports this file
+
+    async with db.transaction() as tx:
+        found = await tx.fetchval(
             """UPDATE sessions SET ended_at = coalesce(ended_at, now()), last_seen = greatest(last_seen, now())
                WHERE id = $1 AND project_id = $2 AND member_id = $3
                RETURNING id""",
             session_id, member.project_id, member.id)
-    if found is None:
-        raise _not_found()
+        if found is None:
+            raise _not_found()
+        await claims.release_all(tx, session_id)
 
 
 async def board(db: Database, project_id: UUID) -> Board:
+    from relay_server import claims  # here: claims.py imports this file
+
     async with db.connection() as conn:
         rows = await conn.fetch(
             """SELECT s.id, m.name, s.agent, s.doing, s.started_at, s.last_seen,
@@ -65,9 +70,11 @@ async def board(db: Database, project_id: UUID) -> Board:
                WHERE s.project_id = $1 AND s.ended_at IS NULL AND s.last_seen > now() - $3::interval
                ORDER BY s.started_at DESC""",
             project_id, OFFLINE_AFTER, FORGET_AFTER)
+        held = await claims.held_by_session(conn, project_id)
     return Board(sessions=[
         BoardEntry(session_id=r["id"], name=r["name"], agent=r["agent"], doing=r["doing"],
-                   started_at=r["started_at"], last_seen=r["last_seen"], online=r["online"])
+                   started_at=r["started_at"], last_seen=r["last_seen"], online=r["online"],
+                   claims=held.get(r["id"], []))
         for r in rows])
 
 

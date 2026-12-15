@@ -1,40 +1,37 @@
 # claims.py
 
-**Status:** MVP (file-level claims). Symbol and folder claims later.
+**Status:** Written and tested (`tests/test_claims.py`). Needs `004_claims.sql`. Milestone 2 of the agent layer. Files and `project:structure`; folder and function-level claims later.
 
 ## What it is
-A **claim** says "my agent is working on this file; please don't edit it." Writing is exclusive; anyone can still read.
+A **claim** says "my agent is working on this file; please don't edit it", with the agent's **plan** for it. Anyone can still read. Claims are a courtesy, not enforced on the files: an agent that ignores them can still edit, and the merge engine in `sync.py` still protects against overwrites.
 
-## Leases, not locks
-A **lock** lasts until it's explicitly released, so a crashed laptop could hold one forever. A **lease** is a lock with an expiry: each claim lasts 5 minutes (its **TTL**, time to live) and is renewed automatically by the session's heartbeat. Close your laptop and your claims free themselves within 5 minutes.
+## Routes
+| Route | What |
+| --- | --- |
+| `POST /projects/{id}/sessions/{session_id}/claims` | `{targets, intent}`. **All or nothing:** granted, or refused with who has each taken target, their plan and their task. Refused is a normal answer (200), not an error. Claiming your own again renews it. Also counts as a heartbeat |
+| `POST /projects/{id}/sessions/{session_id}/claims/release` | `{targets}` gives those back; no targets gives back everything the session holds |
 
-## Why it needs a transaction
-Two agents ask for `app.py` at the same instant. Without care, both check "is it free?", both see yes, and both insert a claim: a **race condition** (a bug where the result depends on timing). Doing the check and the insert inside one database **transaction** (all steps happen together, nothing slips in between), with the right locking, means exactly one wins.
+Both check `project_member`, and that the session is the caller's (else 404); an ended session gets 410. Ending a session releases all its claims. The board lists each session's claims.
 
-## Pseudocode from relay.md (write your own version first)
-```
-claim(session, targets):
-  in one transaction:
-    for each target:
-      find active claims that overlap
-      if owned by another session: add to conflicts
-    if conflicts: return DENIED + who holds them + their intent
-    insert claims with expires_at = now + 5 min
-    return GRANTED
-  broadcast "claims changed"
-```
+## When a claim counts (decided Dec 15, 2026)
+Worked out when it's read, never stored, like "offline" for sessions:
+1. not released, and its session hasn't ended;
+2. its session is **online**: a heartbeat in the last 4 minutes. A crashed laptop frees its files within 4 minutes; one that comes back gets them back if nobody took them;
+3. it was **used in the last 20 minutes**: claimed again, or the claimer's laptop synced a change to that file. Later (milestone 4), shared prompts that mention the file will count too.
 
-## What will go in it
-- `claim`, `release`, `renew` (called by the heartbeat), and a background job that clears expired claims.
-- DENIED replies that say who holds the claim and why, so the agent can pick other work or coordinate.
+## A plan is required (decided Dec 15, 2026)
+Every claim carries a plan: one to three short sentences on what the agent will change in those files and why (20 to 500 characters, counted after tidying spaces). Other agents read it when they're refused, so they can work around it. It's checked in three places: `relay mcp` (a clear answer without a round trip), the server (`claims._plan`, for every client), and the database (a `CHECK` on `intent`). Code can check that a plan is there and long enough, not that it's good: the tool description shows a good example. Re-claiming replaces the plan. Releasing needs none.
+
+## When something is taken
+Nothing is granted. The reply lists each taken file with the holder's name, agent, plan and task, and the tool tells the agent to rethink with that context (leave those files, build on the other plan, or pick others) and claim again with only what's free. The agent repeats until it settles.
+
+## The race, and why there's a lock
+Two agents claim the same free file at the same instant. Without care, both check "is it free?", both see yes, and both insert a claim: a **race condition**. So each claim first takes the project's claims lock, a Postgres **advisory lock** (`pg_advisory_xact_lock`, a named lock the database holds until the transaction ends). Claims in one project take turns; claims in different projects don't wait for each other. A unique index couldn't do it alone, because whether a claim counts depends on the time.
+
+Tested with 50 sessions claiming one file at the same instant: exactly one wins.
 
 ## The "project structure" claim
-A special project-wide claim, `project:structure`. The first agent to start laying out folders, frameworks or the app skeleton claims it and records a `plan` in the context bank. Other agents that try to set up structure are DENIED, read the plan (it shows up in their briefing from `feed.py`), and build on it. It's released once the plan is recorded.
+`project:structure` is a project-wide claim. The first agent to lay out folders, frameworks or the app skeleton claims it with its plan; others are refused, see the plan, and build on it. Later the plan is also recorded in the context bank (milestone 3). Two agents asking at the same instant: exactly one wins (tested).
 
-This handles two people prompting "set up the project" in the same second, when both briefings would otherwise show an empty project. The transaction guarantees only one wins.
-
-## Backstop
-Claims are a courtesy, not enforced on the files themselves. An agent that ignores them can still edit, and the merge engine in sync.py still protects against overwrites.
-
-## Think about before coding
-- Postgres's default **isolation level** ("read committed": the rule for how much one transaction sees of another's unfinished work) does not on its own stop two transactions inserting at once. Options: a **unique constraint** (the database refuses a second row with the same value), `SELECT ... FOR UPDATE`, or an **advisory lock** (a named lock Postgres holds for you). Which fits? Test it with 50 simultaneous claims.
+## Talks to
+`sessions.py` (liveness, and `end` releases claims; the board shows them), `sync.valid_path` (what counts as a path), the `changes` table (synced changes keep a claim in use).

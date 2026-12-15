@@ -27,7 +27,7 @@ uv run pytest
 | `test_watcher.py` | Turning messy file events into one report per file | MVP, written |
 | `test_sync_engine.py` | The daemon's decisions, two laptops against a fake server | MVP, written |
 | `fake_server.py` | An in-memory server that follows the publish contract and really merges | MVP, written |
-| `test_claims.py` | Claim rules and races | MVP |
+| `test_claims.py` | Claim rules and races | Written |
 | `test_conflicts.py` | Holding, notifying, resolving conflicts | MVP |
 | `test_permissions.py` | Role checks | MVP |
 | `test_scrub.py` | Secret scrubbing | MVP |

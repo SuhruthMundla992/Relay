@@ -46,7 +46,8 @@ def test_every_part_is_plugged_in():
             "/projects/{project_id}/blobs/{content_hash}", "/projects/{project_id}/conflicts/{conflict_id}",
             "/projects/{project_id}/conflicts/{conflict_id}/resolve", "/ws/projects/{project_id}",
             "/projects/{project_id}/sessions", "/projects/{project_id}/sessions/{session_id}",
-            "/projects/{project_id}/board", "/health"} <= paths
+            "/projects/{project_id}/board", "/projects/{project_id}/sessions/{session_id}/claims",
+            "/projects/{project_id}/sessions/{session_id}/claims/release", "/health"} <= paths
 
 
 def test_every_project_route_checks_membership():
@@ -57,7 +58,7 @@ def test_every_project_route_checks_membership():
             checked += 1
             assert project_member in [d.call for d in route.dependant.dependencies], route.path
             assert current_member not in [d.call for d in route.dependant.dependencies], route.path
-    assert checked == 11  # so this test can't pass by finding nothing
+    assert checked == 13  # so this test can't pass by finding nothing
 
 
 def test_the_api_map_is_only_shown_in_dev_mode():

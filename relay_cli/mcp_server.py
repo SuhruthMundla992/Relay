@@ -4,8 +4,8 @@ Claude Code starts this in the project folder and talks MCP with it over
 stdin/stdout. It talks to relay-server over HTTPS through api_client.py.
 
 The session is ours, not the model's: it starts at launch, heartbeats in the
-background, and ends when stdin closes (the agent quit). The model only gets
-set_task and get_board.
+background, and ends when stdin closes (the agent quit). The model gets
+set_task, get_board, claim and release.
 
 stdout belongs to MCP: everything else goes to stderr (logging) or a pop-up.
 """
@@ -27,7 +27,7 @@ from relay_cli import popup
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused
 from relay_cli.daemon import read_link
 from relay_cli.sync_engine import Offline
-from relay_core.schemas import Board
+from relay_core.schemas import PLAN_MAX, PLAN_MIN, STRUCTURE, Board, ClaimReply
 
 log = logging.getLogger(__name__)
 
@@ -37,9 +37,17 @@ RETRY_WAITS = (2, 4)  # seconds between the start tries
 END_TIMEOUT = 5  # seconds to say goodbye before giving up; the board shows it offline later anyway
 DOING_LIMIT = 200  # the server's limit for `doing`
 
-INSTRUCTIONS = """Relay connects you with teammates' agents working in this same project.
-Use set_task to say what you're working on, and get_board to see what others are doing,
-so two agents don't take on the same work."""
+INSTRUCTIONS = f"""Relay connects you with teammates' agents working in this same project.
+Use set_task to say what you're working on, and get_board to see what others are doing.
+Before editing files, claim them with a plan of a few short sentences (what you'll change
+and why), so two agents never edit the same file at once and others can work around you;
+release them when you're done. Before laying out the project's folders, frameworks or
+skeleton, claim {STRUCTURE}."""
+
+PLAN_NEEDED = (f"Nothing was claimed: a claim needs a plan of a sentence or more (at least {PLAN_MIN} "
+               "characters) saying what you'll change in these files and why, so teammates' agents can "
+               "work around you. For example: 'Add Google sign-in to auth.py: a /login/google route and a "
+               "callback that creates the session. Won't touch the email login.' Call claim again with one.")
 
 OFFLINE = "Relay is offline, so coordination is paused. Carry on with your work."
 
@@ -54,8 +62,9 @@ class Relay:
     """The session and the two tools, with no MCP in sight (so tests can drive it directly)."""
 
     def __init__(self, api: ApiClient, agent: str = AGENT, alert: Alert = popup.show,
-                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep):
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, folder: Path | None = None):
         self.api = api
+        self.folder = folder  # the project folder, to turn full paths into project paths
         self.agent = agent
         self.alert = alert
         self.sleep = sleep
@@ -173,6 +182,64 @@ class Relay:
         self._back_online()
         return describe(board, self.session_id)
 
+    async def claim(self, files: list[str], plan: str) -> str:
+        targets = [self.project_path(f) for f in files if f.strip()]
+        if not targets:
+            return "Name the files you want to claim."
+        plan = " ".join(plan.split())
+        if len(plan) < PLAN_MIN:
+            return PLAN_NEEDED  # checked here too, so the model gets a clear answer without a round trip
+        if len(plan) > PLAN_MAX:
+            return f"Nothing was claimed: keep the plan to a few sentences (at most {PLAN_MAX} characters)."
+        reply = await self._with_session(lambda: self.api.claim(self.session_id, targets, plan))
+        return reply if isinstance(reply, str) else describe_claim(reply)
+
+    async def release(self, files: list[str] | None = None) -> str:
+        targets = None if not files else [self.project_path(f) for f in files]
+        reply = await self._with_session(lambda: self.api.release(self.session_id, targets))
+        if isinstance(reply, str):
+            return reply
+        if not reply.targets:
+            return "You weren't holding any of those."
+        return "Released: " + ", ".join(reply.targets) + ". Teammates' agents can claim them now."
+
+    def project_path(self, path: str) -> str:
+        """The path as the project knows it: from the project folder, with "/"."""
+        path = path.strip().replace("\\", "/")
+        if path == STRUCTURE:
+            return path
+        if self.folder is not None and Path(path).is_absolute():
+            with suppress(ValueError):
+                path = Path(path).resolve().relative_to(self.folder.resolve()).as_posix()
+        while path.startswith("./"):
+            path = path[2:]
+        return path
+
+    async def _with_session(self, call):
+        """Run a call that needs our session: start a new one if the server ended it.
+        Returns the reply, or a sentence for the model when it can't."""
+        if self.stopped:
+            return f"Relay stopped: {self.stopped}"
+        for attempt in range(2):
+            ended = self.session_id
+            try:
+                reply = await call()
+            except Offline:
+                self._went_offline()
+                return OFFLINE + " Nothing was claimed or released; try again once Relay reconnects."
+            except Refused as e:
+                if e.status == 410 and attempt == 0:
+                    try:
+                        await self._new_session(ended)
+                    except Offline:
+                        self._went_offline()
+                        return OFFLINE
+                    continue
+                return f"Relay refused that: {e}"
+            self._back_online()
+            return reply
+        return "Relay refused that: the session keeps ending."
+
 
 def describe(board: Board, mine: UUID | None, now: datetime | None = None) -> str:
     """The board as short lines for a model to read."""
@@ -186,8 +253,26 @@ def describe(board: Board, mine: UUID | None, now: datetime | None = None) -> st
             lines.append(f"- {who}: online, working on: {task}. Started {_ago(now, s.started_at)}.")
         else:
             lines.append(f"- {who}: offline for {_ago(now, s.last_seen, suffix=False)}, was working on: {task}.")
+        for c in s.claims:
+            lines.append(f"    claimed {c.target}" + (f": {c.intent}" if c.intent else ""))
     if not others:
         lines.insert(0, "Nobody else is working in this project right now.")
+    return "\n".join(lines)
+
+
+def describe_claim(reply: ClaimReply, now: datetime | None = None) -> str:
+    """A claim's answer, for a model to act on."""
+    if reply.granted:
+        return ("Claimed: " + ", ".join(reply.targets) + ". Teammates' agents will see your plan and stay off "
+                "these. Call release when you're done with them.")
+    now = now or datetime.now(timezone.utc)
+    lines = ["Nothing was claimed, because some of it is taken:"]
+    for h in reply.taken:
+        plan = f"plan: {h.intent}" if h.intent else "no plan given"
+        lines.append(f"- {h.target}: {h.name} ({h.agent}) since {_ago(now, h.since)}, {plan}"
+                     + (f" (working on: {h.doing})" if h.doing else ""))
+    lines.append("Rethink with this in mind: leave those to them, build on their plan, or pick other files. "
+                 "Then call claim again with only what's free.")
     return "\n".join(lines)
 
 
@@ -210,7 +295,7 @@ def build_server(folder: Path, agent: str = AGENT, home: Path | None = None,
     @asynccontextmanager
     async def lifespan(server: MCPServer):
         api = make_api(link.server_url, link.token, link.project_id)
-        relay = Relay(api, agent, alert, sleep)
+        relay = Relay(api, agent, alert, sleep, folder=Path(folder).absolute())
         try:
             try:
                 await relay.start()
@@ -241,6 +326,28 @@ def build_server(folder: Path, agent: str = AGENT, home: Path | None = None,
         """See who else is working in this project and on what. Call it before starting a new
         piece of work, so you don't take on something a teammate's agent is already doing."""
         return await _relay(ctx).get_board()
+
+    @server.tool()
+    async def claim(files: list[str], plan: str, ctx: Context) -> str:
+        """Claim files before you edit them, so teammates' agents don't edit the same files at the
+        same time. Give the paths from the project folder (like src/auth.py).
+
+        A plan is required: one to three short sentences saying what you'll change in these files
+        and why, e.g. "Add Google sign-in to auth.py: a /login/google route and a callback that
+        creates the session. Won't touch the email login." Other agents read it to decide what to
+        do, so be specific. Claim "project:structure" (with your layout as the plan) before laying
+        out the project's folders, frameworks or skeleton.
+
+        All or nothing: if anything is taken, nothing is claimed and you're told who has it and
+        their plan. Then rethink and claim again with only what's free. Claiming a file you
+        already hold renews it and replaces your plan."""
+        return await _relay(ctx).claim(files, plan)
+
+    @server.tool()
+    async def release(ctx: Context, files: list[str] | None = None) -> str:
+        """Give back files you've finished with, so others can claim them. Leave files out to
+        release everything you hold. Claims also lapse after 20 minutes without use."""
+        return await _relay(ctx).release(files)
 
     return server
 
