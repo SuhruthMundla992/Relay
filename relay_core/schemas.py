@@ -411,6 +411,134 @@ class Released(Message):
     targets: list[str]  # what was given back
 
 
+# --- Shared notes: the blackboard and the team's memory (plan/shared_context.md) ---
+
+NoteKind = Literal["task", "question", "idea", "decision", "result", "fact"]
+PostKind = Literal["task", "question", "idea", "decision", "fact"]  # results come from finishing a task
+DecisionMode = Literal["free", "mixed", "strict"]
+NoteAction = Literal[
+    "take", "finish", "drop",              # tasks
+    "answer",                              # questions
+    "agree", "reject", "bump",             # ideas (bump: "this is big"); reject and bump work on decisions too
+    "approve", "pin", "unpin",             # only when the agent's person said so
+    "agree_flag", "disagree_flag",         # the author, about a flag on their note
+    "uphold_flag", "dismiss_flag",         # a person settles a flag
+]
+
+
+class PostNote(Message):
+    """POST /projects/{id}/sessions/{session_id}/notes"""
+
+    kind: PostKind
+    title: str = Field(max_length=300)  # one line; checked after tidying spaces
+    body: str = Field(default="", max_length=4000)  # a few sentences
+    files: list[str] = Field(default=[], max_length=20)  # what it's about
+    size: Literal["small", "big"] | None = None  # ideas and decisions: big ones need a person's OK in mixed mode
+    to: str | None = Field(default=None, max_length=50)  # a question for one person (their name)
+    replaces: list[int] = Field(default=[], max_length=10)  # older decisions or facts this one takes over from
+
+
+class NoteAnswer(Message):
+    """Reply to posting, responding and flagging."""
+
+    number: int  # the note acted on
+    status: str  # its status now
+    message: str  # what happened, in a sentence
+    created: int | None = None  # a note this made: the result of a task, or the decision an idea became
+
+
+class RespondToNote(Message):
+    """POST /projects/{id}/sessions/{session_id}/notes/{number}/respond"""
+
+    action: NoteAction
+    text: str = Field(default="", max_length=4000)  # the result, the answer, or a reason
+    files: list[str] = Field(default=[], max_length=20)  # finish: files the result is about
+
+
+class FlagNote(Message):
+    """POST /projects/{id}/sessions/{session_id}/notes/{number}/flag"""
+
+    reason: str = Field(max_length=1000)
+
+
+class Recall(Message):
+    """POST /projects/{id}/notes/recall: the short list, or (with `notes`) chosen notes in full."""
+
+    files: list[str] = Field(default=[], max_length=50)
+    kinds: list[NoteKind] = []
+    since_days: int | None = Field(default=None, ge=1, le=3650)  # None: the project's setting
+    search: str | None = Field(default=None, max_length=100)
+    notes: list[int] = Field(default=[], max_length=20)
+
+
+class FlagInfo(Message):
+    by: str
+    reason: str
+    response: str | None  # the author's side, if they answered
+
+
+class NoteLine(Message):
+    """One line of the short list."""
+
+    number: int
+    kind: NoteKind
+    status: str
+    title: str
+    author: str
+    agent: str
+    created_at: datetime
+    updated_at: datetime
+    size: str | None = None
+    taken_by: str | None = None
+    to: str | None = None  # a question aimed at this person
+    files: list[str] = []
+    pinned: bool = False
+    mine: bool = False  # written by the asker's person
+    for_me: bool = False  # a question aimed at the asker's person
+    answer: str | None = None  # questions: the answer, shortened
+    result_of: int | None = None  # results: their task
+    flags: list[FlagInfo] = []  # open flags only: settled ones are closed
+
+
+class NoteList(Message):
+    decisions: list[NoteLine]
+    open: list[NoteLine]
+    history: list[NoteLine]
+    more: int  # left out to keep the list short
+    since_days: int
+
+
+class NoteFull(Message):
+    line: NoteLine
+    body: str
+    answer: str | None = None  # in full
+    answered_by: str | None = None
+    approved_by: str | None = None
+    closed_reason: str | None = None
+    replaces: list[int] = []
+    replaced_by: int | None = None
+    became: int | None = None  # an idea: the decision it became
+    results: list[int] = []  # a task: its results
+    hidden: bool = False
+
+
+class NotesFull(Message):
+    notes: list[NoteFull]
+    missing: list[int] = []  # numbers asked for that don't exist
+
+
+class ProjectSettings(Message):
+    """PATCH /projects/{id}/settings"""
+
+    decision_mode: DecisionMode | None = None
+    history_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class ProjectSettingsNow(Message):
+    decision_mode: DecisionMode
+    history_days: int
+
+
 # --- Reading the unions from JSON ---
 # A union isn't a class, so it has no .model_validate_json(). These do the same job.
 

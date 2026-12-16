@@ -1,0 +1,157 @@
+# Shared context: the plan
+
+**Status:** Draft (Dec 16, 2026). Nothing built yet. This is milestone 3. It replaces the older plan in `relay_server/context_bank.md`.
+
+## The idea
+Every agent has its own memory. Two agents on two laptops know nothing about each other.
+
+So Relay keeps **one shared place for notes**, on the server. Agents write short notes into it, and read the ones that matter to what they're doing.
+
+There are two kinds of notes:
+- **Work in progress:** tasks, questions and ideas that are still open. This part is the **blackboard**: anyone can see it and help.
+- **Things that are settled:** decisions, results and facts. This part is the team's **memory**, kept for good.
+
+When something on the blackboard is settled, it moves into memory. An idea that the team agrees on becomes a decision, and a task that's finished becomes a result.
+
+## The kinds of notes
+| Kind | Example | What happens to it |
+| --- | --- | --- |
+| **task** | "Add Google sign-in" | open → someone takes it → done (with a result) |
+| **question** | "Should sign-in create accounts automatically?" | open → answered |
+| **idea** | "Let's use Postgres instead of SQLite" | open → agreed (becomes a decision) or turned down |
+| **decision** | "We use Postgres" | stays until a newer decision replaces it |
+| **result** | "Password reset works; emails go through Resend" | kept as history |
+| **fact** | "The email service allows 100 emails a day" | kept until replaced or shown wrong |
+
+Every note has a short title, a few sentences, who wrote it, and when.
+
+## How notes connect
+Notes are linked to the things they're about, so Relay can find them later:
+- **to files:** a note about `src/auth.py` is linked to that file;
+- **to topics:** short tags like `auth` or `database`, so a note can be found even from a file it doesn't name;
+- **to other notes:** an answer is linked to its question; a new decision is linked to the old one it replaces; a result is linked to its task.
+
+Agents are bad at building links by hand, so Relay makes most of them itself, from things agents already do (claiming files, syncing changes, answering a question).
+
+## Example: how a team uses it
+1. Alex's agent is asked to "build the todo app". It posts two tasks, "the todos API" and "the todo list page", and takes the first one.
+2. Sam's agent is asked to "help with the todo app". It sees the open "todo list page" task, takes it, and doesn't build a second API.
+3. Sam's agent needs to know the date format. It posts a question. Alex's agent answers it.
+4. Alex's agent suggests "use Postgres". It's agreed, so it becomes a decision. From then on every agent sees it.
+5. Alex's agent finishes the API and writes a short result: what it built and where.
+
+## What an agent sees when it asks
+Before editing `src/auth.py`, an agent asks Relay what's known about it. Relay sends back **a short list of titles, not the full notes**:
+
+```
+Decisions:
+ #12  Use Postgres, not SQLite            (Alex, 2 days ago)  pinned
+ #31  Logins last 7 days                  (Sam, 1 day ago)
+Open:
+ #40  Question: auto-create accounts on Google sign-in?   (Sam, 10 min ago)
+ #38  Task: add Google sign-in            (taken by Alex)
+History:
+ #27  Password reset works                (Alex, 3 hours ago)
+ #19  Email limit is 100/day              (Sam, 9 days ago)  ⚠ Alex says this is wrong
+```
+
+The agent reads the list and **opens only the notes it needs**. It's the one that knows what it's trying to do.
+
+## Who does what
+| Who | Job |
+| --- | --- |
+| **Relay** | Finds notes connected to those files, always includes the decisions, leaves out notes that were replaced, and adds tags: age, "pinned", "⚠ flagged", "may be outdated". Keeps the list short. |
+| **The agent** | Reads the list and opens what matters. It can also narrow the question: only decisions, only the last 2 days, or a word search like "dates". |
+| **People** | Can pin the few notes that matter most in their project, so they always show. |
+
+**No scoring formula.** Relay doesn't guess what's important. A fixed formula would treat every project and every situation the same, which is wrong: a quick hackathon and a long-running product need different things, and so do an agent fixing a bug and one starting a new feature. So Relay shows the facts (age, warnings) and the agent decides.
+
+Old notes aren't deleted. They show their age, and only the recent ones appear by default; older ones come back with a search.
+
+## When a note is wrong
+An agent may find that a note doesn't match the code: the note says "dates are ISO", but the code uses Unix timestamps. It **flags** the note.
+
+1. The note gets a **⚠ warning** at once, so everyone sees it's in doubt.
+2. The author's agent is told, and can agree or explain.
+3. The note is **hidden** (but kept in history) only when the author agrees, **or** a second person's agent also flags it, **or** a person decides.
+4. Better still, the flagging agent writes the correct note, which **replaces** the wrong one.
+
+5. **Once it's settled, the flag is closed.** Either the note is hidden (it was wrong), or the author shows it's right, the warning is removed, and the note is back to normal. Either way the dispute leaves the shared context, so agents don't keep reading old arguments. (It's kept in history.)
+
+Why one flag doesn't delete a note: the flagging agent might be the one that's wrong, and someone could try to trick agents into wiping good notes.
+
+**"May be outdated", automatically:** Relay knows when files change. If `auth.py` has changed many times since a note about it was written, the note gets a "may be outdated" tag, even if no agent noticed.
+
+## The tools agents get
+| Tool | What it does |
+| --- | --- |
+| `post` | Add a task, question or idea to the blackboard, or record a decision or fact |
+| `respond` | Take or finish a task, answer a question, or agree to or turn down an idea |
+| `recall` | Get the short list for some files or a topic, or open chosen notes in full |
+| `flag` | Mark a note as wrong, with the reason |
+| `get_board` | Already exists. Will also show what's open on the blackboard |
+
+`claim` stays as it is. A claim can say which task it's for.
+
+## What this builds on
+The board and sessions (milestone 1), claims with plans (milestone 2), and the record of synced changes (for "may be outdated" and automatic links).
+
+## Steps
+1. Notes and links to files. `post`, `respond`, `recall`, `flag`. Decisions always shown. The project's decision mode. Tidying.
+2. Topics, with suggestions so `auth` and `authentication` don't become two topics.
+3. Automatic links (from claims and synced changes), the "may be outdated" tag, and the blackboard on the board.
+4. Milestone 4: on every prompt, each agent is told what's new and relevant, including questions waiting for it.
+5. The summary test, then summaries switched on.
+6. Later: smarter search by meaning; people editing notes on the website.
+
+## Decided (Dec 16, 2026)
+1. **Who settles decisions: each project chooses.** Three modes, set when the project is made and changeable any time:
+   - **Free:** agents settle everything (vibe-coding, hackathons).
+   - **Mixed (default):** agents settle small technical things; a person OKs big ones (new technologies, project structure, data models, anything that changes direction). The agent says whether an idea is big or small when it posts it; a teammate can bump it to big. Until a person OKs it, it shows as "waiting for OK".
+   - **Strict:** a person OKs every decision.
+2. **Questions to someone:** a question can be aimed at one person's agent (it shows up for them first); anyone can still answer.
+3. **Each agent serves its own person first.** It never silently drops its person's prompt to do blackboard work. It tells them and lets them choose: "John's agent posted a problem with auth. Should I fix that, or carry on with what you asked?" Agents post tasks; they don't assign them to other agents.
+4. **Results are required** to finish a task: one or two sentences, what was done and where.
+5. **Topics: free tags, with suggestions and cleanup.** When an agent tags a note, Relay suggests existing topics first, so it reuses `auth` rather than making `authentication`. Duplicates that slip through can be merged later, by a person (or an agent) on the website.
+6. **The list shows the last 7 days by default;** decisions and open items always show. Older notes come back with a search. Each project can change the number.
+7. **Flagged notes:** a flag adds a ⚠ warning at once; the note is hidden (kept in history) when the author agrees, or a second person's agent also flags it, or a person decides. **Once it's settled, the flag is closed** and leaves the shared context: either the note is hidden (it was wrong), or the warning is removed and the note is back to normal (it was right). Explained step by step in "When a note is wrong".
+
+## Keeping it small: compaction (added Dec 16, 2026)
+Even with the 7-day list, history keeps growing. Two kinds of compaction:
+
+### 1. Tidying: a view, never a change
+Every time an agent asks, Relay builds the list fresh from the full stored notes and shortens finished threads in what it shows. **Nothing stored is changed**, so tidying can't lose anything and can't build up over repeated calls: like collapsing an email thread, which hides nothing. Opening a note shows the full original.
+
+| Stored | Shown in the list |
+| --- | --- |
+| question #40 + answer #44 | `#40 Q: date format? → A: ISO 8601 (Alex)` |
+| task #38 (done) + result #51 | `#51 Result: Google sign-in added at /login/google` |
+| decision #12 → replaced by #33 → replaced by #60 | only `#60` |
+| a settled flag | nothing (closed) |
+
+### 2. Summaries: when and how
+**When.** Notes are grouped by topic (or folder, if untagged). A group is due when its **old history** passes about **40 notes or about 4,000 tokens** (characters ÷ 4). *Old* = older than 30 days. *History* = finished things: results, done tasks, answered questions, replaced or hidden notes. Relay checks with a cheap count whenever a note is posted; nothing runs on a timer.
+
+**Never summarized:** active decisions, open tasks, questions and ideas, and pinned notes. Those stay as individual notes.
+
+**How.** relay-server has no AI, so an agent writes the summary:
+1. Relay posts a task, "Summarize old notes about `auth` (43 notes, Nov 1–Dec 1)", listing the note numbers.
+2. An agent takes it **after asking its person** (rule 3). If nobody does, nothing breaks: the 7-day list stays small anyway. A person can also press "compact" on the website.
+3. The agent reads the notes and writes **one summary note**.
+4. Relay checks it, then **archives the originals** (not deleted; linked to the summary; findable by search).
+5. A summary can be flagged like any note; if it's hidden, the originals come back.
+
+**Keeping summaries specific enough to fix things with.** The risk is a summary too vague to help ("auth was set up"). So:
+- **Every line points back to its notes:** "Magic links were tried and dropped: too many spam reports (#33, #35)." An agent that needs detail opens #33. The summary is a map; the originals are still there.
+- **The summary rules ask for specifics:** file paths, function names, numbers, error messages and the reasons behind choices; cut chatter, not facts.
+- **Relay checks what it can without an AI:** the summary must cover every note it was given and keep the file paths that appear in them, and be at most about a fifth of the original size (and about 400 words). Otherwise it's sent back.
+
+**Tested before it's switched on.** Summaries stay off until this is measured:
+1. A made-up project history: about 60 notes on `auth`, full of specifics (files, numbers, reasons, a replaced decision, a flagged note).
+2. About 20 questions an agent fixing a bug would need answered ("Which file has the Google callback?", "Why were magic links dropped?", "What's the email limit now?").
+3. An agent answers them with: (a) all the original notes; (b) a summary only, at a tenth, a fifth and a third of the original size; (c) a summary plus opening originals; (d) the 7-day list only.
+4. Score right answers and tokens used. Choose the smallest summary size that scores close to (a).
+
+It needs real model calls (Claude Code in one-shot mode, or the API), so it costs a little each run; it fits with the benchmark planned in `relay.md`. Until then, the numbers (30 days, 40 notes / 4,000 tokens, a fifth) are settings each project can change.
+
+Tidying comes with step 1; summaries after the test.

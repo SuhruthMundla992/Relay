@@ -17,7 +17,7 @@ from relay_cli import config, popup
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused, TooManyTries
 from relay_cli.daemon import NotLinked, link_folder, read_link, run_folder
 from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
-from relay_core.schemas import ResolveConflict
+from relay_core.schemas import ProjectSettings, ResolveConflict
 
 DEFAULT_SERVER = "http://127.0.0.1:8000"
 
@@ -99,6 +99,25 @@ def resolve(path: str = typer.Argument(..., help="The paused file, as `relay sta
 
 
 @app.command()
+def settings(decisions: str = typer.Option(None, "--decisions",
+                                           help="Who settles decisions: free (agents), mixed (a person OKs big ones) "
+                                                "or strict (a person OKs all)."),
+             history_days: int = typer.Option(None, "--history-days", min=1, max=3650,
+                                              help="How many days of history agents see by default."),
+             folder: Path = FOLDER) -> None:
+    """Show or change how this project's agents share notes."""
+    if decisions is not None and decisions not in ("free", "mixed", "strict"):
+        _fail("Choose --decisions free, mixed or strict.")
+    link = _linked(folder)
+    now = _call(_settings(link, decisions, history_days))
+    explained = {"free": "agents settle every decision",
+                 "mixed": "agents settle small decisions; a person OKs big ones",
+                 "strict": "a person OKs every decision"}
+    typer.echo(f"Decisions:  {now.decision_mode} ({explained[now.decision_mode]})")
+    typer.echo(f"History:    agents see the last {now.history_days} days by default")
+
+
+@app.command()
 def mcp(folder: Path = FOLDER,
         agent: str = typer.Option("Claude Code", "--agent", help="Which agent this is, as teammates see it.")) -> None:
     """Relay's tools for a coding agent (MCP over stdin/stdout). The agent starts this, not you."""
@@ -139,6 +158,13 @@ async def _join(server, code, name):
 async def _resolve(link, conflict_id, choice):
     async with ApiClient(link.server_url, link.token, link.project_id) as api:
         return await api.resolve(conflict_id, ResolveConflict(choice=choice))
+
+
+async def _settings(link, decisions, history_days):
+    async with ApiClient(link.server_url, link.token, link.project_id) as api:
+        if decisions is None and history_days is None:
+            return await api.settings()
+        return await api.change_settings(ProjectSettings(decision_mode=decisions, history_days=history_days))
 
 
 def _call(work):

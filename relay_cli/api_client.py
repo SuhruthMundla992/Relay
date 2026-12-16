@@ -20,6 +20,15 @@ from relay_cli.config import check_server_url
 from relay_cli.sync_engine import Offline
 from relay_core.schemas import (
     Board,
+    FlagNote,
+    NoteAnswer,
+    NoteList,
+    NotesFull,
+    PostNote,
+    ProjectSettings,
+    ProjectSettingsNow,
+    Recall,
+    RespondToNote,
     ChangesSince,
     ClaimReply,
     ClaimRequest,
@@ -189,6 +198,38 @@ class ApiClient:
         body = ReleaseRequest(targets=targets)
         return Released.model_validate_json(
             await self._send("POST", f"{self._project()}/sessions/{session_id}/claims/release", body))
+
+    # --- Shared notes (relay mcp) ---
+
+    async def post_note(self, session_id: UUID, note: PostNote) -> NoteAnswer:
+        reply = await self._send("POST", f"{self._project()}/sessions/{session_id}/notes", note)
+        return NoteAnswer.model_validate_json(reply)
+
+    async def respond_to_note(self, session_id: UUID, number: int, response: RespondToNote) -> NoteAnswer:
+        reply = await self._send("POST", f"{self._project()}/sessions/{session_id}/notes/{number}/respond", response)
+        return NoteAnswer.model_validate_json(reply)
+
+    async def flag_note(self, session_id: UUID, number: int, reason: str) -> NoteAnswer:
+        reply = await self._send("POST", f"{self._project()}/sessions/{session_id}/notes/{number}/flag",
+                                 FlagNote(reason=reason))
+        return NoteAnswer.model_validate_json(reply)
+
+    async def note_list(self, ask: Recall) -> NoteList:
+        """The short list (`ask.notes` must be empty: use open_notes for those)."""
+        if ask.notes:
+            raise ValueError("use open_notes to open notes in full")
+        return NoteList.model_validate_json(await self._send("POST", f"{self._project()}/notes/recall", ask))
+
+    async def open_notes(self, numbers: list[int]) -> NotesFull:
+        reply = await self._send("POST", f"{self._project()}/notes/recall", Recall(notes=numbers))
+        return NotesFull.model_validate_json(reply)
+
+    async def settings(self) -> ProjectSettingsNow:
+        return ProjectSettingsNow.model_validate_json(await self._send("GET", f"{self._project()}/settings"))
+
+    async def change_settings(self, change: ProjectSettings) -> ProjectSettingsNow:
+        reply = await self._send("PATCH", f"{self._project()}/settings", change)
+        return ProjectSettingsNow.model_validate_json(reply)
 
     # --- Sending ---
 

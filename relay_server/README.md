@@ -39,7 +39,7 @@ It runs the server with **uvicorn** (the program that listens for network reques
 | `sessions.py` | Agent sessions, heartbeats, board | Written (see plan/relay_server/sessions.md) |
 | `claims.py` | Claims on files and project:structure | Written (see plan/relay_server/claims.md) |
 | `conflicts.py` | Open, advise on, and resolve conflicts | MVP |
-| `context_bank.py` | Shared plans and decisions | MVP (simple) |
+| `notes.py` | Shared notes: the blackboard and the team's memory (replaces the planned `context_bank.py`) | Step 1 written (see plan/relay_server/notes.md) |
 | `feed.py` | Shared prompt feed and briefings | MVP |
 | `history.py` | Checkpoints, undo, git export | Later |
 | `pages.py` | Website HTML pages | MVP |
