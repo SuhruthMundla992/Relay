@@ -1,0 +1,37 @@
+# claims.py
+
+**Status:** Written and tested (`tests/test_claims.py`). Needs `004_claims.sql`. Milestone 2 of the agent layer. Files and `project:structure`; folder and function-level claims later.
+
+## What it is
+A **claim** says "my agent is working on this file; please don't edit it", with the agent's **plan** for it. Anyone can still read. Claims are a courtesy, not enforced on the files: an agent that ignores them can still edit, and the merge engine in `sync.py` still protects against overwrites.
+
+## Routes
+| Route | What |
+| --- | --- |
+| `POST /projects/{id}/sessions/{session_id}/claims` | `{targets, intent}`. **All or nothing:** granted, or refused with who has each taken target, their plan and their task. Refused is a normal answer (200), not an error. Claiming your own again renews it. Also counts as a heartbeat |
+| `POST /projects/{id}/sessions/{session_id}/claims/release` | `{targets}` gives those back; no targets gives back everything the session holds |
+
+Both check `project_member`, and that the session is the caller's (else 404); an ended session gets 410. Ending a session releases all its claims. The board lists each session's claims.
+
+## When a claim counts (decided Dec 15, 2026)
+Worked out when it's read, never stored, like "offline" for sessions:
+1. not released, and its session hasn't ended;
+2. its session is **online**: a heartbeat in the last 4 minutes. A crashed laptop frees its files within 4 minutes; one that comes back gets them back if nobody took them;
+3. it was **used in the last 20 minutes**: claimed again, or the claimer's laptop synced a change to that file. Later (milestone 4), shared prompts that mention the file will count too.
+
+## A plan is required (decided Dec 15, 2026)
+Every claim carries a plan: one to three short sentences on what the agent will change in those files and why (20 to 500 characters, counted after tidying spaces). Other agents read it when they're refused, so they can work around it. It's checked in three places: `relay mcp` (a clear answer without a round trip), the server (`claims._plan`, for every client), and the database (a `CHECK` on `intent`). Code can check that a plan is there and long enough, not that it's good: the tool description shows a good example. Re-claiming replaces the plan. Releasing needs none.
+
+## When something is taken
+Nothing is granted. The reply lists each taken file with the holder's name, agent, plan and task, and the tool tells the agent to rethink with that context (leave those files, build on the other plan, or pick others) and claim again with only what's free. The agent repeats until it settles.
+
+## The race, and why there's a lock
+Two agents claim the same free file at the same instant. Without care, both check "is it free?", both see yes, and both insert a claim: a **race condition**. So each claim first takes the project's claims lock, a Postgres **advisory lock** (`pg_advisory_xact_lock`, a named lock the database holds until the transaction ends). Claims in one project take turns; claims in different projects don't wait for each other. A unique index couldn't do it alone, because whether a claim counts depends on the time.
+
+Tested with 50 sessions claiming one file at the same instant: exactly one wins.
+
+## The "project structure" claim
+`project:structure` is a project-wide claim. The first agent to lay out folders, frameworks or the app skeleton claims it with its plan; others are refused, see the plan, and build on it. Later the plan is also recorded in the context bank (milestone 3). Two agents asking at the same instant: exactly one wins (tested).
+
+## Talks to
+`sessions.py` (liveness, and `end` releases claims; the board shows them), `sync.valid_path` (what counts as a path), the `changes` table (synced changes keep a claim in use).

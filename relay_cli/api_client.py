@@ -21,6 +21,10 @@ from relay_cli.sync_engine import Offline
 from relay_core.schemas import (
     Board,
     ChangesSince,
+    ClaimReply,
+    ClaimRequest,
+    Released,
+    ReleaseRequest,
     SessionStart,
     SessionStarted,
     SessionUpdate,
@@ -173,6 +177,18 @@ class ApiClient:
 
     async def board(self) -> Board:
         return Board.model_validate_json(await self._send("GET", f"{self._project()}/board"))
+
+    async def claim(self, session_id: UUID, targets: list[str], intent: str = "") -> ClaimReply:
+        """All or nothing. Refused isn't an error: the reply says who has what."""
+        body = ClaimRequest(targets=targets, intent=intent)
+        return ClaimReply.model_validate_json(
+            await self._send("POST", f"{self._project()}/sessions/{session_id}/claims", body))
+
+    async def release(self, session_id: UUID, targets: list[str] | None = None) -> Released:
+        """Give claims back: these targets, or everything the session holds."""
+        body = ReleaseRequest(targets=targets)
+        return Released.model_validate_json(
+            await self._send("POST", f"{self._project()}/sessions/{session_id}/claims/release", body))
 
     # --- Sending ---
 

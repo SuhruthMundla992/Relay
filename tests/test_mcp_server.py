@@ -18,11 +18,13 @@ from test_main import server  # noqa: F401  (a fixture: the real server on a fre
 from relay_cli import mcp_server
 from relay_cli.api_client import ApiClient, NotLoggedIn, Refused
 from relay_cli.daemon import link_folder
-from relay_cli.mcp_server import CantStart, Relay, describe
+from relay_cli.mcp_server import CantStart, Relay, describe, describe_claim
 from relay_cli.sync_engine import Offline
-from relay_core.schemas import Board, BoardEntry, SessionStarted
+from relay_core.schemas import (STRUCTURE, Board, BoardEntry, ClaimReply, HeldClaim, Holder, Released,
+                                SessionStarted)
 
 NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+LOGIN = "add Google login to the sign-in page"
 
 
 # --- No server needed: a fake api ---
@@ -30,9 +32,11 @@ NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
 class FakeApi:
     """Answers like api_client, from a script of what goes wrong."""
 
-    def __init__(self, start_failures=(), heartbeat_failures=()):
+    def __init__(self, start_failures=(), heartbeat_failures=(), claim_failures=()):
         self.start_failures = list(start_failures)
         self.heartbeat_failures = list(heartbeat_failures)
+        self.claim_failures = list(claim_failures)
+        self.claims = []  # (session_id, targets, intent)
         self.started = []  # the `doing` of each session started
         self.heartbeats = []  # (session_id, doing)
         self.ended = []
@@ -56,6 +60,15 @@ class FakeApi:
     async def board(self):
         return self.board_reply
 
+    async def claim(self, session_id, targets, intent=""):
+        if self.claim_failures:
+            raise self.claim_failures.pop(0)
+        self.claims.append((session_id, targets, intent))
+        return ClaimReply(granted=True, targets=targets)
+
+    async def release(self, session_id, targets=None):
+        return Released(targets=targets or [])
+
 
 class Alerts(list):
     def __call__(self, title, text):
@@ -69,9 +82,9 @@ async def no_wait(seconds):
 waits = []
 
 
-def relay(api, alerts=None):
+def relay(api, alerts=None, folder=None):
     waits.clear()
-    return Relay(api, alert=alerts if alerts is not None else Alerts(), sleep=no_wait)
+    return Relay(api, alert=alerts if alerts is not None else Alerts(), sleep=no_wait, folder=folder)
 
 
 async def test_start_retries_twice_then_works():
@@ -175,18 +188,74 @@ async def test_ending_says_goodbye_once_and_never_raises():
     await r.end()
 
 
-def entry(name, online=True, doing="fixing login", started=10, seen=0, session_id=None):
+def test_paths_become_project_paths(tmp_path):
+    r = relay(FakeApi(), folder=tmp_path)
+    assert r.project_path("src\\auth.py") == "src/auth.py"
+    assert r.project_path("./src/auth.py") == "src/auth.py"
+    assert r.project_path(str(tmp_path / "src" / "auth.py")) == "src/auth.py"
+    assert r.project_path(f" {STRUCTURE} ") == STRUCTURE
+
+
+async def test_claim_sends_project_paths_and_a_one_line_plan(tmp_path):
+    api = FakeApi()
+    r = relay(api, folder=tmp_path)
+    await r.start()
+    reply = await r.claim(["src\\a.py", "  "], "add login\nwith Google   accounts")
+    assert api.claims == [(r.session_id, ["src/a.py"], "add login with Google accounts")]
+    assert reply.startswith("Claimed: src/a.py")
+    assert "Name the files" in await r.claim([], "a plan long enough to count")
+
+
+@pytest.mark.parametrize("plan", ["", "edit", "fix the bug"])
+async def test_a_claim_without_a_plan_is_refused_before_asking_the_server(plan):
+    api = FakeApi()
+    r = relay(api)
+    await r.start()
+    reply = await r.claim(["a.py"], plan)
+    assert reply.startswith("Nothing was claimed: a claim needs a plan") and api.claims == []
+
+
+async def test_a_claim_after_the_session_ended_starts_a_new_one_and_tries_again():
+    api = FakeApi(claim_failures=[Refused(410, "This session has ended.")])
+    r = relay(api)
+    await r.start()
+    first = r.session_id
+    assert (await r.claim(["a.py"], "a plan long enough to count")).startswith("Claimed")
+    assert r.session_id != first and api.claims[0][0] == r.session_id
+
+
+async def test_claiming_while_offline_says_so():
+    r = relay(FakeApi(claim_failures=[Offline()]))
+    await r.start()
+    assert "offline" in await r.claim(["a.py"], "a plan long enough to count")
+    assert r.offline
+
+
+def test_a_refused_claim_says_who_has_what_and_to_rethink():
+    reply = ClaimReply(granted=False, targets=[], taken=[
+        Holder(target="src/auth.py", name="Sam", agent="Claude Code", intent="add Google login",
+               doing="login page", since=NOW - timedelta(minutes=3))])
+    text = describe_claim(reply, NOW)
+    assert text.splitlines()[:2] == [
+        "Nothing was claimed, because some of it is taken:",
+        "- src/auth.py: Sam (Claude Code) since 3 min ago, plan: add Google login (working on: login page)"]
+    assert "Rethink" in text and "claim again" in text
+
+
+def entry(name, online=True, doing="fixing login", started=10, seen=0, session_id=None, claims=()):
     return BoardEntry(session_id=session_id or uuid.uuid4(), name=name, agent="Claude Code", doing=doing,
                       started_at=NOW - timedelta(minutes=started), last_seen=NOW - timedelta(minutes=seen),
-                      online=online)
+                      online=online, claims=list(claims))
 
 
 def test_the_board_reads_well():
     me = uuid.uuid4()
-    board = Board(sessions=[entry("Sam"), entry("Alex", online=False, doing="", seen=6),
+    board = Board(sessions=[entry("Sam", claims=[HeldClaim(target="src/auth.py", intent="add Google login")]),
+                            entry("Alex", online=False, doing="", seen=6),
                             entry("Me", session_id=me, started=0)])
     assert describe(board, me, NOW).splitlines() == [
         "- Sam (Claude Code): online, working on: fixing login. Started 10 min ago.",
+        "    claimed src/auth.py: add Google login",
         "- Alex (Claude Code): offline for 6 min, was working on: no task set.",
         "- Me (Claude Code) (you): online, working on: fixing login. Started just now.",
     ]
@@ -209,7 +278,7 @@ async def linked_folder(server, tmp_path, name="Alex"):  # noqa: F811
     async with ApiClient(f"http://{server}") as api:
         made = await api.create_project("demo", name)
     folder, home = tmp_path / "project", tmp_path / "home"
-    folder.mkdir()
+    folder.mkdir(parents=True)
     home.mkdir()
     link_folder(folder, made.project_id, f"http://{server}", made.device_token, home=home)
     return folder, home, ApiClient(f"http://{server}", made.device_token, made.project_id)
@@ -229,7 +298,7 @@ async def test_an_agent_session_through_relay_mcp(server, tmp_path):  # noqa: F8
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 tools = {t.name for t in (await session.list_tools()).tools}
-                assert tools == {"set_task", "get_board"}
+                assert tools == {"set_task", "get_board", "claim", "release"}
 
                 # Started at launch, before any tool was called.
                 [mine] = (await api.board()).sessions
@@ -244,6 +313,46 @@ async def test_an_agent_session_through_relay_mcp(server, tmp_path):  # noqa: F8
                 assert text.startswith("Nobody else") and "(you)" in text and "fixing login" in text
         # stdin closed: relay mcp ended the session on its way out.
         assert (await api.board()).sessions == []
+
+
+async def text(session, tool, **arguments):
+    return (await session.call_tool(tool, arguments)).content[0].text
+
+
+@pytest.mark.real_db
+async def test_two_agents_claim_through_relay_mcp(server, tmp_path):  # noqa: F811
+    alex_folder, alex_home, alex_api = await linked_folder(server, tmp_path / "alex")
+    info = await alex_api.info()
+    async with ApiClient(f"http://{server}") as anyone:
+        joined = await anyone.join(info.code, "Sam")
+    sam_folder, sam_home = tmp_path / "sam" / "project", tmp_path / "sam" / "home"
+    sam_folder.mkdir(parents=True)
+    sam_home.mkdir()
+    link_folder(sam_folder, joined.project_id, f"http://{server}", joined.device_token, home=sam_home)
+
+    async with alex_api, stdio_client(relay_mcp(alex_folder, alex_home)) as (ar, aw), ClientSession(ar, aw) as alex:
+        await alex.initialize()
+        async with stdio_client(relay_mcp(sam_folder, sam_home)) as (sr, sw), ClientSession(sr, sw) as sam:
+            await sam.initialize()
+            reply = await text(alex, "claim", files=["src/auth.py", "src/login.html"], plan=LOGIN)
+            assert reply.startswith("Claimed: src/auth.py, src/login.html")
+
+            # Sam asks for one free file and one of Alex's: nothing is granted, and Sam sees Alex's plan.
+            orders = "add the new /api/orders endpoints"
+            reply = await text(sam, "claim", files=["src/api.py", "src/auth.py"], plan=orders)
+            assert reply.startswith("Nothing was claimed") and "Alex" in reply and LOGIN in reply
+            assert "claimed src/auth.py: add Google login to the sign-in page" in await text(sam, "get_board")
+
+            # Sam rethinks and claims only what's free.
+            assert (await text(sam, "claim", files=["src/api.py"], plan=orders)).startswith("Claimed")
+
+            # Alex releases one file, and Sam can take it.
+            assert "src/login.html" in await text(alex, "release", files=["src/login.html"])
+            reply = await text(sam, "claim", files=["src/login.html"], plan="restyle the login form to match")
+            assert reply.startswith("Claimed")
+        # Sam's agent quit: everything Sam held is free again.
+        reply = await text(alex, "claim", files=["src/api.py"], plan="take over the orders endpoints")
+        assert reply.startswith("Claimed")
 
 
 async def test_relay_mcp_that_cannot_reach_the_server_exits_with_a_reason(tmp_path):

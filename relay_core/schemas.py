@@ -347,6 +347,11 @@ class SessionUpdate(Message):
     doing: str | None = Field(default=None, max_length=200)
 
 
+class HeldClaim(Message):
+    target: str  # a file path, or "project:structure"
+    intent: str  # the agent's plan for it
+
+
 class BoardEntry(Message):
     session_id: UUID
     name: str  # the member whose agent it is
@@ -355,12 +360,55 @@ class BoardEntry(Message):
     started_at: datetime
     last_seen: datetime
     online: bool  # heard from recently; False means it probably crashed or lost its connection
+    claims: list[HeldClaim] = []  # what it's working on right now; an older server sends none
 
 
 class Board(Message):
     """GET /projects/{id}/board: sessions that haven't ended, heard from in the last hour, newest first."""
 
     sessions: list[BoardEntry]
+
+
+# --- Claims: "my agent is working on this file" (relay mcp sends these) ---
+
+STRUCTURE = "project:structure"  # the project-wide claim for laying out folders and frameworks
+PLAN_MIN = 20  # a claim's plan: at least a short sentence (counted after tidying spaces)...
+PLAN_MAX = 500  # ...and at most a few
+
+
+class ClaimRequest(Message):
+    """POST /projects/{id}/sessions/{session_id}/claims. All of them, or none."""
+
+    targets: list[str] = Field(min_length=1, max_length=50)  # paths from the project folder, with "/"
+    # The plan for them, required: what will change and why, shown to anyone who's refused.
+    intent: str = Field(max_length=PLAN_MAX * 2)  # room for extra spaces; claims.py checks the tidied length
+
+
+class Holder(Message):
+    """Who has a file someone else asked for, and what they plan to do with it."""
+
+    target: str
+    name: str
+    agent: str
+    intent: str
+    doing: str
+    since: datetime
+
+
+class ClaimReply(Message):
+    granted: bool
+    targets: list[str]  # granted: everything asked for, now yours. Refused: empty
+    taken: list[Holder] = []  # refused: the targets someone else has
+
+
+class ReleaseRequest(Message):
+    """POST /projects/{id}/sessions/{session_id}/claims/release"""
+
+    targets: list[str] | None = Field(default=None, max_length=50)  # None: everything this session holds
+
+
+class Released(Message):
+    targets: list[str]  # what was given back
 
 
 # --- Reading the unions from JSON ---
