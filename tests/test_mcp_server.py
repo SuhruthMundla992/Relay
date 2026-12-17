@@ -6,6 +6,7 @@ child process and talk MCP to it over stdin/stdout, the way Claude Code does.
 
 import asyncio
 import os
+import re
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -36,7 +37,7 @@ class FakeApi:
         self.start_failures = list(start_failures)
         self.heartbeat_failures = list(heartbeat_failures)
         self.claim_failures = list(claim_failures)
-        self.claims = []  # (session_id, targets, intent)
+        self.claims = []  # (session_id, targets, task)
         self.posted, self.asked, self.opened = [], [], []
         self.started = []  # the `doing` of each session started
         self.heartbeats = []  # (session_id, doing)
@@ -61,11 +62,11 @@ class FakeApi:
     async def board(self):
         return self.board_reply
 
-    async def claim(self, session_id, targets, intent=""):
+    async def claim(self, session_id, targets, task):
         if self.claim_failures:
             raise self.claim_failures.pop(0)
-        self.claims.append((session_id, targets, intent))
-        return ClaimReply(granted=True, targets=targets)
+        self.claims.append((session_id, targets, task))
+        return ClaimReply(granted=True, targets=targets, task=task, took_task=True)
 
     async def release(self, session_id, targets=None):
         return Released(targets=targets or [])
@@ -209,14 +210,14 @@ def test_paths_become_project_paths(tmp_path):
     assert r.project_path(f" {STRUCTURE} ") == STRUCTURE
 
 
-async def test_claim_sends_project_paths_and_a_one_line_plan(tmp_path):
+async def test_claim_sends_project_paths_and_the_task(tmp_path):
     api = FakeApi()
     r = relay(api, folder=tmp_path)
     await r.start()
-    reply = await r.claim(["src\\a.py", "  "], "add login\nwith Google   accounts")
-    assert api.claims == [(r.session_id, ["src/a.py"], "add login with Google accounts")]
-    assert reply.startswith("Claimed: src/a.py")
-    assert "Name the files" in await r.claim([], "a plan long enough to count")
+    reply = await r.claim(["src\\a.py", "  "], 4)
+    assert api.claims == [(r.session_id, ["src/a.py"], 4)]
+    assert reply.startswith("Claimed for #4: src/a.py. You've also taken #4.") and "update #4" in reply
+    assert "Name the files" in await r.claim([], 4)
 
 
 @pytest.mark.parametrize("kind", ["idea", "decision"])
@@ -229,28 +230,19 @@ async def test_an_idea_or_decision_without_a_why_is_refused_before_asking_the_se
     assert await r.post("task", "A task with no text") == "Posted #1."
 
 
-@pytest.mark.parametrize("plan", ["", "edit", "fix the bug"])
-async def test_a_claim_without_a_plan_is_refused_before_asking_the_server(plan):
-    api = FakeApi()
-    r = relay(api)
-    await r.start()
-    reply = await r.claim(["a.py"], plan)
-    assert reply.startswith("Nothing was claimed: a claim needs a plan") and api.claims == []
-
-
 async def test_a_claim_after_the_session_ended_starts_a_new_one_and_tries_again():
     api = FakeApi(claim_failures=[Refused(410, "This session has ended.")])
     r = relay(api)
     await r.start()
     first = r.session_id
-    assert (await r.claim(["a.py"], "a plan long enough to count")).startswith("Claimed")
+    assert (await r.claim(["a.py"], 1)).startswith("Claimed")
     assert r.session_id != first and api.claims[0][0] == r.session_id
 
 
 async def test_claiming_while_offline_says_so():
     r = relay(FakeApi(claim_failures=[Offline()]))
     await r.start()
-    assert "offline" in await r.claim(["a.py"], "a plan long enough to count")
+    assert "offline" in await r.claim(["a.py"], 1)
     assert r.offline
 
 
@@ -411,6 +403,12 @@ async def text(session, tool, **arguments):
     return (await session.call_tool(tool, arguments)).content[0].text
 
 
+async def task(session, plan, title="Work"):
+    """Post a task with this plan through relay mcp; its number."""
+    reply = await text(session, "post", kind="task", title=title, text=plan)
+    return int(re.match(r"Posted #(\d+)\.", reply).group(1))
+
+
 @pytest.mark.real_db
 async def test_two_agents_claim_through_relay_mcp(server, tmp_path):  # noqa: F811
     alex_folder, alex_home, alex_api = await linked_folder(server, tmp_path / "alex")
@@ -426,25 +424,38 @@ async def test_two_agents_claim_through_relay_mcp(server, tmp_path):  # noqa: F8
         await alex.initialize()
         async with stdio_client(relay_mcp(sam_folder, sam_home)) as (sr, sw), ClientSession(sr, sw) as sam:
             await sam.initialize()
-            reply = await text(alex, "claim", files=["src/auth.py", "src/login.html"], plan=LOGIN)
-            assert reply.startswith("Claimed: src/auth.py, src/login.html")
+            # No plan, no claim: a claim is for a task, and the task holds the plan.
+            login = await task(alex, LOGIN, title="Google login")
+            reply = await text(alex, "claim", files=["src/auth.py", "src/login.html"], task=login)
+            assert reply.startswith(f"Claimed for #{login}: src/auth.py, src/login.html")
 
             # Sam asks for one free file and one of Alex's: nothing is granted, and Sam sees Alex's plan.
-            orders = "add the new /api/orders endpoints"
-            reply = await text(sam, "claim", files=["src/api.py", "src/auth.py"], plan=orders)
+            orders = await task(sam, "add the new /api/orders endpoints", title="Orders API")
+            reply = await text(sam, "claim", files=["src/api.py", "src/auth.py"], task=orders)
             assert reply.startswith("Nothing was claimed") and "Alex" in reply and LOGIN in reply
-            assert "claimed src/auth.py: add Google login to the sign-in page" in await text(sam, "get_board")
+            assert f"claimed src/auth.py: #{login} Google login: {LOGIN}" in await text(sam, "get_board")
 
             # Sam rethinks and claims only what's free.
-            assert (await text(sam, "claim", files=["src/api.py"], plan=orders)).startswith("Claimed")
+            assert (await text(sam, "claim", files=["src/api.py"], task=orders)).startswith("Claimed")
+
+            # Alex's plan changes: the board shows the new one.
+            await text(alex, "respond", note=login, action="update",
+                       text="switch to magic links in auth.py; login.html is no longer needed")
+            assert "switch to magic links" in await text(sam, "get_board")
 
             # Alex releases one file, and Sam can take it.
             assert "src/login.html" in await text(alex, "release", files=["src/login.html"])
-            reply = await text(sam, "claim", files=["src/login.html"], plan="restyle the login form to match")
+            restyle = await task(sam, "restyle the login form to match", title="Restyle login")
+            reply = await text(sam, "claim", files=["src/login.html"], task=restyle)
             assert reply.startswith("Claimed")
         # Sam's agent quit: everything Sam held is free again.
-        reply = await text(alex, "claim", files=["src/api.py"], plan="take over the orders endpoints")
+        takeover = await task(alex, "take over the orders endpoints", title="Orders API")
+        reply = await text(alex, "claim", files=["src/api.py"], task=takeover)
         assert reply.startswith("Claimed")
+
+        # Finishing Alex's login task releases its file.
+        reply = await text(alex, "respond", note=login, action="finish", text="Magic links work in auth.py.")
+        assert "Released the files claimed for it: src/auth.py" in reply
 
 
 @pytest.mark.real_db

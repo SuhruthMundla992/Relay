@@ -419,11 +419,13 @@ async def test_opening_notes_in_full_reports_missing_ones(w):
 
 @real_db
 async def test_writing_about_a_claimed_file_keeps_the_claim_in_use(w):
-    await claims.claim(w.db, w.alex, w.a, ClaimRequest(targets=["src/auth.py"], intent="add Google sign-in to it"))
+    mine = await post(w, w.alex, w.a, "task", "Google sign-in", body="add Google sign-in to auth.py")
+    await claims.claim(w.db, w.alex, w.a, ClaimRequest(targets=["src/auth.py"], task=mine.number))
     await w.val("UPDATE claims SET claimed_at = claimed_at - interval '30 minutes', "
                 "renewed_at = renewed_at - interval '30 minutes' WHERE project_id = $1 RETURNING 1", w.id)
     await post(w, w.alex, w.a, "fact", "auth.py needs the GOOGLE_ID variable", files=["src/auth.py"])
-    reply = await claims.claim(w.db, w.sam, w.s, ClaimRequest(targets=["src/auth.py"], intent="fix a typo in the login error message"))
+    theirs = await post(w, w.sam, w.s, "task", "Login typo", body="fix a typo in the login error message")
+    reply = await claims.claim(w.db, w.sam, w.s, ClaimRequest(targets=["src/auth.py"], task=theirs.number))
     assert not reply.granted
 
 

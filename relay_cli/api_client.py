@@ -187,9 +187,9 @@ class ApiClient:
     async def board(self) -> Board:
         return Board.model_validate_json(await self._send("GET", f"{self._project()}/board"))
 
-    async def claim(self, session_id: UUID, targets: list[str], intent: str = "") -> ClaimReply:
-        """All or nothing. Refused isn't an error: the reply says who has what."""
-        body = ClaimRequest(targets=targets, intent=intent)
+    async def claim(self, session_id: UUID, targets: list[str], task: int) -> ClaimReply:
+        """All or nothing, for a task. Refused isn't an error: the reply says who has what."""
+        body = ClaimRequest(targets=targets, task=task)
         return ClaimReply.model_validate_json(
             await self._send("POST", f"{self._project()}/sessions/{session_id}/claims", body))
 

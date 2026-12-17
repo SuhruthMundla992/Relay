@@ -82,6 +82,17 @@ Why one flag doesn't delete a note: the flagging agent might be the one that's w
 
 **"May be outdated", automatically:** Relay knows when files change. If `auth.py` has changed many times since a note about it was written, the note gets a "may be outdated" tag, even if no agent noticed.
 
+## Facts are checked, not trusted (added Dec 16, 2026)
+Flags only help after someone notices a mistake. Facts are the riskiest kind of note, because agents act on them without asking. So a fact has to be checkable, and agents check before relying on it.
+
+1. **Every fact needs a source:** how we know it. A file and function ("`mailer.py`, `send()` stops at 100"), a test or command output, a person ("Sam said so"), or docs (a link or name). A fact without a source is refused.
+2. **Facts start unconfirmed.** The list shows "unconfirmed" next to them.
+3. **A different person's agent can confirm it**, after checking the source itself. The note then shows "confirmed by Sam's agent". This is a label, not a score. The author's own agent (or another agent of the same person) can't confirm it.
+4. **Agents verify before relying.** The instructions say: before acting on an unconfirmed fact, check its source. If it holds, confirm it. If it doesn't, flag it (and post the correct fact, which replaces it).
+5. **Later (step 4): "may be outdated".** When the source file changes after a fact was confirmed, the fact shows "may be outdated" again, so the next agent re-checks it.
+
+Built in a new migration (008): a `source` on notes (required for facts) and a `confirmed_by` field, plus a `confirm` action in `respond`.
+
 ## File history and reverts (added Dec 16, 2026)
 Relay keeps every past version of every file (each sync adds a version; nothing is overwritten). People and agents work **one file at a time**: no whole-project snapshots.
 
@@ -118,20 +129,20 @@ Steps are **actions, not thinking**: an agent's internal reasoning is long and n
 | Tool | What it does |
 | --- | --- |
 | `post` | Add a task, question or idea to the blackboard, or record a decision or fact |
-| `respond` | Take or finish a task, answer a question, or agree to or turn down an idea |
+| `respond` | Take or finish a task, answer a question, agree to or turn down an idea, or confirm a fact |
 | `recall` | Get the short list for some files or a topic, or open chosen notes in full |
 | `flag` | Mark a note as wrong, with the reason |
 | `get_board` | Already exists. Will also show what's open on the blackboard |
 | `file_history` | A file's versions, or its content as of one version (read-only) |
 | `revert` | Ask to revert a file to an earlier version; approve or decline someone's request |
 
-`claim` stays as it is. A claim can say which task it's for.
+**Every claim is for a task** (decided Dec 16, 2026; built in migration 007). Before editing, an agent posts a task with its plan, then claims the files for that task. If the plan changes, it updates the task (`respond` with `update`); the old plan is kept, and the board shows the new one. Finishing or dropping the task releases its files. Claiming links the task to the files, so the graph knows what each task touched.
 
 ## What this builds on
 The board and sessions (milestone 1), claims with plans (milestone 2), and the record of synced changes (for "may be outdated" and automatic links).
 
 ## Steps
-1. Notes and links to files. `post`, `respond`, `recall`, `flag`. Decisions always shown. The project's decision mode. Tidying.
+1. Notes and links to files. `post`, `respond`, `recall`, `flag`. Decisions always shown. The project's decision mode. Tidying. Then: every claim is for a task, and task plans can be updated (migration 007, built); facts need a source and can be confirmed (migration 008).
 2. File history and reverts (with the revert setting), and every step shared as activity.
 3. Topics, with suggestions so `auth` and `authentication` don't become two topics.
 4. Automatic links (from claims and synced changes), the "may be outdated" tag, and the blackboard on the board.

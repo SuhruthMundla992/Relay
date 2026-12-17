@@ -22,7 +22,7 @@ Everything checks `project_member`; posting, responding and flagging also need t
 - **The list (no scoring):** decisions (active and waiting, always), open work related to the files (plus questions aimed at the asker, always), and history related to the files within the window (`history_days`, default 7; pinned notes always). Order is plain: pinned first, then newest. At most 60 lines, with a count of the rest.
 - **Tidying is a view:** finished tasks, agreed ideas and dropped tasks stay off the list (their result or decision speaks for them); questions show their answer. Nothing stored changes when reading.
 - **Related files:** a note about a folder covers its files; a note about no file, or about `project:structure`, is about everything.
-- **Claims:** posting about a file you've claimed renews the claim (the 20 idle minutes start over).
+- **Claims:** posting about a file you've claimed renews the claim (the 20 idle minutes start over). Every claim is for a task (007): `update` gives a task a new plan (the old one is kept in `note_edits`; it renews the task's claims); `finish` and `drop` release the files claimed for the task. A task opened in full shows its claimed files and how many times its plan changed.
 
 ## Not yet (later steps in the plan)
 Topics, automatic links from synced changes, the "may be outdated" label, the blackboard on the board, briefings, summaries.

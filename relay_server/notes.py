@@ -24,6 +24,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from relay_core.schemas import (
+    PLAN_MIN,
     STRUCTURE,
     WHY_MIN,
     FlagInfo,
@@ -136,6 +137,32 @@ async def _take(tx, member, session_id, agent, note, text, body) -> NoteAnswer:
                       message=f"You've taken #{note['number']}. Finish it with a result when it's done.")
 
 
+async def _update(tx, member, session_id, agent, note, text, body) -> NoteAnswer:
+    """A new plan for a task. The old one is kept (note_edits); the board shows the new one at once,
+    because a claim's plan is read from its task."""
+    _kind(note, "task", "update")
+    yours = (note["status"] == "taken" and note["taken_by"] == member.id) or \
+            (note["status"] == "open" and note["author"] == member.id)
+    if not yours:
+        raise HTTPException(409, f"You can only change the plan of a task you've taken, or an open one you "
+                                 f"posted (#{note['number']} is {note['status']}). Post your own task instead.")
+    if len(" ".join(text.split())) < PLAN_MIN:
+        raise HTTPException(422, f"Give the new plan as text (at least {PLAN_MIN} characters): what you'll "
+                                 "change, in which files, and why.")
+    files = _files(body.files)
+    if text != note["body"]:
+        await tx.execute("INSERT INTO note_edits (project_id, note_id, old_body, edited_by, agent) "
+                         "VALUES ($1, $2, $3, $4, $5)", member.project_id, note["id"], note["body"], member.id, agent)
+        await tx.execute("UPDATE notes SET body = $2, updated_at = now() WHERE id = $1", note["id"], text)
+    await _link_files(tx, member.project_id, note["id"], files)
+    # Changing the plan counts as using the files claimed for it.
+    await tx.execute("UPDATE claims SET renewed_at = now() WHERE task_id = $1 AND session_id = $2 "
+                     "AND released_at IS NULL", note["id"], session_id)
+    return NoteAnswer(number=note["number"], status=note["status"],
+                      message=f"#{note['number']}'s plan is updated (the old one is kept). Teammates' agents see "
+                              f"the new plan on the board. If it needs more files, claim them for #{note['number']}.")
+
+
 async def _finish(tx, member, session_id, agent, note, text, body) -> NoteAnswer:
     _kind(note, "task", "finish")
     _taken_by_you(note, member)
@@ -150,8 +177,9 @@ async def _finish(tx, member, session_id, agent, note, text, body) -> NoteAnswer
     await _link_files(tx, member.project_id, result_id, list(dict.fromkeys(task_files + files)))
     await _link(tx, member.project_id, result_id, "result_of", note["id"])
     await tx.execute("UPDATE notes SET status = 'done', updated_at = now() WHERE id = $1", note["id"])
+    freed = await claims.release_for_task(tx, note["id"])
     return NoteAnswer(number=note["number"], status="done", created=number,
-                      message=f"#{note['number']} is done. Its result is #{number}.")
+                      message=f"#{note['number']} is done. Its result is #{number}." + _freed(freed))
 
 
 async def _drop(tx, member, session_id, agent, note, text, body) -> NoteAnswer:
@@ -162,7 +190,12 @@ async def _drop(tx, member, session_id, agent, note, text, body) -> NoteAnswer:
         raise HTTPException(409, f"You can only drop a task you've taken, or an open one you posted.")
     await tx.execute("UPDATE notes SET status = 'dropped', closed_reason = nullif($2, ''), updated_at = now() "
                      "WHERE id = $1", note["id"], _short(text, 500))
-    return NoteAnswer(number=note["number"], status="dropped", message=f"Dropped #{note['number']}.")
+    freed = await claims.release_for_task(tx, note["id"])
+    return NoteAnswer(number=note["number"], status="dropped", message=f"Dropped #{note['number']}." + _freed(freed))
+
+
+def _freed(files: list[str]) -> str:
+    return f" Released the files claimed for it: {', '.join(files)}." if files else ""
 
 
 async def _answer(tx, member, session_id, agent, note, text, body) -> NoteAnswer:
@@ -283,7 +316,7 @@ async def _dismiss_flag(tx, member, session_id, agent, note, text, body) -> Note
 
 
 _ACTIONS = {
-    "take": _take, "finish": _finish, "drop": _drop, "answer": _answer,
+    "take": _take, "update": _update, "finish": _finish, "drop": _drop, "answer": _answer,
     "agree": _agree, "reject": _reject, "bump": _bump, "approve": _approve, "pin": _pin, "unpin": _pin,
     "agree_flag": _agree_flag, "disagree_flag": _disagree_flag,
     "uphold_flag": _uphold_flag, "dismiss_flag": _dismiss_flag,
@@ -409,7 +442,9 @@ async def _full(conn, member: Member, numbers: list[int]) -> NotesFull:
             replaces=[x["number"] for x in links if x["kind"] == "replaces"],
             replaced_by=replaced_by,
             became=next((x["number"] for x in links if x["kind"] == "became"), None),
-            results=[x["number"] for x in results], hidden=r["hidden_at"] is not None))
+            results=[x["number"] for x in results], hidden=r["hidden_at"] is not None,
+            edits=await conn.fetchval("SELECT count(*) FROM note_edits WHERE note_id = $1", r["id"]),
+            claimed=await claims.claimed_for_task(conn, r["id"]) if r["kind"] == "task" else []))
     seen = {n.line.number for n in found}
     return NotesFull(notes=found, missing=[n for n in numbers if n not in seen])
 

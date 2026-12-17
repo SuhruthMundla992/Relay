@@ -349,7 +349,8 @@ class SessionUpdate(Message):
 
 class HeldClaim(Message):
     target: str  # a file path, or "project:structure"
-    intent: str  # the agent's plan for it
+    intent: str  # the agent's plan for it: its task's title and text
+    task: int | None = None  # the task it's for (claims made before tasks were required have none)
 
 
 class BoardEntry(Message):
@@ -372,8 +373,8 @@ class Board(Message):
 # --- Claims: "my agent is working on this file" (relay mcp sends these) ---
 
 STRUCTURE = "project:structure"  # the project-wide claim for laying out folders and frameworks
-PLAN_MIN = 20  # a claim's plan: at least a short sentence (counted after tidying spaces)...
-PLAN_MAX = 500  # ...and at most a few
+PLAN_MIN = 20  # a task's plan, needed to claim files for it: at least a short sentence (tidied)...
+PLAN_MAX = 500  # ...and the most of it shown with a claim
 WHY_MIN = 20  # ideas and decisions must say why, in at least a short sentence (tidied)
 
 
@@ -381,8 +382,8 @@ class ClaimRequest(Message):
     """POST /projects/{id}/sessions/{session_id}/claims. All of them, or none."""
 
     targets: list[str] = Field(min_length=1, max_length=50)  # paths from the project folder, with "/"
-    # The plan for them, required: what will change and why, shown to anyone who's refused.
-    intent: str = Field(max_length=PLAN_MAX * 2)  # room for extra spaces; claims.py checks the tidied length
+    # The task they're for, required. Its text is the plan, shown to anyone who's refused.
+    task: int = Field(ge=1)
 
 
 class Holder(Message):
@@ -391,15 +392,18 @@ class Holder(Message):
     target: str
     name: str
     agent: str
-    intent: str
+    intent: str  # their plan: the task's title and text
     doing: str
     since: datetime
+    task: int | None = None  # the task they claimed it for
 
 
 class ClaimReply(Message):
     granted: bool
     targets: list[str]  # granted: everything asked for, now yours. Refused: empty
     taken: list[Holder] = []  # refused: the targets someone else has
+    task: int | None = None  # the task they were claimed for
+    took_task: bool = False  # claiming took the task for you (it was open, and yours)
 
 
 class ReleaseRequest(Message):
@@ -418,7 +422,7 @@ NoteKind = Literal["task", "question", "idea", "decision", "result", "fact"]
 PostKind = Literal["task", "question", "idea", "decision", "fact"]  # results come from finishing a task
 DecisionMode = Literal["free", "mixed", "strict"]
 NoteAction = Literal[
-    "take", "finish", "drop",              # tasks
+    "take", "update", "finish", "drop",    # tasks (update: a new plan; the old one is kept)
     "answer",                              # questions
     "agree", "reject", "bump",             # ideas (bump: "this is big"); reject and bump work on decisions too
     "approve", "pin", "unpin",             # only when the agent's person said so
@@ -452,8 +456,8 @@ class RespondToNote(Message):
     """POST /projects/{id}/sessions/{session_id}/notes/{number}/respond"""
 
     action: NoteAction
-    text: str = Field(default="", max_length=4000)  # the result, the answer, or a reason
-    files: list[str] = Field(default=[], max_length=20)  # finish: files the result is about
+    text: str = Field(default="", max_length=4000)  # the result, the answer, the new plan, or a reason
+    files: list[str] = Field(default=[], max_length=20)  # finish: files the result is about; update: files added
 
 
 class FlagNote(Message):
@@ -521,6 +525,8 @@ class NoteFull(Message):
     became: int | None = None  # an idea: the decision it became
     results: list[int] = []  # a task: its results
     hidden: bool = False
+    edits: int = 0  # a task: how many times its plan changed (the old versions are kept)
+    claimed: list[str] = []  # a task: the files claimed for it right now
 
 
 class NotesFull(Message):

@@ -12,8 +12,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from test_database import World
 
-from relay_core.schemas import STRUCTURE, ClaimRequest, ReleaseRequest, SessionStart, SessionUpdate
-from relay_server import claims, sessions
+from relay_core.schemas import (STRUCTURE, ClaimRequest, PostNote, Recall, ReleaseRequest, RespondToNote,
+                                SessionStart, SessionUpdate)
+from relay_server import claims, notes, sessions
 from relay_server.auth import project_member
 
 real_db = pytest.mark.real_db
@@ -36,17 +37,13 @@ def test_bad_targets_are_refused(target):
     assert e.value.status_code == 422
 
 
-@pytest.mark.parametrize("plan", ["", "   ", "edit", "fix it", " ".join(["x"] * 9)])
-def test_a_claim_without_a_real_plan_is_refused(plan):
-    with pytest.raises(HTTPException) as e:
-        claims._plan(plan)
-    assert e.value.status_code == 422 and "plan" in e.value.detail
-
-
-def test_plans_go_on_one_line_and_have_a_limit():
-    assert claims._plan("  Add Google login.\n  Won't touch   email.  ") == "Add Google login. Won't touch email."
-    with pytest.raises(HTTPException):
-        claims._plan("word " * 120)
+def test_a_claims_plan_is_its_tasks_title_and_text_on_one_line_with_a_limit():
+    row = {"number": 4, "title": "Google login", "body": "  Add Google login.\n  Won't touch   email.  ",
+           "intent": None}
+    assert claims._plan_of(row) == "#4 Google login: Add Google login. Won't touch email."
+    long = claims._plan_of({**row, "body": "word " * 200})
+    assert len(long) <= 500 and long.endswith("...")
+    assert claims._plan_of({"number": None, "intent": "a claim made before 007"}) == "a claim made before 007"
 
 
 def test_targets_are_trimmed_and_duplicates_dropped():
@@ -64,8 +61,15 @@ async def start(w, who, doing="working"):
     return (await sessions.start(w.db, who, SessionStart(agent="Claude Code", doing=doing))).session_id
 
 
-async def take(w, who, session_id, *targets, intent="tidy up this file and add tests"):
-    return await claims.claim(w.db, who, session_id, ClaimRequest(targets=list(targets), intent=intent))
+async def task(w, who, session_id, plan="tidy up this file and add tests", title="Tidy up"):
+    """Post a task with this plan: claims are made for it."""
+    return (await notes.post(w.db, who, session_id, PostNote(kind="task", title=title, body=plan))).number
+
+
+async def take(w, who, session_id, *targets, intent="tidy up this file and add tests", task_number=None):
+    """Claim for a task: a new one with `intent` as its plan, unless task_number is given."""
+    number = task_number or await task(w, who, session_id, intent)
+    return await claims.claim(w.db, who, session_id, ClaimRequest(targets=list(targets), task=number))
 
 
 async def held(w):
@@ -90,8 +94,10 @@ async def test_a_free_file_is_granted_and_shows_on_the_board(w):
     alex = await start(w, w.alex)
     reply = await take(w, w.alex, alex, "src/auth.py", intent="add Google login to the sign-in page")
     assert reply.granted and reply.targets == ["src/auth.py"] and reply.taken == []
+    assert reply.task == 1 and reply.took_task  # Alex's own open task: claiming took it
     [entry] = (await sessions.board(w.db, w.id)).sessions
-    assert [(c.target, c.intent) for c in entry.claims] == [("src/auth.py", "add Google login to the sign-in page")]
+    assert [(c.target, c.intent, c.task) for c in entry.claims] == \
+        [("src/auth.py", "#1 Tidy up: add Google login to the sign-in page", 1)]
 
 
 @real_db
@@ -101,8 +107,8 @@ async def test_a_taken_file_is_refused_with_who_and_their_plan(w):
     reply = await take(w, w.sam, sam, "src/auth.py")
     assert not reply.granted and reply.targets == []
     [holder] = reply.taken
-    assert (holder.target, holder.name, holder.intent, holder.doing) == \
-        ("src/auth.py", "Alex", "add Google login to the sign-in page", "login page")
+    assert (holder.target, holder.name, holder.intent, holder.doing, holder.task) == \
+        ("src/auth.py", "Alex", "#1 Tidy up: add Google login to the sign-in page", "login page", 1)
 
 
 @real_db
@@ -119,14 +125,15 @@ async def test_all_or_nothing(w):
 
 
 @real_db
-async def test_claiming_your_own_file_again_renews_it_with_the_new_plan(w):
+async def test_claiming_your_own_file_again_renews_it_for_the_new_task(w):
     alex = await start(w, w.alex)
     await take(w, w.alex, alex, "a.py", intent="the first plan for this file")
     await age_claims(w, alex, 15)
     assert (await take(w, w.alex, alex, "a.py", intent="the second plan for this file")).granted
     assert await w.val("SELECT count(*) FROM claims WHERE session_id = $1", alex) == 1
-    row = await w.row("SELECT intent, renewed_at > claimed_at AS renewed FROM claims WHERE session_id = $1", alex)
-    assert row["intent"] == "the second plan for this file" and row["renewed"]
+    row = await w.row("SELECT t.number, c.renewed_at > c.claimed_at AS renewed "
+                      "FROM claims c JOIN notes t ON t.id = c.task_id WHERE c.session_id = $1", alex)
+    assert row["number"] == 2 and row["renewed"]
 
 
 @real_db
@@ -195,14 +202,16 @@ async def test_project_structure_can_be_claimed_once(w):
     alex, sam = await start(w, w.alex), await start(w, w.sam)
     assert (await take(w, w.alex, alex, STRUCTURE, intent="FastAPI backend in server/, React in web/")).granted
     reply = await take(w, w.sam, sam, STRUCTURE)
-    assert not reply.granted and reply.taken[0].intent == "FastAPI backend in server/, React in web/"
+    assert not reply.granted and reply.taken[0].intent == "#1 Tidy up: FastAPI backend in server/, React in web/"
 
 
 @real_db
 async def test_fifty_agents_claim_one_file_at_the_same_instant_and_exactly_one_wins(w):
     who = [w.alex, w.sam] * 25
     ids = [await start(w, member) for member in who]
-    replies = await asyncio.gather(*(take(w, member, sid, "race.py") for member, sid in zip(who, ids)))
+    tasks = [await task(w, member, sid) for member, sid in zip(who, ids)]
+    replies = await asyncio.gather(*(take(w, member, sid, "race.py", task_number=n)
+                                     for member, sid, n in zip(who, ids, tasks)))
     assert sum(r.granted for r in replies) == 1
     assert await w.val("SELECT count(*) FROM claims WHERE project_id = $1 AND released_at IS NULL", w.id) == 1
 
@@ -210,7 +219,9 @@ async def test_fifty_agents_claim_one_file_at_the_same_instant_and_exactly_one_w
 @real_db
 async def test_two_agents_setting_up_the_project_at_the_same_instant(w):
     alex, sam = await start(w, w.alex), await start(w, w.sam)
-    replies = await asyncio.gather(take(w, w.alex, alex, STRUCTURE), take(w, w.sam, sam, STRUCTURE))
+    ta, ts = await task(w, w.alex, alex), await task(w, w.sam, sam)
+    replies = await asyncio.gather(take(w, w.alex, alex, STRUCTURE, task_number=ta),
+                                   take(w, w.sam, sam, STRUCTURE, task_number=ts))
     assert sorted(r.granted for r in replies) == [False, True]
 
 
@@ -224,9 +235,11 @@ async def test_claims_never_cross_projects(w, db):
 
 @real_db
 async def test_nobody_can_claim_or_release_with_someone_elses_session(w):
-    alex = await start(w, w.alex)
+    alex, sam = await start(w, w.alex), await start(w, w.sam)
     await take(w, w.alex, alex, "a.py")
-    for attempt in (take(w, w.sam, alex, "b.py"), take(w, w.sam, uuid.uuid4(), "b.py"),
+    theirs = await task(w, w.sam, sam)
+    for attempt in (take(w, w.sam, alex, "b.py", task_number=theirs),
+                    take(w, w.sam, uuid.uuid4(), "b.py", task_number=theirs),
                     claims.release(w.db, w.sam, alex, ReleaseRequest())):
         with pytest.raises(HTTPException) as e:
             await attempt
@@ -236,28 +249,130 @@ async def test_nobody_can_claim_or_release_with_someone_elses_session(w):
 
 @real_db
 async def test_an_ended_session_cannot_claim(w):
-    alex = await start(w, w.alex)
+    alex, other = await start(w, w.alex), await start(w, w.alex)
+    mine = await task(w, w.alex, other)
     await sessions.end(w.db, w.alex, alex)
     with pytest.raises(HTTPException) as e:
-        await take(w, w.alex, alex, "a.py")
+        await take(w, w.alex, alex, "a.py", task_number=mine)
     assert e.value.status_code == 410
 
 
 @real_db
-async def test_a_claim_with_no_plan_claims_nothing(w):
+async def test_a_claim_for_a_task_without_a_plan_claims_nothing(w):
     alex = await start(w, w.alex)
+    bare = await task(w, w.alex, alex, plan="")
     with pytest.raises(HTTPException) as e:
-        await take(w, w.alex, alex, "a.py", intent="edit")
-    assert e.value.status_code == 422
+        await take(w, w.alex, alex, "a.py", task_number=bare)
+    assert e.value.status_code == 422 and "update" in e.value.detail
+    assert await held(w) == {}
+
+    # Adding the plan to the task fixes it.
+    await notes.respond(w.db, w.alex, alex, bare,
+                        RespondToNote(action="update", text="split the parser into two parts"))
+    assert (await take(w, w.alex, alex, "a.py", task_number=bare)).granted
+
+
+@real_db
+async def test_a_claim_must_be_for_a_task_of_yours(w):
+    alex, sam = await start(w, w.alex), await start(w, w.sam)
+    question = (await notes.post(w.db, w.alex, alex, PostNote(kind="question", title="Which database?"))).number
+    sams = await task(w, w.sam, sam)
+    for number, status, words in ((99, 404, "no note"), (question, 422, "not a task"),
+                                  (sams, 409, "take it first")):
+        with pytest.raises(HTTPException) as e:
+            await take(w, w.alex, alex, "a.py", task_number=number)
+        assert e.value.status_code == status and words in e.value.detail
+
+    # Taken by Sam: Alex can't claim for it either.
+    await notes.respond(w.db, w.sam, sam, sams, RespondToNote(action="take"))
+    with pytest.raises(HTTPException) as e:
+        await take(w, w.alex, alex, "a.py", task_number=sams)
+    assert e.value.status_code == 409 and "taken by Sam" in e.value.detail
+
+    # A finished task can't be claimed for.
+    mine = await task(w, w.alex, alex)
+    await take(w, w.alex, alex, "a.py", task_number=mine)
+    await notes.respond(w.db, w.alex, alex, mine, RespondToNote(action="finish", text="Tidied a.py and added tests."))
+    with pytest.raises(HTTPException) as e:
+        await take(w, w.alex, alex, "a.py", task_number=mine)
+    assert e.value.status_code == 409 and "done" in e.value.detail
     assert await held(w) == {}
 
 
 @real_db
-async def test_the_database_refuses_a_claim_without_a_plan(w):
+async def test_a_teammates_task_can_be_claimed_for_once_taken(w):
+    alex, sam = await start(w, w.alex), await start(w, w.sam)
+    sams = await task(w, w.sam, sam, plan="fix the date parsing in a.py")
+    await notes.respond(w.db, w.alex, alex, sams, RespondToNote(action="take"))
+    reply = await take(w, w.alex, alex, "a.py", task_number=sams)
+    assert reply.granted and not reply.took_task
+
+
+@real_db
+async def test_claiming_links_the_task_to_its_files(w):
+    alex = await start(w, w.alex)
+    number = await task(w, w.alex, alex)
+    await take(w, w.alex, alex, "a.py", "src/b.py", task_number=number)
+    [full] = (await notes.recall(w.db, w.alex, Recall(notes=[number]))).notes
+    assert full.line.files == ["a.py", "src/b.py"] and full.claimed == ["a.py", "src/b.py"]
+    assert full.line.status == "taken" and full.line.taken_by == "Alex"
+
+
+@real_db
+async def test_updating_the_plan_shows_on_the_board_and_keeps_the_old_one(w):
+    alex, sam = await start(w, w.alex), await start(w, w.sam)
+    number = await task(w, w.alex, alex, plan="add email login to auth.py")
+    await take(w, w.alex, alex, "auth.py", task_number=number)
+    await age_claims(w, alex, 15)
+    reply = await notes.respond(w.db, w.alex, alex, number, RespondToNote(
+        action="update", text="switch to Google sign-in: magic links don't arrive", files=["callback.py"]))
+    assert "updated" in reply.message
+
+    board = await sessions.board(w.db, w.id)
+    assert [c.intent for s in board.sessions for c in s.claims] == \
+        [f"#{number} Tidy up: switch to Google sign-in: magic links don't arrive"]
+    refused = await take(w, w.sam, sam, "auth.py")
+    assert "Google sign-in" in refused.taken[0].intent
+
+    [full] = (await notes.recall(w.db, w.alex, Recall(notes=[number]))).notes
+    assert full.edits == 1 and "callback.py" in full.line.files
+    assert await w.val("SELECT old_body FROM note_edits WHERE project_id = $1", w.id) == "add email login to auth.py"
+    # Updating counts as using the claim: the 20 idle minutes started over.
+    assert await w.val("SELECT renewed_at > claimed_at FROM claims WHERE session_id = $1", alex)
+
+
+@real_db
+async def test_only_the_tasks_holder_can_update_its_plan(w):
+    alex, sam = await start(w, w.alex), await start(w, w.sam)
+    number = await task(w, w.alex, alex)
+    with pytest.raises(HTTPException) as e:
+        await notes.respond(w.db, w.sam, sam, number, RespondToNote(action="update", text="a different plan entirely"))
+    assert e.value.status_code == 409
+    with pytest.raises(HTTPException) as e:
+        await notes.respond(w.db, w.alex, alex, number, RespondToNote(action="update", text="short"))
+    assert e.value.status_code == 422
+
+
+@real_db
+@pytest.mark.parametrize("action, text", [("finish", "Tidied both files and added tests."), ("drop", "")])
+async def test_finishing_or_dropping_a_task_releases_its_files(w, action, text):
+    alex, sam = await start(w, w.alex), await start(w, w.sam)
+    number = await task(w, w.alex, alex)
+    await take(w, w.alex, alex, "a.py", "b.py", task_number=number)
+    other = await task(w, w.alex, alex)
+    await take(w, w.alex, alex, "c.py", task_number=other)
+    reply = await notes.respond(w.db, w.alex, alex, number, RespondToNote(action=action, text=text))
+    assert "Released the files claimed for it: a.py, b.py" in reply.message
+    assert await held(w) == {"c.py": "Alex"}  # the other task's claim stays
+    assert (await take(w, w.sam, sam, "a.py")).granted
+
+
+@real_db
+async def test_the_database_refuses_a_claim_without_a_task(w):
     alex = await start(w, w.alex)  # even if a bug skipped the check in claims.py
-    with pytest.raises(Exception, match="check"):
-        await w.val("INSERT INTO claims (project_id, session_id, target, intent) VALUES ($1, $2, 'a.py', 'x') "
-                    "RETURNING id", w.id, alex)
+    with pytest.raises(Exception, match="claims_need_a_task"):
+        await w.val("INSERT INTO claims (project_id, session_id, target, intent) "
+                    "VALUES ($1, $2, 'a.py', 'a plan long enough to pass') RETURNING id", w.id, alex)
 
 
 @real_db
@@ -287,20 +402,18 @@ def bearer(token):
 @real_db
 async def test_claims_over_http(w, http):
     alex, sam = await start(w, w.alex), await start(w, w.sam)
+    ta = await task(w, w.alex, alex, plan="refactor the parser into two parts")
+    ts = await task(w, w.sam, sam, plan="fix the date bug in a.py")
     base = f"/projects/{w.id}/sessions"
-    reply = await http.post(f"{base}/{alex}/claims",
-                            json={"targets": ["a.py"], "intent": "refactor the parser into two parts"},
+    reply = await http.post(f"{base}/{alex}/claims", json={"targets": ["a.py"], "task": ta},
                             headers=bearer(w.alex_token))
     assert reply.status_code == 200 and reply.json()["granted"]
-    reply = await http.post(f"{base}/{sam}/claims", json={"targets": ["a.py"], "intent": "fix the date bug in a.py"},
+    reply = await http.post(f"{base}/{sam}/claims", json={"targets": ["a.py"], "task": ts},
                             headers=bearer(w.sam_token))
     assert reply.status_code == 200 and not reply.json()["granted"]  # refused is an answer, not an error
     assert reply.json()["taken"][0]["name"] == "Alex"
     reply = await http.post(f"{base}/{alex}/claims/release", json={}, headers=bearer(w.alex_token))
     assert reply.json() == {"targets": ["a.py"]}
-    reply = await http.post(f"{base}/{sam}/claims", json={"targets": ["../x"], "intent": "fix the date bug in a.py"},
-                            headers=bearer(w.sam_token))
-    assert reply.status_code == 422
-    reply = await http.post(f"{base}/{sam}/claims", json={"targets": [], "intent": "fix the date bug in a.py"},
-                            headers=bearer(w.sam_token))
-    assert reply.status_code == 422
+    for body in ({"targets": ["../x"], "task": ts}, {"targets": [], "task": ts}, {"targets": ["a.py"]}):
+        reply = await http.post(f"{base}/{sam}/claims", json=body, headers=bearer(w.sam_token))
+        assert reply.status_code == 422, body
