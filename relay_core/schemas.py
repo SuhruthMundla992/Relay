@@ -405,6 +405,7 @@ class ClaimReply(Message):
     taken: list[Holder] = []  # refused: the targets someone else has
     task: int | None = None  # the task they were claimed for
     took_task: bool = False  # claiming took the task for you (it was open, and yours)
+    context: str = ""  # granted: what the team knows about these files (empty if nothing new)
 
 
 class ReleaseRequest(Message):
@@ -573,6 +574,7 @@ class PromptSaved(Message):
     session_id: UUID | None  # the session it's linked to: None rather than a wrong guess
     session_match: SessionMatch
     shared: bool  # False: this person doesn't share prompt text in this project, so it was left out
+    briefing: str = ""  # what the agent should know before it starts: print it (empty: print nothing)
 
 
 class PromptEdited(Message):
@@ -589,6 +591,13 @@ class PromptLinks(Message):
     changes: list[int] = []  # synced versions
     tasks: list[int] = []  # tasks it worked on (note numbers)
     posted: list[int] = []  # notes posted during it
+    note: str = ""  # edited: what the team knows about files edited for the first time this turn
+
+
+class Briefing(Message):
+    """GET /projects/{id}/sessions/{session_id}/briefing: for agents whose prompt hook can't add context."""
+
+    text: str  # empty: nothing new that matters
 
 
 class PromptSharing(Message):

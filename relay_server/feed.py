@@ -33,8 +33,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from relay_core.schemas import PROMPT_MAX, PromptEdited, PromptIn, PromptLinks, PromptSaved, PromptSharing
-from relay_server import claims, sessions
+from relay_core.schemas import PROMPT_MAX, Briefing, PromptEdited, PromptIn, PromptLinks, PromptSaved, PromptSharing
+from relay_server import briefing, claims, sessions
 from relay_server.auth import Member, project_member
 from relay_server.db import Database
 
@@ -61,7 +61,12 @@ async def add(db: Database, member: Member, body: PromptIn) -> PromptSaved:
                ON CONFLICT (project_id, client_id) DO NOTHING""",
             member.project_id, body.client_id, member.id, session_id, match, agent,
             text if share else None, body.sent_at)
-        return await _saved(tx, member, body.client_id)
+        saved = await _saved(tx, member, body.client_id)
+        if saved.session_id is None:
+            return saved  # no session to brief (and to remember what it was shown)
+        # The person's own prompt text is used to find files it names, shared or not.
+        told = await briefing.for_prompt(tx, member, saved.session_id, text)
+        return saved.model_copy(update={"briefing": told})
 
 
 async def _session(tx, member: Member, given: UUID | None, agent: str) -> tuple[UUID | None, str]:
@@ -98,13 +103,20 @@ async def edited(db: Database, member: Member, client_id: UUID, body: PromptEdit
     files = claims._targets(body.files)
     async with db.transaction() as tx:
         prompt = await _prompt(tx, member, client_id)
+        before = {r["to_file"] for r in await tx.fetch(
+            "SELECT to_file FROM prompt_links WHERE prompt_id = $1 AND kind = 'edited'", prompt["id"])}
         await tx.execute(
             """INSERT INTO prompt_links (project_id, prompt_id, kind, to_file)
                SELECT $1, $2, 'edited', f FROM unnest($3::text[]) AS f ON CONFLICT DO NOTHING""",
             member.project_id, prompt["id"], files)
         await tx.execute("UPDATE prompts SET changed_files = true WHERE id = $1", prompt["id"])
         await _link_synced(tx, prompt)  # in case the laptop synced it before the hook said so
-        return await _links(tx, prompt["id"])
+        links = await _links(tx, prompt["id"])
+        first = [f for f in files if f not in before]  # the first edit of these files this turn
+        if prompt["session_id"] is None or not first:
+            return links
+        note = await briefing.for_files(tx, member, prompt["session_id"], first)
+        return links.model_copy(update={"note": note})
 
 
 async def finished(db: Database, member: Member, client_id: UUID) -> PromptLinks:
@@ -198,6 +210,14 @@ async def _prompt(tx, member: Member, client_id: UUID):
     return row
 
 
+# --- A briefing on request (agents whose prompt hook can't add context call get_briefing) ---
+
+async def briefing_now(db: Database, member: Member, session_id: UUID) -> Briefing:
+    async with db.transaction() as tx:
+        await sessions.touch(tx, member, session_id)  # the caller's running session; counts as a heartbeat
+        return Briefing(text=await briefing.for_prompt(tx, member, session_id, None))
+
+
 # --- Sharing on or off, per person per project ---
 
 async def sharing(db: Database, member: Member) -> PromptSharing:
@@ -242,6 +262,12 @@ async def edited_route(project_id: UUID, client_id: UUID, body: PromptEdited, re
 async def finished_route(project_id: UUID, client_id: UUID, request: Request,
                          member: Member = Depends(project_member)) -> PromptLinks:
     return await finished(request.app.state.db, member, client_id)
+
+
+@router.get("/projects/{project_id}/sessions/{session_id}/briefing")
+async def briefing_route(project_id: UUID, session_id: UUID, request: Request,
+                         member: Member = Depends(project_member)) -> Briefing:
+    return await briefing_now(request.app.state.db, member, session_id)
 
 
 @router.get("/projects/{project_id}/prompt-sharing")
