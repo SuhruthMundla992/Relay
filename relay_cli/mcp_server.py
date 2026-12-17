@@ -28,7 +28,7 @@ from relay_cli import popup
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused
 from relay_cli.daemon import read_link
 from relay_cli.sync_engine import Offline
-from relay_core.schemas import (PLAN_MAX, PLAN_MIN, STRUCTURE, Board, ClaimReply, NoteAction, NoteKind,
+from relay_core.schemas import (PLAN_MAX, PLAN_MIN, STRUCTURE, WHY_MIN, Board, ClaimReply, NoteAction, NoteKind,
                                 NoteLine, NoteList, NotesFull, PostKind, PostNote, Recall, RespondToNote)
 
 log = logging.getLogger(__name__)
@@ -218,6 +218,11 @@ class Relay:
 
     async def post(self, kind: str, title: str, text: str = "", files: list[str] | None = None,
                    size: str | None = None, to: str | None = None, replaces: list[int] | None = None) -> str:
+        if kind in ("idea", "decision") and len(" ".join(text.split())) < WHY_MIN:
+            return (f"Nothing was posted: an {kind} needs a why. In text, give at least a sentence (at least "
+                    f"{WHY_MIN} characters) on the problem it solves or the trade-off made, e.g. 'Two agents "
+                    "writing at once keeps locking the SQLite file; Postgres handles concurrent writes.' "
+                    "Then post it again.")
         note = PostNote(kind=kind, title=title, body=text, files=self.project_paths(files), size=size, to=to,
                         replaces=replaces or [])
         reply = await self._with_session(lambda: self.api.post_note(self.session_id, note))
@@ -504,7 +509,9 @@ def build_server(folder: Path, agent: str = AGENT, home: Path | None = None,
         - decision: a choice the team follows from now on. Post it when you settle one.
         - fact: something true that others need ("the email API allows 100 calls a minute").
 
-        title: one line. text: a few sentences with the specifics (files, names, numbers, why).
+        title: one line. text: a few sentences with the specifics (files, names, numbers). For ideas
+        and decisions, text must say WHY (required): the problem it solves or the trade-off made, so
+        teammates can judge it and apply it correctly later.
         files: the files or folders it's about. size: "big" for ideas and decisions that change
         direction (new technologies, project structure, data models); in most projects big ones
         need a person's OK. replaces: the numbers of older decisions or facts this one replaces."""

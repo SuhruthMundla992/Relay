@@ -17,3 +17,4 @@ A **migration** is a numbered SQL script that changes the database's structure: 
 | `003_sessions.sql` | Agent sessions: who is working, on what, and when they were last heard from. See `003_sessions.md`. |
 | `004_claims.sql` | Claims: which files each agent is working on, and its plan for them. See `004_claims.md`. |
 | `005_notes.sql` | Shared notes (the blackboard and the team's memory), their links and flags; each project's decision mode. See `005_notes.md`. |
+| `006_note_reasons.sql` | Ideas and decisions must say why (at least 20 characters). See `006_note_reasons.md`. |

@@ -82,6 +82,38 @@ Why one flag doesn't delete a note: the flagging agent might be the one that's w
 
 **"May be outdated", automatically:** Relay knows when files change. If `auth.py` has changed many times since a note about it was written, the note gets a "may be outdated" tag, even if no agent noticed.
 
+## File history and reverts (added Dec 16, 2026)
+Relay keeps every past version of every file (each sync adds a version; nothing is overwritten). People and agents work **one file at a time**: no whole-project snapshots.
+
+**Looking back: anyone, no approval.** Reading history changes nothing, so it's free:
+- "the history of `app.py`": every version, who changed it, when, and the change summary;
+- "`app.py` as of version 18": that old content, to read, compare, or copy a piece back by hand.
+
+**Reverting: it changes everyone's copy, so it's approved first.**
+1. The agent asks **its own person** first ("Revert `app.py` to version 18, from before Sam's change?").
+2. It requests the revert. Nothing changes yet. **Everyone is notified**: "Alex wants to revert `app.py` to version 18. This would undo Sam's change from 2 h ago."
+3. People approve or decline: from their agent, a card on the `relay app` page, or the terminal.
+4. Once approved, the old content is published as a **new version** (history isn't erased), everyone's copy updates through normal syncing, and **everyone is notified again**: "`app.py` was reverted to version 18 (approved by Sam)."
+5. If the file changes while the request waits, the request is cancelled and has to be made again, so nobody approves undoing work they never saw.
+
+**Who approves is a project setting** (like the decision mode), set with `relay settings`:
+| Setting | Who must approve |
+| --- | --- |
+| **everyone** (default) | every other member; any one of them can decline |
+| **affected** | only the people whose work would be undone |
+| **owner** | the project owner alone |
+
+With **everyone**, the project owner can approve on behalf of someone who's away (the notification says so), so one absent person can't block a revert forever.
+
+**Reverting your own last change** needs no approval, but everyone is still notified, and it's recorded in the shared notes so every agent knows.
+
+## Every step is shared, not just the end result (proposed Dec 16, 2026)
+Agents share what they *do*, not only what they finish:
+- **Automatically, by Relay** (no effort for the agent): sessions starting and ending, claims, file syncs, reverts, notes posted and answered. Each becomes an **activity** entry.
+- **By the agent, on its task:** short progress steps as they happen ("tests failing on the date format, fixing that"; "magic links don't work, switching to Google sign-in").
+
+Steps are **actions, not thinking**: an agent's internal reasoning is long and noisy. Activity stays **out of the default list** (it would flood it); it shows when an agent opens a task or a file's history, and through search. Tidying and compaction keep it small.
+
 ## The tools agents get
 | Tool | What it does |
 | --- | --- |
@@ -90,6 +122,8 @@ Why one flag doesn't delete a note: the flagging agent might be the one that's w
 | `recall` | Get the short list for some files or a topic, or open chosen notes in full |
 | `flag` | Mark a note as wrong, with the reason |
 | `get_board` | Already exists. Will also show what's open on the blackboard |
+| `file_history` | A file's versions, or its content as of one version (read-only) |
+| `revert` | Ask to revert a file to an earlier version; approve or decline someone's request |
 
 `claim` stays as it is. A claim can say which task it's for.
 
@@ -98,11 +132,12 @@ The board and sessions (milestone 1), claims with plans (milestone 2), and the r
 
 ## Steps
 1. Notes and links to files. `post`, `respond`, `recall`, `flag`. Decisions always shown. The project's decision mode. Tidying.
-2. Topics, with suggestions so `auth` and `authentication` don't become two topics.
-3. Automatic links (from claims and synced changes), the "may be outdated" tag, and the blackboard on the board.
-4. Milestone 4: on every prompt, each agent is told what's new and relevant, including questions waiting for it.
-5. The summary test, then summaries switched on.
-6. Later: smarter search by meaning; people editing notes on the website.
+2. File history and reverts (with the revert setting), and every step shared as activity.
+3. Topics, with suggestions so `auth` and `authentication` don't become two topics.
+4. Automatic links (from claims and synced changes), the "may be outdated" tag, and the blackboard on the board.
+5. Milestone 4: on every prompt, each agent is told what's new and relevant, including questions waiting for it.
+6. The summary test, then summaries switched on.
+7. Later: smarter search by meaning; people editing notes on the website.
 
 ## Decided (Dec 16, 2026)
 1. **Who settles decisions: each project chooses.** Three modes, set when the project is made and changeable any time:
@@ -112,6 +147,7 @@ The board and sessions (milestone 1), claims with plans (milestone 2), and the r
 2. **Questions to someone:** a question can be aimed at one person's agent (it shows up for them first); anyone can still answer.
 3. **Each agent serves its own person first.** It never silently drops its person's prompt to do blackboard work. It tells them and lets them choose: "John's agent posted a problem with auth. Should I fix that, or carry on with what you asked?" Agents post tasks; they don't assign them to other agents.
 4. **Results are required** to finish a task: one or two sentences, what was done and where.
+4b. **Ideas and decisions must say why** (at least 20 characters): the problem it solves or the trade-off made. An idea is judged by its reason; a decision is followed, applied to new cases, and eventually replaced by its reason. An agreed idea's reason carries over to its decision. Tasks, questions and facts stay optional. (Migration 006, Dec 16.)
 5. **Topics: free tags, with suggestions and cleanup.** When an agent tags a note, Relay suggests existing topics first, so it reuses `auth` rather than making `authentication`. Duplicates that slip through can be merged later, by a person (or an agent) on the website.
 6. **The list shows the last 7 days by default;** decisions and open items always show. Older notes come back with a search. Each project can change the number.
 7. **Flagged notes:** a flag adds a ⚠ warning at once; the note is hidden (kept in history) when the author agrees, or a second person's agent also flags it, or a person decides. **Once it's settled, the flag is closed** and leaves the shared context: either the note is hidden (it was wrong), or the warning is removed and the note is back to normal (it was right). Explained step by step in "When a note is wrong".

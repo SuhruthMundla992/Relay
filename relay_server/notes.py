@@ -25,6 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from relay_core.schemas import (
     STRUCTURE,
+    WHY_MIN,
     FlagInfo,
     FlagNote,
     NoteAnswer,
@@ -65,6 +66,10 @@ async def post(db: Database, member: Member, session_id: UUID, body: PostNote) -
     if body.size is not None and body.kind not in ("idea", "decision"):
         raise HTTPException(422, "Only ideas and decisions have a size.")
     size = (body.size or "small") if body.kind in ("idea", "decision") else None
+    if body.kind in ("idea", "decision") and len(" ".join(text.split())) < WHY_MIN:
+        raise HTTPException(422, f"An {body.kind} needs a why: at least {WHY_MIN} characters in its text on the "
+                                 "problem it solves or the trade-off made, so teammates' agents can judge it and "
+                                 "apply it correctly later.")
 
     async with db.transaction() as tx:
         await _lock(tx, member.project_id)

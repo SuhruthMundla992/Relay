@@ -78,7 +78,12 @@ async def start(w, who):
     return (await sessions.start(w.db, who, SessionStart(agent="Claude Code"))).session_id
 
 
+WHY = "It keeps every agent on the same page about this."
+
+
 async def post(w, who, session_id, kind, title, **more):
+    if kind in ("idea", "decision"):
+        more.setdefault("body", WHY)  # ideas and decisions must say why (migration 006)
     return await notes.post(w.db, who, session_id, PostNote(kind=kind, title=title, **more))
 
 
@@ -134,6 +139,26 @@ async def test_titles_are_one_line_and_bodies_are_checked(w):
     await refused(post(w, w.alex, w.a, "task", "A task", files=["../outside.py"]), 422)
     await refused(post(w, w.alex, w.a, "task", "A task", to="Sam"), 422)  # only questions are aimed
     await refused(post(w, w.alex, w.a, "task", "A task", size="big"), 422)
+
+
+@real_db
+@pytest.mark.parametrize("kind", ["idea", "decision"])
+async def test_ideas_and_decisions_must_say_why(w, kind):
+    for body in ("", "because", " " * 40, "short reason here"):
+        detail = await refused(post(w, w.alex, w.a, kind, "Use Postgres", body=body), 422)
+        assert "needs a why" in detail
+    assert (await post(w, w.alex, w.a, kind, "Use Postgres", body="We need several writers at once.")).number
+    # Tasks, questions and facts can leave the text out: their title often says enough.
+    for other in ("task", "question", "fact"):
+        assert (await post(w, w.alex, w.a, other, f"A {other} with no text")).number
+
+
+@real_db
+async def test_the_database_refuses_an_idea_or_decision_without_a_why(w):
+    with pytest.raises(Exception, match="notes_need_a_why"):
+        await w.val("INSERT INTO notes (project_id, number, kind, status, title, body, size, author, agent) "
+                    "VALUES ($1, 99, 'decision', 'active', 'No reason', '   ', 'small', $2, 'Claude Code') "
+                    "RETURNING id", w.id, w.alex.id)
 
 
 @real_db
@@ -222,14 +247,15 @@ async def test_questions_answers_and_questions_for_someone(w):
 
 @real_db
 async def test_ideas_become_decisions_when_a_teammate_agrees(w):
-    idea = await post(w, w.alex, w.a, "idea", "Use Postgres instead of SQLite", body="Concurrent writes.",
-                      files=["server/db.py"])
+    idea = await post(w, w.alex, w.a, "idea", "Use Postgres instead of SQLite",
+                      body="Two agents writing at once keeps locking the SQLite file.", files=["server/db.py"])
     assert "can't agree to your own idea" in await refused(act(w, w.alex, w.a, idea.number, "agree"), 409)
     agreed = await act(w, w.sam, w.s, idea.number, "agree")
     assert agreed.status == "agreed" and agreed.created
     decision = await full(w, agreed.created)
     assert (decision.line.kind, decision.line.status, decision.line.author, decision.body, decision.line.files) == \
-        ("decision", "active", "Alex", "Concurrent writes.", ["server/db.py"])
+        ("decision", "active", "Alex", "Two agents writing at once keeps locking the SQLite file.",
+         ["server/db.py"])
     assert (await full(w, idea.number)).became == agreed.created
     assert await listed(w) == {"decisions": [(agreed.created, "Use Postgres instead of SQLite")],
                                "open": [], "history": []}  # the agreed idea is tidied away

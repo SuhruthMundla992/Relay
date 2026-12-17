@@ -374,6 +374,7 @@ class Board(Message):
 STRUCTURE = "project:structure"  # the project-wide claim for laying out folders and frameworks
 PLAN_MIN = 20  # a claim's plan: at least a short sentence (counted after tidying spaces)...
 PLAN_MAX = 500  # ...and at most a few
+WHY_MIN = 20  # ideas and decisions must say why, in at least a short sentence (tidied)
 
 
 class ClaimRequest(Message):

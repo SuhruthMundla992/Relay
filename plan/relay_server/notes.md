@@ -15,6 +15,7 @@ Everything checks `project_member`; posting, responding and flagging also need t
 
 ## How the rules are done
 - **Numbers** (`#12`) are per project: the next one is taken under the project's notes lock, a Postgres advisory lock held until the transaction ends. The same lock means two agents taking one task at once can't both get it (tested).
+- **A why for ideas and decisions:** their text must be at least 20 characters after tidying spaces (`WHY_MIN`), checked here, in `relay mcp`, and by the database (`006_note_reasons.sql`). Tasks, questions and facts may leave it out.
 - **Decision mode:** `free` makes every decision active; `mixed` makes big ones wait for a person's `approve`; `strict` makes all wait. An agreed idea becomes a decision under the same rule. `bump` on a settled decision in mixed mode sends it back for an OK.
 - **Replacing:** a decision or fact can name older ones; they step aside (`replaced_by`) when the new one is current (for a waiting decision, once approved).
 - **Flags:** a flag shows at once. The note is hidden (`hidden_at`, kept) when the author agrees, a second person flags it, a person upholds it, or the author flags their own note. Dismissing removes the warning. Settled flags are closed and no longer shown.

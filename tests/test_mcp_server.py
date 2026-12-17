@@ -219,6 +219,16 @@ async def test_claim_sends_project_paths_and_a_one_line_plan(tmp_path):
     assert "Name the files" in await r.claim([], "a plan long enough to count")
 
 
+@pytest.mark.parametrize("kind", ["idea", "decision"])
+async def test_an_idea_or_decision_without_a_why_is_refused_before_asking_the_server(kind):
+    api = FakeApi()
+    r = relay(api)
+    await r.start()
+    reply = await r.post(kind, "Use Postgres", text="faster")
+    assert reply.startswith(f"Nothing was posted: an {kind} needs a why") and api.posted == []
+    assert await r.post("task", "A task with no text") == "Posted #1."
+
+
 @pytest.mark.parametrize("plan", ["", "edit", "fix the bug"])
 async def test_a_claim_without_a_plan_is_refused_before_asking_the_server(plan):
     api = FakeApi()
