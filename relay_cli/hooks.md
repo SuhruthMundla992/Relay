@@ -1,6 +1,6 @@
 # hooks.py
 
-**Status:** Step C written and tested (Dec 17, 2026; `tests/test_hooks.py`): the `relay hook` command and the Claude Code adapter. Other agents' adapters, `relay hooks install` and the briefing come in steps D and E (HANDOFF / `plan/shared_context.md`, "Prompts").
+**Status:** Step C written and tested (Dec 17, 2026; `tests/test_hooks.py`): the `relay hook` command and the Claude Code adapter. The briefing and file notes reach the model since step E (Dec 17; the server side is `relay_server/briefing.py`). Other agents' adapters and `relay hooks install` come in step D (HANDOFF / `plan/shared_context.md`, "Prompts").
 
 ## What it is
 The code behind `relay hook <event> --agent <name>`, the command a coding agent runs automatically when its person sends a prompt, when it edits a file, and when its turn ends. It records each prompt and what it changed, for the team (`relay_server/feed.py`).
@@ -18,7 +18,16 @@ An **adapter** per agent turns that agent's JSON into the same three things: whi
 - Claude Code: on `prompt`, plain text goes into the model's context; on `edit`, only the JSON field `hookSpecificOutput.additionalContext` reaches the model; on `stop`, nothing.
 - Gemini CLI: JSON only, always. Codex: nothing at all on `Stop`. (Step D; see `plan/relay_cli/hook_adapters.md`.)
 
-Every event returns an `Outcome` with an optional note for the model. It's always empty for now. Step E fills it: the briefing on `prompt`, and a note about a file on the **first edit of each file in a turn** (the turn file already lists the files edited so far, so the hook knows which edits are first).
+Every event returns an `Outcome` with an optional note for the model, taken from the server's reply:
+| Event | The server's reply | What the model sees |
+| --- | --- | --- |
+| `prompt` | `PromptSaved.briefing` | What teammates did that matters to this prompt (empty: nothing) |
+| `edit` | `PromptLinks.note` | What the team knows about a file, only on its **first edit in this turn**, and only when there's something to say (the server decides both) |
+| `stop` | (ignored) | Nothing |
+
+**Only the reply to this hook's own item counts.** The hook first sends anything older still waiting in the outbox (from a time offline). The replies to those are thrown away: a briefing for a prompt from an hour ago is about a turn that's over, and a stale briefing is worse than none. Offline, the model simply sees nothing.
+
+**Speed** (measured Dec 17 on this laptop, server running locally, database in Supabase): the hook starts in about 0.4 s, and the server answers a prompt in about 0.8 s, because each of its ~15 database queries is a trip to Supabase (~37 ms each). A server running next to its database answers in a fraction of that.
 
 ## How it's set up in Claude Code (until `relay hooks install` exists)
 In the project's `.claude/settings.json`:
@@ -42,7 +51,7 @@ Why not just "the nearest common parent"? Two Claude Code windows in one termina
 
 ## Rules it keeps
 - **Fast.** The agent waits for every hook. It loads only the standard library and the scrubber (httpx, Pydantic and asyncio each take most of a second to load on Windows), sends with `urllib`, and gives each request 3 seconds and the whole outbox 2.5 seconds. `relay` starts at `entry.py`, which comes straight here for `relay hook` without loading the rest of the CLI. Measured: about 0.6 s, against 1.7 s through the full CLI.
-- **Quiet.** stdout goes into the agent's context, so it prints only what the model should read (nothing yet). Errors go to `.relay/hook.log` (kept under 64 KB; the previous one is `hook.log.old`).
+- **Quiet.** stdout goes into the agent's context, so it prints only what the model should read: the briefing or the file note, or nothing. Errors go to `.relay/hook.log` (kept under 64 KB; the previous one is `hook.log.old`).
 - **Never fails the agent.** Every error is caught and the exit code is always 0. Exit code 2 would block the person's prompt in Claude Code. That's also why `relay hook` reads its own arguments instead of letting Typer refuse bad ones.
 - **Offline is fine.** Everything to send is saved first as `.relay/outbox-<time>-<random>.json`, then sent oldest first. If the server can't be reached, it stays and goes with the next hook. The server takes each `client_id` once, and edits and "finished" change nothing the second time, so resending is safe. Refused for good (like 422): dropped and logged. No access (401, 403) or too many tries (429): kept. Older than 7 days: dropped.
 - **Safe with parallel edits.** An agent can edit several files at once, so several edit hooks can run together:

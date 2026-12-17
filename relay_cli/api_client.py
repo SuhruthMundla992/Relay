@@ -20,6 +20,7 @@ from relay_cli.config import check_server_url
 from relay_cli.sync_engine import Offline
 from relay_core.schemas import (
     Board,
+    Briefing,
     FlagNote,
     NoteAnswer,
     NoteList,
@@ -249,6 +250,11 @@ class ApiClient:
     async def prompt_finished(self, client_id: UUID) -> PromptLinks:
         return PromptLinks.model_validate_json(
             await self._send("POST", f"{self._project()}/prompts/{client_id}/finished"))
+
+    async def briefing(self, session_id: UUID) -> Briefing:
+        """What this session should know from teammates, now (empty text: nothing new)."""
+        return Briefing.model_validate_json(
+            await self._send("GET", f"{self._project()}/sessions/{session_id}/briefing"))
 
     async def prompt_sharing(self) -> PromptSharing:
         return PromptSharing.model_validate_json(await self._send("GET", f"{self._project()}/prompt-sharing"))

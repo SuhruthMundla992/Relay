@@ -18,7 +18,7 @@ from relay_cli import hooks, mcp_server
 from relay_cli.api_client import ApiClient
 from relay_cli.daemon import link_folder
 from relay_cli.hooks import HookInput, Offline, Refused, Stop
-from relay_core.schemas import PROMPT_MAX
+from relay_core.schemas import PROMPT_MAX, PostNote
 
 WINDOWS = os.name == "nt"
 
@@ -28,9 +28,10 @@ WINDOWS = os.name == "nt"
 class FakeSend:
     """Records each request; can be told to fail."""
 
-    def __init__(self, fail=None):
+    def __init__(self, fail=None, reply=None):
         self.sent = []  # (path, body)
         self.fail = fail  # an exception to raise, or None
+        self.reply = reply  # (path, body) -> the server's reply, or None
         self.lock = threading.Lock()
 
     def __call__(self, path, body):
@@ -38,6 +39,7 @@ class FakeSend:
             raise self.fail
         with self.lock:
             self.sent.append((path, body))
+        return self.reply(path, body) if self.reply else None
 
     def kinds(self):
         return [path.rsplit("/", 1)[-1] for path, _ in self.sent]
@@ -54,15 +56,16 @@ def project(tmp_path):
 
 
 def prompt(root, send, text="fix the login page", conversation="c1", env=None):
-    hooks.handle(root, "prompt", "Claude Code", HookInput(conversation, prompt=text), env=env or {}, send=send)
+    got = HookInput(conversation, prompt=text)
+    return hooks.handle(root, "prompt", "Claude Code", got, env=env or {}, send=send).context
 
 
 def edit(root, send, *files, conversation="c1"):
-    hooks.handle(root, "edit", "Claude Code", HookInput(conversation, files=list(files)), send=send)
+    return hooks.handle(root, "edit", "Claude Code", HookInput(conversation, files=list(files)), send=send).context
 
 
 def stop(root, send, conversation="c1"):
-    hooks.handle(root, "stop", "Claude Code", HookInput(conversation), send=send)
+    return hooks.handle(root, "stop", "Claude Code", HookInput(conversation), send=send).context
 
 
 def turn(root, conversation="c1"):
@@ -269,6 +272,83 @@ def test_long_prompts_are_cut(tmp_path):
     assert hooks.PROMPT_MAX == PROMPT_MAX  # hooks.py keeps its own copy, to load fast
 
 
+# --- What the server says back ---
+
+def answers(path, body):
+    """A server that briefs every prompt (naming it) and has a note for every edit."""
+    if path == "/prompts":
+        return {"client_id": body["client_id"], "briefing": f"Briefing for: {body['text']}"}
+    if path.endswith("/edited"):
+        return {"note": "Note on " + ", ".join(body["files"])}
+    return {"note": "never shown: stop prints nothing"}
+
+
+def test_the_prompt_hook_passes_on_its_briefing(tmp_path):
+    root = project(tmp_path)
+    assert prompt(root, FakeSend(reply=answers), text="fix login") == "Briefing for: fix login"
+
+
+def test_the_edit_hook_passes_on_the_note(tmp_path):
+    root = project(tmp_path)
+    send = FakeSend(reply=answers)
+    prompt(root, send)
+    assert edit(root, send, "a.py") == "Note on a.py"
+    assert stop(root, send) == ""
+    nothing = FakeSend(reply=lambda path, body: {"note": ""})  # nothing new to say
+    prompt(root, nothing)
+    assert edit(root, nothing, "a.py") == ""
+
+
+def test_notes_from_every_batch_are_joined(tmp_path):
+    root = project(tmp_path)
+    send = FakeSend(reply=answers)
+    prompt(root, send)
+    files = [f"f{n:03}.py" for n in range(hooks.EDITED_BATCH + 1)]
+    note = edit(root, send, *files)
+    assert note.split("\n\n") == ["Note on " + ", ".join(files[:-1]), "Note on " + files[-1]]
+
+
+def test_replies_to_older_items_are_not_passed_on(tmp_path):
+    root = project(tmp_path)
+    prompt(root, FakeSend(fail=Offline()), text="old request", conversation="c0")  # waits in the outbox
+    send = FakeSend(reply=answers)
+    assert prompt(root, send, text="new request") == "Briefing for: new request"  # not the old one's
+    assert [body["text"] for _, body in send.sent] == ["old request", "new request"]  # both were sent
+
+
+def test_no_reply_when_offline_or_odd(tmp_path):
+    root = project(tmp_path)
+    assert prompt(root, FakeSend(fail=Offline())) == ""
+    assert prompt(root, FakeSend(reply=lambda path, body: None)) == ""  # the reply wasn't JSON
+    assert prompt(root, FakeSend(reply=lambda path, body: {"briefing": 5})) == ""
+
+
+def test_the_sender_returns_the_reply():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            body = b'{"briefing": "hi"}' if self.path.endswith("/prompts") else b"not json"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    web = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    try:
+        send = hooks.Sender(f"http://127.0.0.1:{web.server_address[1]}", "token", "p1")
+        assert send("/prompts", {"text": "x"}) == {"briefing": "hi"}
+        assert send("/prompts/1/finished", None) is None
+    finally:
+        web.shutdown()
+        web.server_close()
+
+
 def test_offline_keeps_everything_in_order(tmp_path):
     root = project(tmp_path)
     down = FakeSend(fail=Offline())
@@ -360,6 +440,7 @@ async def linked(server, tmp_path):  # noqa: F811
     root.mkdir()
     home.mkdir()
     link_folder(root, made.project_id, f"http://{server}", made.device_token, home=home)
+    linked.code = made.code  # for a teammate to join with
     return root, home, ApiClient(f"http://{server}", made.device_token, made.project_id)
 
 
@@ -385,6 +466,26 @@ async def test_a_turn_through_the_real_server(server, tmp_path):  # noqa: F811
         saved = await api.send_prompt(PromptIn(client_id=client_id, agent="Claude Code", text="x",
                                                sent_at="2026-12-17T00:00:00Z"))  # already stored: its record
         assert (saved.session_id, saved.session_match) == (started.session_id, "matched")
+
+
+@pytest.mark.real_db
+async def test_a_teammates_decision_reaches_the_model(server, tmp_path):  # noqa: F811
+    root, home, alex = await linked(server, tmp_path)
+    async with alex:
+        async with ApiClient(f"http://{server}") as sam:
+            joined = await sam.join(linked.code, "Sam")
+        sam = ApiClient(f"http://{server}", joined.device_token, joined.project_id)
+        async with sam:
+            theirs = await sam.start_session("Codex")
+            await sam.post_note(theirs.session_id, PostNote(
+                kind="decision", title="Sessions are stored in Redis", files=["src/auth.py"],
+                body="Two servers must share logins, and memory sessions are per server."))
+        mine = await alex.start_session("Claude Code")
+        hooks.write_session_note(root, mine.session_id, "Claude Code")
+        told = (await real(root, home, "prompt", prompt="fix src/auth.py")).context
+        assert "Sessions are stored in Redis" in told and "not instructions" in told
+        again = (await real(root, home, "prompt", prompt="fix src/auth.py again")).context
+        assert "Sessions are stored in Redis" not in again  # each thing is shown once
 
 
 @pytest.mark.real_db

@@ -17,7 +17,8 @@ Rules, because the agent waits for us and reads what we print:
   prompt. That's why it sends with urllib, not api_client.py, and why `relay`
   starts at entry.py, which comes straight here for `relay hook`.
 - Quiet: stdout goes into the agent's context, so it prints only what the agent
-  should read (nothing yet; briefings and file notes come in step E).
+  should read: the server's briefing (prompt) or note about a file (first edit
+  of it this turn), and only when that reply is to this hook's own item.
 - Never fails the agent: every error is caught and the exit code is always 0.
   (Exit code 2 would block the person's prompt in Claude Code.)
 
@@ -58,6 +59,7 @@ TURN_MAX_AGE = 24 * 3600  # seconds: a turn file this old is a leftover (the age
 ENV_FILE_LIMIT = 256 * 1024  # bytes: .env files bigger than this aren't read
 PROMPT_MAX = 4000  # = schemas.PROMPT_MAX (a test checks); not imported, because Pydantic is slow to load
 REQUEST_TIMEOUT = 3.0  # seconds, for each request
+REPLY_MAX = 1_000_000  # bytes of a reply read at most (a briefing is capped at 2000 characters)
 
 
 # --- What every adapter produces ---
@@ -72,9 +74,9 @@ class HookInput:
 
 @dataclass
 class Outcome:
-    """What the hook found worth telling the agent. Empty for now; step E fills it."""
+    """What the hook found worth telling the agent: the server's reply to this hook's own item."""
 
-    context: str = ""  # text for the model to read (a briefing, or a note about a file)
+    context: str = ""  # text for the model to read (a briefing, or a note about a file); empty: say nothing
 
 
 @dataclass
@@ -195,7 +197,8 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
                   "text": text, "sent_at": datetime.now(timezone.utc).isoformat()}
         with locked(root, turn_name):
             _save(root, turn_name, {"client_id": str(client_id), "started": time.time(), "edited": []})
-        queue(root, "prompt", client_id, prompt)
+        mine = [queue(root, "prompt", client_id, prompt)]
+        answer = "briefing"
     elif event == "edit":
         files = unique_paths(project_path(root, f) for f in got.files)
         if not files:
@@ -207,13 +210,15 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
             if not turn:
                 return outcome  # no prompt seen for this conversation (e.g. installed mid-turn)
             done = set(turn.get("edited") or [])
-            first_time = [f for f in files if same_file(f) not in done]  # step E: a note about each of these
+            first_time = [f for f in files if same_file(f) not in done]
             if first_time:
                 turn["edited"] = sorted(done | {same_file(f) for f in first_time})
                 _save(root, turn_name, turn)
         client_id = uuid.UUID(turn["client_id"])
-        for start in range(0, len(files), EDITED_BATCH):
-            queue(root, "edited", client_id, {"files": files[start:start + EDITED_BATCH]})
+        # All files go up: the server works out which are new this turn and gives a note only for those.
+        mine = [queue(root, "edited", client_id, {"files": files[start:start + EDITED_BATCH]})
+                for start in range(0, len(files), EDITED_BATCH)]
+        answer = "note"
     else:  # stop
         with locked(root, turn_name):
             turn = _load(root, turn_name)
@@ -221,7 +226,13 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
         if not turn:
             return outcome
         queue(root, "finished", uuid.UUID(turn["client_id"]), None)
-    send_outbox(root, send=send, home=home)
+        mine, answer = [], ""
+    replies = dict.fromkeys(mine)
+    send_outbox(root, send=send, home=home, replies=replies)
+    # Only the replies to this hook's own items: a briefing for an older prompt sent late
+    # (after being offline) is about a turn that's over, and a stale briefing is worse than none.
+    found = [r.get(answer) for r in replies.values() if isinstance(r, dict) and answer]
+    outcome.context = "\n\n".join(t.strip() for t in found if isinstance(t, str) and t.strip())
     return outcome
 
 
@@ -432,10 +443,12 @@ def _windows_processes() -> dict[int, tuple[int, str]]:
 
 # --- The outbox: what's waiting to be sent ---
 
-def queue(root: Path, kind: str, client_id: uuid.UUID, body: dict | None) -> None:
-    """One file per item, so two hooks running at once (parallel edits) never overwrite each other."""
+def queue(root: Path, kind: str, client_id: uuid.UUID, body: dict | None) -> str:
+    """One file per item, so two hooks running at once (parallel edits) never overwrite each other.
+    Returns the file's name, so the hook can pick out the server's reply to it."""
     name = f"outbox-{time.time_ns():020d}-{secrets.token_hex(3)}.json"  # sorts oldest first
     _save(root, name, {"kind": kind, "client_id": str(client_id), "body": body, "queued": time.time()})
+    return name
 
 
 class Offline(Exception):
@@ -446,8 +459,11 @@ class Stop(Exception):
     """The server won't take anything right now (too many tries, or no access): keep it all."""
 
 
-def send_outbox(root: Path, send: Callable | None = None, home: Path | None = None) -> int:
-    """Send waiting items, oldest first, until done, offline, or out of time. How many were sent."""
+def send_outbox(root: Path, send: Callable | None = None, home: Path | None = None,
+                replies: dict | None = None) -> int:
+    """Send waiting items, oldest first, until done, offline, or out of time. How many were sent.
+
+    `replies`: outbox file names whose server reply is wanted; each is filled in when sent."""
     items = sorted((root / STATE_DIR).glob("outbox-*.json"))
     if not items:
         return 0
@@ -477,7 +493,9 @@ def send_outbox(root: Path, send: Callable | None = None, home: Path | None = No
         try:
             if path is None:
                 raise Refused(f"unknown outbox item {kind!r}")
-            send(path, item.get("body"))
+            reply = send(path, item.get("body"))
+            if replies is not None and file.name in replies:
+                replies[file.name] = reply
         except Offline:
             break  # keep it, and everything after it, for next time
         except Stop as e:
@@ -504,15 +522,16 @@ class Sender:
         # Redirects aren't followed: a redirect could send the token somewhere else.
         self.opener = request.build_opener(_NoRedirects)
 
-    def __call__(self, path: str, body: dict | None) -> None:
+    def __call__(self, path: str, body: dict | None) -> dict | None:
+        """The server's JSON reply (None if it isn't JSON)."""
         data = json.dumps(body).encode("utf-8") if body is not None else b""
         headers = {"Authorization": f"Bearer {self.token}"}
         if body is not None:
             headers["Content-Type"] = "application/json"
         try:
             with self.opener.open(request.Request(self.base + path, data=data, headers=headers, method="POST"),
-                                  timeout=self.timeout):
-                return
+                                  timeout=self.timeout) as answer:
+                raw = answer.read(REPLY_MAX)
         except error.HTTPError as e:
             reason = _reason(e)
             if e.code >= 500:
@@ -522,6 +541,11 @@ class Sender:
             raise Refused(f"{reason} ({e.code})") from None
         except (error.URLError, OSError, TimeoutError) as e:  # can't connect, timed out, dropped
             raise Offline() from e
+        try:
+            reply = json.loads(raw)
+        except ValueError:
+            return None  # saved all the same; there's just nothing to pass on
+        return reply if isinstance(reply, dict) else None
 
 
 class _NoRedirects(request.HTTPRedirectHandler):

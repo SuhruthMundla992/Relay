@@ -21,7 +21,7 @@ from relay_cli.api_client import ApiClient, NotLoggedIn, Refused
 from relay_cli.daemon import link_folder
 from relay_cli.mcp_server import CantStart, Relay, describe, describe_claim, describe_full, describe_notes
 from relay_cli.sync_engine import Offline
-from relay_core.schemas import (STRUCTURE, Board, BoardEntry, ClaimReply, FlagInfo, HeldClaim, Holder, NoteAnswer,
+from relay_core.schemas import (STRUCTURE, Board, BoardEntry, Briefing, ClaimReply, FlagInfo, HeldClaim, Holder, NoteAnswer,
                                 NoteFull, NoteLine, NoteList, NotesFull, Recall, Released, SessionStarted)
 
 NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
@@ -43,6 +43,8 @@ class FakeApi:
         self.heartbeats = []  # (session_id, doing)
         self.ended = []
         self.board_reply = Board(sessions=[])
+        self.claim_context = ""  # what the team knows about claimed files
+        self.briefing_text, self.briefed = "", []
 
     async def start_session(self, agent, doing=""):
         if self.start_failures:
@@ -66,7 +68,11 @@ class FakeApi:
         if self.claim_failures:
             raise self.claim_failures.pop(0)
         self.claims.append((session_id, targets, task))
-        return ClaimReply(granted=True, targets=targets, task=task, took_task=True)
+        return ClaimReply(granted=True, targets=targets, task=task, took_task=True, context=self.claim_context)
+
+    async def briefing(self, session_id):
+        self.briefed.append(session_id)
+        return Briefing(text=self.briefing_text)
 
     async def release(self, session_id, targets=None):
         return Released(targets=targets or [])
@@ -258,6 +264,26 @@ async def test_claiming_while_offline_says_so():
     assert r.offline
 
 
+async def test_a_claim_shows_what_the_team_knows_about_the_files():
+    api = FakeApi()
+    api.claim_context = "For awareness only: Sam decided sessions live in Redis."
+    r = relay(api)
+    await r.start()
+    reply = await r.claim(["src/auth.py"], 4)
+    first, rest = reply.split("\n\n", 1)
+    assert first.startswith("Claimed for #4: src/auth.py.") and rest == api.claim_context
+
+
+async def test_get_briefing_asks_for_this_session():
+    api = FakeApi()
+    r = relay(api)
+    await r.start()
+    api.briefing_text = "For awareness only: Sam asked you a question."
+    assert await r.get_briefing() == api.briefing_text and api.briefed == [r.session_id]
+    api.briefing_text = ""
+    assert await r.get_briefing() == "Nothing new from your teammates that touches your work."
+
+
 def test_a_refused_claim_says_who_has_what_and_to_rethink():
     reply = ClaimReply(granted=False, targets=[], taken=[
         Holder(target="src/auth.py", name="Sam", agent="Claude Code", intent="add Google login",
@@ -398,7 +424,8 @@ async def test_an_agent_session_through_relay_mcp(server, tmp_path):  # noqa: F8
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 tools = {t.name for t in (await session.list_tools()).tools}
-                assert tools == {"set_task", "get_board", "claim", "release", "post", "respond", "recall", "flag"}
+                assert tools == {"set_task", "get_board", "get_briefing", "claim", "release", "post", "respond", "recall",
+                                 "flag"}
 
                 # Started at launch, before any tool was called.
                 [mine] = (await api.board()).sessions
