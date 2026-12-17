@@ -1,1 +1,642 @@
-"""relay hook prompt: captures each prompt and prints the agent's briefing. See hooks.md."""
+"""`relay hook <event> --agent <name>`: what a coding agent runs at each prompt, edit and turn end. See hooks.md.
+
+The agent starts this as a short-lived program and passes its own JSON on
+stdin. One adapter per agent turns that JSON into the same three things:
+which conversation, the prompt's text, and which files were edited. The rest
+is shared by every agent:
+
+- prompt: remove secrets (relay_core/scrub.py), give the prompt a new client_id,
+  remember it as this conversation's current turn, and send it.
+- edit:   send the edited files (as project paths) for the current turn.
+- stop:   send "the turn finished" and forget the turn.
+
+Rules, because the agent waits for us and reads what we print:
+- Fast: short timeouts, and no work beyond what this event needs. It also loads
+  only Python's standard library and the pure scrubber: httpx, Pydantic and
+  asyncio each take most of a second to load, and the agent waits on every
+  prompt. That's why it sends with urllib, not api_client.py, and why `relay`
+  starts at entry.py, which comes straight here for `relay hook`.
+- Quiet: stdout goes into the agent's context, so it prints only what the agent
+  should read (nothing yet; briefings and file notes come in step E).
+- Never fails the agent: every error is caught and the exit code is always 0.
+  (Exit code 2 would block the person's prompt in Claude Code.)
+
+Offline: everything to send is first saved as an outbox file in .relay/, then
+sent oldest first. Whatever can't be sent stays there and goes out on the next
+hook. Resending is safe: the server stores each client_id once, and edits and
+"finished" change nothing the second time.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import sys
+import time
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+from urllib import error, request
+
+from relay_core.scrub import scrub
+
+STATE_DIR = ".relay"
+SETTINGS_FILE = "settings.json"  # daemon.SETTINGS_FILE: the folder's link to its project
+LOG_FILE = "hook.log"
+LOG_MAX = 64 * 1024  # bytes; then the log starts again (the old one is kept as hook.log.old)
+
+EVENTS = ("prompt", "edit", "stop")
+EDITED_BATCH = 50  # the server takes at most 50 files per request
+SEND_BUDGET = 2.5  # seconds: after this, leave the rest of the outbox for the next hook
+OUTBOX_MAX_AGE = 7 * 24 * 3600  # seconds: older unsent items are dropped
+TURN_MAX_AGE = 24 * 3600  # seconds: a turn file this old is a leftover (the agent never said "stop")
+ENV_FILE_LIMIT = 256 * 1024  # bytes: .env files bigger than this aren't read
+PROMPT_MAX = 4000  # = schemas.PROMPT_MAX (a test checks); not imported, because Pydantic is slow to load
+REQUEST_TIMEOUT = 3.0  # seconds, for each request
+
+
+# --- What every adapter produces ---
+
+@dataclass
+class HookInput:
+    conversation: str  # the agent's own id for this conversation, to find its current turn
+    folder: str | None = None  # where the agent says it's working
+    prompt: str | None = None  # prompt: what the person typed
+    files: list[str] = field(default_factory=list)  # edit: the files changed, as the agent gave them
+
+
+@dataclass
+class Outcome:
+    """What the hook found worth telling the agent. Empty for now; step E fills it."""
+
+    context: str = ""  # text for the model to read (a briefing, or a note about a file)
+
+
+@dataclass
+class Agent:
+    name: str  # as teammates see it; must match `relay mcp --agent`, because the server compares them
+    read: Callable[[str, dict], HookInput | None]  # (event, the agent's JSON) -> what happened, or None
+    reply: Callable[[str, Outcome], str]  # (event, outcome) -> what to print, in this agent's format
+
+
+# --- Claude Code (plan/relay_cli/hook_adapters.md) ---
+
+CLAUDE_EDIT_TOOLS = {"Edit", "Write", "MultiEdit"}
+
+
+def claude_code_read(event: str, data: dict) -> HookInput | None:
+    got = HookInput(conversation=_text(data.get("session_id")) or "default",
+                    folder=_text(data.get("cwd")) or os.environ.get("CLAUDE_PROJECT_DIR"))
+    if event == "prompt":
+        got.prompt = _text(data.get("prompt"))
+        return got if got.prompt else None
+    if event == "edit":
+        tool = data.get("tool_name")
+        given = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+        if tool in CLAUDE_EDIT_TOOLS:
+            got.files = [_text(given.get("file_path"))]
+        elif tool == "NotebookEdit":
+            got.files = [_text(given.get("notebook_path"))]
+        elif tool == "Bash":  # newer versions list the files a shell command changed
+            answer = data.get("tool_response") if isinstance(data.get("tool_response"), dict) else {}
+            diff = answer.get("bashEditDiff") if isinstance(answer.get("bashEditDiff"), dict) else {}
+            for key in ("changedFiles", "createdFiles", "deletedFiles"):
+                for item in diff.get(key) or []:
+                    got.files.append(_text(item.get("path") or item.get("file_path")) if isinstance(item, dict)
+                                     else _text(item))
+        got.files = [f for f in got.files if f]
+        return got if got.files else None
+    return got  # stop
+
+
+def claude_code_reply(event: str, outcome: Outcome) -> str:
+    if not outcome.context:
+        return ""
+    if event == "prompt":
+        return outcome.context  # plain text on the prompt hook goes into the model's context
+    if event == "edit":  # after an edit, only this JSON field reaches the model
+        return json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                                  "additionalContext": outcome.context}})
+    return ""  # stop: nothing
+
+
+AGENTS = {"claude-code": Agent("Claude Code", claude_code_read, claude_code_reply)}
+
+
+def find_agent(given: str) -> Agent | None:
+    """By key ("claude-code") or display name ("Claude Code"), any case."""
+    key = given.strip().lower()
+    return AGENTS.get(key) or next((a for a in AGENTS.values() if a.name.lower() == key), None)
+
+
+# --- The command ---
+
+def cli(args: list[str]) -> int:
+    """`relay hook EVENT --agent NAME`, from entry.py. Always exit code 0."""
+    event, agent, rest = "", "claude-code", list(args)
+    while rest:
+        word = rest.pop(0)
+        if word == "--agent" and rest:
+            agent = rest.pop(0)
+        elif word.startswith("--agent="):
+            agent = word.split("=", 1)[1]
+        elif not word.startswith("-") and not event:
+            event = word
+    printed = main(event, agent)
+    if printed:
+        sys.stdout.write(printed + "\n")
+        sys.stdout.flush()
+    return 0
+
+
+def main(event: str, agent: str, stdin: str | None = None, env: dict | None = None) -> str:
+    """Run one hook and return what to print. Never raises."""
+    root = None
+    try:
+        found = find_agent(agent)
+        if found is None or event not in EVENTS:
+            return ""  # an unknown agent or event: do nothing rather than break the agent
+        data = json.loads(sys.stdin.read() if stdin is None else stdin or "{}")
+        if not isinstance(data, dict):
+            return ""
+        got = found.read(event, data)
+        if got is None:
+            return ""
+        root = find_project(Path(got.folder) if got.folder else Path.cwd())
+        if root is None:
+            return ""  # not a Relay project: nothing to do
+        outcome = handle(root, event, found.name, got, env=env)
+        return found.reply(event, outcome)
+    except BaseException as e:  # noqa: BLE001  (never fail the agent, whatever went wrong)
+        if root is not None:
+            log(root, f"{event} --agent {agent}: {type(e).__name__}: {e}")
+        return ""
+
+
+def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None = None,
+           send: Callable | None = None, home: Path | None = None) -> Outcome:
+    """Record the event in the outbox, then send what can be sent."""
+    outcome = Outcome()
+    turn_name = _turn_file(got.conversation)
+    if event == "prompt":
+        _tidy_turns(root)
+        text = scrub(got.prompt, env_values(root) if env is None else env.values()).text
+        text = text.strip()[:PROMPT_MAX]
+        if not text:
+            return outcome
+        client_id = uuid.uuid4()
+        session = find_session(root, agent)
+        prompt = {"client_id": str(client_id), "agent": agent, "session_id": str(session) if session else None,
+                  "text": text, "sent_at": datetime.now(timezone.utc).isoformat()}
+        with locked(root, turn_name):
+            _save(root, turn_name, {"client_id": str(client_id), "started": time.time(), "edited": []})
+        queue(root, "prompt", client_id, prompt)
+    elif event == "edit":
+        files = unique_paths(project_path(root, f) for f in got.files)
+        if not files:
+            return outcome
+        # Several edit hooks can run at once (an agent editing files in parallel): the lock
+        # makes each read-and-update of the turn file wait for the one before it.
+        with locked(root, turn_name):
+            turn = _load(root, turn_name)
+            if not turn:
+                return outcome  # no prompt seen for this conversation (e.g. installed mid-turn)
+            done = set(turn.get("edited") or [])
+            first_time = [f for f in files if same_file(f) not in done]  # step E: a note about each of these
+            if first_time:
+                turn["edited"] = sorted(done | {same_file(f) for f in first_time})
+                _save(root, turn_name, turn)
+        client_id = uuid.UUID(turn["client_id"])
+        for start in range(0, len(files), EDITED_BATCH):
+            queue(root, "edited", client_id, {"files": files[start:start + EDITED_BATCH]})
+    else:  # stop
+        with locked(root, turn_name):
+            turn = _load(root, turn_name)
+            _state(root, turn_name).unlink(missing_ok=True)
+        if not turn:
+            return outcome
+        queue(root, "finished", uuid.UUID(turn["client_id"]), None)
+    send_outbox(root, send=send, home=home)
+    return outcome
+
+
+# --- Finding things on the laptop ---
+
+def find_project(start: Path) -> Path | None:
+    """The linked Relay folder holding `start` (it may be a subfolder), or None."""
+    try:
+        start = start.resolve()
+    except OSError:
+        return None
+    for folder in (start, *start.parents):
+        if (folder / STATE_DIR / SETTINGS_FILE).is_file():
+            return folder
+    return None
+
+
+def project_path(root: Path, path: str) -> str | None:
+    """A path as the project knows it, or None if it's outside the project or in .relay/.
+
+    One form, whatever the agent sent: from the project folder, with "/" ("src/app.py").
+    A file that exists keeps its real name's case, even if the agent wrote it differently
+    (Windows finds src\\auth.py for src/Auth.py, and resolve() gives back "Auth.py").
+    """
+    path = path.strip()
+    if not path:
+        return None
+    full = Path(path) if Path(path).is_absolute() else root / path
+    try:
+        inside = full.resolve().relative_to(root.resolve())
+    except (ValueError, OSError):
+        return None
+    if not inside.parts or same_file(inside.parts[0]) == same_file(STATE_DIR):
+        return None
+    return inside.as_posix()
+
+
+def env_values(root: Path) -> list[str]:
+    """Every value in the project's .env files, for scrub() to remove. Never sent anywhere."""
+    from dotenv import dotenv_values  # comes with pydantic-settings
+
+    values = []
+    for file in sorted(root.glob(".env*")):
+        try:
+            if file.is_file() and file.stat().st_size <= ENV_FILE_LIMIT:
+                values += [v for v in dotenv_values(file).values() if v]
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+    return values
+
+
+def same_file(path: str) -> str:
+    """The key for "is this the same file?": Windows ignores case (src/Auth.py is src/auth.py)."""
+    return path.casefold() if os.name == "nt" else path
+
+
+def unique_paths(paths) -> list[str]:
+    """Project paths, each file once (the first spelling wins), sorted."""
+    kept = {}
+    for p in paths:
+        if p:
+            kept.setdefault(same_file(p), p)
+    return sorted(kept.values())
+
+
+# --- Which Relay session: the note `relay mcp` leaves (plan/shared_context.md, "Prompts") ---
+# The hook and `relay mcp` are both started by the agent app, through small helper programs
+# (the `relay` launcher, a shell). Each walks up its parent processes, skipping those helpers;
+# the first real program it reaches is the agent. Same agent process, same session.
+
+WRAPPERS = {"relay", "cmd", "sh", "bash", "zsh", "fish", "dash", "powershell", "pwsh", "conhost", "uv", "uvx",
+            "env", "nohup", "timeout"}
+
+
+def write_session_note(root: Path, session_id: uuid.UUID, agent: str) -> None:
+    """`relay mcp` calls this when its session starts or is replaced."""
+    _save(root, _session_file(os.getpid()), {"pid": os.getpid(), "session_id": str(session_id), "agent": agent,
+                                             "agent_pid": agent_process()})
+
+
+def remove_session_note(root: Path) -> None:
+    """`relay mcp` calls this as it quits."""
+    _state(root, _session_file(os.getpid())).unlink(missing_ok=True)
+
+
+def find_session(root: Path, agent: str, me: int | None = None) -> uuid.UUID | None:
+    """The Relay session of the `relay mcp` started by the same agent process, or None.
+
+    None when there's no such note, or two or more (an app running several conversations
+    in one process): the server then guesses, and no link beats a wrong one.
+    """
+    from relay_cli.config import _pid_alive
+
+    mine = agent_process(me)
+    if mine is None:
+        return None
+    found = []
+    for file in (root / STATE_DIR).glob("mcp-*.json"):
+        try:
+            note = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(note, dict):
+            continue
+        if not _pid_alive(note.get("pid", -1)):
+            file.unlink(missing_ok=True)  # left by a relay mcp that crashed
+            continue
+        if note.get("agent_pid") == mine and str(note.get("agent", "")).lower() == agent.lower():
+            found.append(note.get("session_id"))
+    if len(found) != 1:
+        return None
+    try:
+        return uuid.UUID(found[0])
+    except (TypeError, ValueError):
+        return None
+
+
+def agent_process(me: int | None = None, processes: Callable[[int], tuple[int, str] | None] | None = None
+                  ) -> int | None:
+    """The process id of the first parent that isn't Python, the relay launcher or a shell."""
+    info = processes or process_info
+    current = me or os.getpid()
+    for _ in range(16):
+        mine = info(current)
+        if mine is None:
+            return None
+        parent = mine[0]
+        if parent <= 0 or parent == current:
+            return None
+        above = info(parent)
+        if above is None:
+            return None
+        if not _is_wrapper(above[1]):
+            return parent
+        current = parent
+    return None
+
+
+def _is_wrapper(name: str) -> bool:
+    name = name.lower().rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    name = name[:-4] if name.endswith(".exe") else name
+    return name.startswith("python") or name in WRAPPERS
+
+
+_windows_table: dict[int, tuple[int, str]] | None = None
+
+
+def process_info(pid: int) -> tuple[int, str] | None:
+    """(parent id, program name) of a running process, or None."""
+    global _windows_table
+    if os.name == "nt":
+        if _windows_table is None:
+            _windows_table = _windows_processes()
+        return _windows_table.get(pid)
+    stat = Path(f"/proc/{pid}/stat")
+    if stat.exists():  # Linux
+        try:
+            text = stat.read_text()
+            name = text[text.index("(") + 1:text.rindex(")")]
+            return int(text[text.rindex(")") + 2:].split()[1]), name
+        except (OSError, ValueError, IndexError):
+            return None
+    import subprocess  # macOS
+
+    try:
+        out = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True,
+                             timeout=2).stdout.strip()
+        parent, name = out.split(None, 1)
+        return int(parent), name
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _windows_processes() -> dict[int, tuple[int, str]]:
+    """Every process's (parent id, program name), from one Windows snapshot."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    kernel32.Process32FirstW.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
+    kernel32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if not snapshot or snapshot == wintypes.HANDLE(-1).value:
+        return {}
+    table = {}
+    try:
+        entry = Entry()
+        entry.dwSize = ctypes.sizeof(Entry)
+        more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            table[entry.th32ProcessID] = (entry.th32ParentProcessID, entry.szExeFile)
+            more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snapshot)
+    return table
+
+
+# --- The outbox: what's waiting to be sent ---
+
+def queue(root: Path, kind: str, client_id: uuid.UUID, body: dict | None) -> None:
+    """One file per item, so two hooks running at once (parallel edits) never overwrite each other."""
+    name = f"outbox-{time.time_ns():020d}-{secrets.token_hex(3)}.json"  # sorts oldest first
+    _save(root, name, {"kind": kind, "client_id": str(client_id), "body": body, "queued": time.time()})
+
+
+class Offline(Exception):
+    """Can't reach the server, or it's having trouble: keep the item and try next time."""
+
+
+class Stop(Exception):
+    """The server won't take anything right now (too many tries, or no access): keep it all."""
+
+
+def send_outbox(root: Path, send: Callable | None = None, home: Path | None = None) -> int:
+    """Send waiting items, oldest first, until done, offline, or out of time. How many were sent."""
+    items = sorted((root / STATE_DIR).glob("outbox-*.json"))
+    if not items:
+        return 0
+    if send is None:
+        link = read_link(root, home)
+        if link is None:
+            log(root, "Can't send prompts: this computer has no key for the project. Run `relay join` again.")
+            return 0
+        send = Sender(*link)
+    began, sent = time.monotonic(), 0
+    for file in items:
+        if time.monotonic() - began > SEND_BUDGET:
+            break
+        try:
+            item = json.loads(file.read_text(encoding="utf-8"))
+            kind, client_id = item["kind"], uuid.UUID(item["client_id"])
+        except FileNotFoundError:
+            continue  # another hook sent it a moment ago
+        except (OSError, ValueError, KeyError, TypeError):
+            file.unlink(missing_ok=True)
+            continue
+        if time.time() - item.get("queued", 0) > OUTBOX_MAX_AGE:
+            file.unlink(missing_ok=True)
+            continue
+        path = {"prompt": "/prompts", "edited": f"/prompts/{client_id}/edited",
+                "finished": f"/prompts/{client_id}/finished"}.get(kind)
+        try:
+            if path is None:
+                raise Refused(f"unknown outbox item {kind!r}")
+            send(path, item.get("body"))
+        except Offline:
+            break  # keep it, and everything after it, for next time
+        except Stop as e:
+            log(root, f"Can't send prompts: {e}")
+            break
+        except Refused as e:
+            log(root, f"Dropped a {kind} the server refused: {e}")  # it never will accept it
+        file.unlink(missing_ok=True)
+        sent += 1
+    return sent
+
+
+class Refused(Exception):
+    """The server said no to this item, for good."""
+
+
+class Sender:
+    """POSTs to the project's prompt routes with the standard library (see the module docstring)."""
+
+    def __init__(self, server_url: str, token: str, project_id: str, timeout: float = REQUEST_TIMEOUT):
+        self.base = f"{server_url}/projects/{project_id}"
+        self.token = token
+        self.timeout = timeout
+        # Redirects aren't followed: a redirect could send the token somewhere else.
+        self.opener = request.build_opener(_NoRedirects)
+
+    def __call__(self, path: str, body: dict | None) -> None:
+        data = json.dumps(body).encode("utf-8") if body is not None else b""
+        headers = {"Authorization": f"Bearer {self.token}"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        try:
+            with self.opener.open(request.Request(self.base + path, data=data, headers=headers, method="POST"),
+                                  timeout=self.timeout):
+                return
+        except error.HTTPError as e:
+            reason = _reason(e)
+            if e.code >= 500:
+                raise Offline() from None
+            if e.code in (401, 403, 429):
+                raise Stop(f"{reason} ({e.code})") from None
+            raise Refused(f"{reason} ({e.code})") from None
+        except (error.URLError, OSError, TimeoutError) as e:  # can't connect, timed out, dropped
+            raise Offline() from e
+
+
+class _NoRedirects(request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # urllib then raises HTTPError with the 3xx code
+
+
+def _reason(e) -> str:
+    try:
+        detail = json.loads(e.read()).get("detail")
+    except (ValueError, AttributeError, OSError):
+        detail = None
+    return detail if isinstance(detail, str) else "The server refused it."
+
+
+def read_link(root: Path, home: Path | None = None) -> tuple[str, str, str] | None:
+    """(server URL, token, project id) for this folder, like daemon.read_link without its slow imports."""
+    from relay_cli import config
+
+    settings = config.load(root, SETTINGS_FILE, {})
+    project_id = settings.get("project_id")
+    if not project_id:
+        return None
+    if home is None:
+        home = Path(os.environ["RELAY_HOME"]) if os.environ.get("RELAY_HOME") else Path.home()
+    found = config.load_token(project_id, home=home)
+    if found is None:
+        return None
+    return found[0], found[1], project_id
+
+
+# --- Small helpers ---
+
+LOCK_WAIT = 2.0  # seconds to wait for another hook's lock before going ahead anyway
+LOCK_STALE = 10.0  # seconds: a lock this old was left by a hook that was killed
+
+
+@contextmanager
+def locked(root: Path, name: str):
+    """Only one hook at a time inside, for the state file `name`.
+
+    The lock is a file made with O_EXCL: creating it fails if it already exists, on every
+    system, so only one hook can hold it. A hook never waits long: the agent is waiting too.
+    """
+    path = _state(root, name + ".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deadline, held = time.monotonic() + LOCK_WAIT, False
+    while not held:
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            held = True
+        except (FileExistsError, PermissionError):  # Windows: PermissionError while it's being deleted
+            try:
+                if time.time() - path.stat().st_mtime > LOCK_STALE:
+                    path.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                continue  # it was just released: try again at once
+            if time.monotonic() > deadline:
+                log(root, f"Went ahead without the lock on {name}: another hook held it too long")
+                break
+            time.sleep(0.01)
+    try:
+        yield
+    finally:
+        if held:
+            path.unlink(missing_ok=True)
+
+
+def log(root: Path, text: str) -> None:
+    """A line in .relay/hook.log: hooks can't print errors (the agent would read them)."""
+    try:
+        path = _state(root, LOG_FILE)
+        if path.exists() and path.stat().st_size > LOG_MAX:
+            path.replace(path.with_name(LOG_FILE + ".old"))
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"{datetime.now().isoformat(timespec='seconds')} {text}\n")
+    except OSError:
+        pass
+
+
+def _turn_file(conversation: str) -> str:
+    return "turn-" + (re.sub(r"[^A-Za-z0-9_-]", "_", conversation)[:80] or "default") + ".json"
+
+
+def _session_file(pid: int) -> str:
+    return f"mcp-{pid}.json"
+
+
+def _tidy_turns(root: Path) -> None:
+    for file in (root / STATE_DIR).glob("turn-*.json"):
+        try:
+            if time.time() - file.stat().st_mtime > TURN_MAX_AGE:
+                file.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+def _state(root: Path, name: str) -> Path:
+    return root / STATE_DIR / name
+
+
+def _load(root: Path, name: str) -> dict | None:
+    try:
+        data = json.loads(_state(root, name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _save(root: Path, name: str, data: dict) -> None:
+    from relay_cli.files import write_atomic
+
+    write_atomic(root, _state(root, name), (json.dumps(data, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def _text(value) -> str:
+    return value if isinstance(value, str) else ""

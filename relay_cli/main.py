@@ -135,6 +135,17 @@ def mcp(folder: Path = FOLDER,
         _fail(reason)
 
 
+@app.command(context_settings={"ignore_unknown_options": True, "allow_extra_args": True})
+def hook(event: str = typer.Argument("", help="prompt, edit or stop."),
+         agent: str = typer.Option("claude-code", "--agent", help="Which agent runs this hook (claude-code).")) -> None:
+    """Records each prompt, file edit and turn end for the team. The agent runs this, not you."""
+    from relay_cli import hooks  # here, not at the top: the agent waits for this, so load little
+
+    printed = hooks.main(event, agent)  # never raises: a hook must never fail the agent
+    if printed:
+        typer.echo(printed)
+
+
 @app.command("app")
 def open_app(no_browser: bool = typer.Option(False, "--no-browser", help="Print the link instead of opening it.")) -> None:
     """Open Relay in your browser: make, join and sync projects without the terminal."""

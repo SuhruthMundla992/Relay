@@ -1,6 +1,6 @@
 # offline_queue.py
 
-**Status:** MVP (simple version).
+**Status:** Not built. File saves made while offline are already kept by the sync engine (`.relay/queue.json`); prompts sent while offline wait in `relay hook`'s outbox (`hooks.md`). Kept in case coalescing is needed later.
 
 ## What it is
 When the network is down, saves wait here instead of being lost. When the connection returns, they're published in order.

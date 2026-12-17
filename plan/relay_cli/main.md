@@ -3,7 +3,7 @@
 **Status:** MVP. The first commands are written and tested (`tests/test_commands.py`). The rest of the table below isn't built.
 
 ## What it is
-The CLI's **entry point** (where the program starts): it defines every `relay ...` command. `pyproject.toml` points the `relay` command at the `app` object in this file.
+The CLI's commands: it defines every `relay ...` command. The `relay` command itself starts at `relay_cli/entry.py` (set in `pyproject.toml`): `relay hook` goes straight to `hooks.py` without loading this file, because the agent waits for it on every prompt and loading Typer, httpx and Pydantic takes over a second; every other command runs the `app` object here. (Changing the entry point needs `pip install -e .` again.)
 
 ## Commands
 | Command | What it does | MVP? |
@@ -15,7 +15,7 @@ The CLI's **entry point** (where the program starts): it defines every `relay ..
 | `relay status` | Show mode, connection and pending changes | Yes |
 | `relay mcp` | Run the MCP server (your agent launches this) | Yes |
 | `relay connect claude` | Add Relay's MCP server and prompt hook to the project's Claude Code settings (shows the change and asks first) | Yes |
-| `relay hook prompt` | Run by the agent's hook on every prompt: share it and print the briefing (see `hooks.md`) | Yes |
+| `relay hook prompt/edit/stop --agent <name>` | Run by the agent's hooks: records each prompt, the files it edited and the end of the turn (see `hooks.md`). Written Dec 17, 2026; the briefing comes in step E | Yes |
 | `relay feed on/off` | Share your prompts with the project, or stop | Yes |
 | `relay mode live/review/manual` | Switch sync mode | Later (the MVP is live mode only) |
 | `relay pull` / `relay publish` | Bring in Incoming changes / publish your drafts | Later |

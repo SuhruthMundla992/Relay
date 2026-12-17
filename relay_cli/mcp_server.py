@@ -24,7 +24,7 @@ from uuid import UUID
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from relay_cli import popup
+from relay_cli import hooks, popup
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused
 from relay_cli.daemon import read_link
 from relay_cli.sync_engine import Offline
@@ -103,6 +103,7 @@ class Relay:
                     await self.sleep(RETRY_WAITS[attempt])
                 continue
             self.session_id, self.heartbeat_every = started.session_id, started.heartbeat_every
+            self._leave_note()
             return
         raise CantStart("Can't reach the Relay server, so your agent isn't connected to Relay.")
 
@@ -140,6 +141,9 @@ class Relay:
         """The agent quit. One quick try; if it fails, the board shows the session offline soon anyway."""
         if self.session_id is None:
             return
+        if self.folder is not None:
+            with suppress(OSError):
+                hooks.remove_session_note(self.folder)
         with suppress(Exception):
             await asyncio.wait_for(self.api.end_session(self.session_id), END_TIMEOUT)
 
@@ -149,7 +153,17 @@ class Relay:
                 return  # another call already replaced it
             started = await self.api.start_session(self.agent, self.doing)
             self.session_id, self.heartbeat_every = started.session_id, started.heartbeat_every
+            self._leave_note()
             log.info("Started a new session: the old one had ended")
+
+    def _leave_note(self) -> None:
+        """Tell `relay hook` (a separate program) which session is ours. See hooks.find_session."""
+        if self.folder is None:
+            return
+        try:
+            hooks.write_session_note(self.folder, self.session_id, self.agent)
+        except OSError as e:  # prompts then fall back to the server's guess
+            log.warning("Couldn't leave the session note for relay hook: %s", e)
 
     def _went_offline(self) -> None:
         if not self.offline:

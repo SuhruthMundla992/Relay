@@ -121,6 +121,7 @@ MAIN (the `relay mcp` command in main.py)
 - **Retries at launch: 3, then a pop-up and exit.** Mid-session it never exits: tools say "offline" and the heartbeat keeps trying, because Claude Code doesn't restart an MCP server that exited.
 - **Tool replies are short plain text,** written for a model to read, not JSON.
 - **The `agent` name is "Claude Code" for now.** Later it can come from the MCP `initialize` message (the client says who it is).
+- **A note for `relay hook` (Dec 17, 2026).** When its session starts or is replaced, `relay mcp` writes `.relay/mcp-<pid>.json` (session id, agent name, the agent process), and removes it as it quits, so the hook can tell which session a prompt belongs to. See `hooks.md`.
 
 ## Open questions
 - Should `get_board` also show this laptop's sync state (files waiting to be sent, from `.relay/queue.json`)? Proposed for later, with a daemon-written `.relay/activity.json`.

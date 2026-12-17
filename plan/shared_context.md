@@ -166,6 +166,21 @@ If the server can't be reached, the hook prints nothing and exits at once (the a
 
 **Still to check before building:** the hook runs as a separate program from `relay mcp`, so it must find which Relay session it belongs to (from what Claude Code passes to hooks).
 
+## Agents get the team's context without having to ask (decided Dec 17, 2026)
+`recall` is a tool the model *chooses* to call, so it can be skipped: when a task looks small, late in a long session, or when the model thinks it already knows. Hooks run whether the model likes it or not. So the context that matters is **pushed** to the agent at two moments, and `recall` stays for when the agent wants more (older notes, a note in full).
+
+1. **Before each prompt (mandatory where the agent allows it).** The prompt hook runs when the person presses Enter, before the model starts, and its briefing goes straight into the model's context. Can't be skipped in Claude Code, Codex and Gemini CLI. Antigravity CLI: not checked yet. Copilot and Cursor can't add context from their prompt hook, so there it's best effort (the `get_briefing` tool).
+2. **When the agent moves on to new files partway through (almost mandatory):**
+   - **the claim's answer** includes everything known about the claimed files (decisions, open tasks and questions, the latest results and facts however old, teammates working nearby with their plans). Skippable only if the agent skips claiming;
+   - **the first edit of each file in a turn** gets the same kind of note through the "after edit" hook (Claude Code, Codex, Gemini CLI, Copilot). Can't be skipped, but the model reads it just after that first edit, so it can fix things straight away. Later edits of the same file in that turn get nothing.
+   - Kept in reserve: refusing the first edit of a file, with the note as the reason, for a true "before". Costs one repeated edit, so only if testing shows agents often get that first edit wrong.
+
+**Change to the briefing:** it doesn't only carry what's *new*. It also includes **older context that matters for this prompt** (for the agent's claimed and recently edited files, and files the prompt names): a teammate's result from weeks ago is shown if it's about those files. Each item is shown once per session, so it isn't repeated.
+
+**Limits:** Relay can put the context in front of the model, not make it act on it. And without notes on the same files, related work in *different* files (login.py and auth.py) only shows as a one-line mention until topics and search by meaning exist (steps 3 and 7).
+
+Each agent's hook details: `plan/relay_cli/hook_adapters.md` ("Research: giving an agent a file's context when it edits that file").
+
 ## The tools agents get
 | Tool | What it does |
 | --- | --- |
