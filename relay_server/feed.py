@@ -1,1 +1,256 @@
-"""Shared prompt feed: stores prompts and builds each agent's briefing. See feed.md."""
+"""Prompts: every prompt a person sends their agent, and what it led to. See feed.md and
+plan/shared_context.md ("Prompts").
+
+The agent's hooks (relay hook, on the laptop) send three things:
+1. the prompt, as the person sends it (secrets already removed on the laptop);
+2. each file the agent edits during its turn;
+3. the end of the turn.
+
+What a prompt led to is stored as links, for the knowledge graph:
+- `edited`: files the agent's hook saw it edit;
+- `changed`: synced changes that came from it. Linked when the change is synced
+  (sync.py calls link_change), because the laptop syncs a moment after the edit,
+  often after the turn has ended. A change counts if it's by the same person, while
+  the prompt's turn is open (or just ended), to a file the agent edited or a file
+  its session has claimed (that catches files changed by shell commands);
+- `task`: tasks its session claimed files for during the turn;
+- `posted`: notes its session posted during the turn.
+
+"During the turn" uses the server's clock only: from when the prompt arrived
+(created_at) to when the end of the turn arrived (finished_at). Laptop clocks
+drift, so the laptop's sent_at is kept for showing, never for matching.
+
+Which session a prompt belongs to: the hook says, when it can find it ("matched").
+If not, the server looks at the person's online sessions of that agent: exactly
+one is a fair guess ("guessed"); two or more, and it records none rather than risk
+a wrong link ("none"). Prompts are kept either way.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+
+from relay_core.schemas import PROMPT_MAX, PromptEdited, PromptIn, PromptLinks, PromptSaved, PromptSharing
+from relay_server import claims, sessions
+from relay_server.auth import Member, project_member
+from relay_server.db import Database
+
+JUST_ENDED = timedelta(seconds=30)  # changes synced this soon after a turn ends still came from it
+OPEN_TURN_MAX = timedelta(hours=2)  # a turn that never said it ended stops collecting changes
+
+
+# --- Saving a prompt ---
+
+async def add(db: Database, member: Member, body: PromptIn) -> PromptSaved:
+    text = _text(body.text)
+    agent = " ".join(body.agent.split())
+    if not agent:
+        raise HTTPException(422, "Say which agent the prompt went to.")
+    async with db.transaction() as tx:
+        old = await _saved(tx, member, body.client_id)
+        if old is not None:
+            return old  # sent again (e.g. after being offline): it's already here
+        share = await tx.fetchval("SELECT share_prompts FROM members WHERE id = $1", member.id)
+        session_id, match = await _session(tx, member, body.session_id, agent)
+        await tx.execute(
+            """INSERT INTO prompts (project_id, client_id, member_id, session_id, session_match, agent, text, sent_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, least($8, now()))   -- a laptop clock ahead: now
+               ON CONFLICT (project_id, client_id) DO NOTHING""",
+            member.project_id, body.client_id, member.id, session_id, match, agent,
+            text if share else None, body.sent_at)
+        return await _saved(tx, member, body.client_id)
+
+
+async def _session(tx, member: Member, given: UUID | None, agent: str) -> tuple[UUID | None, str]:
+    if given is not None:
+        found = await tx.fetchval("SELECT id FROM sessions WHERE id = $1 AND project_id = $2 AND member_id = $3",
+                                  given, member.project_id, member.id)
+        if found is not None:
+            return found, "matched"
+    # The hook couldn't say: this person's online sessions of this agent.
+    candidates = await tx.fetch(
+        """SELECT id FROM sessions
+           WHERE project_id = $1 AND member_id = $2 AND lower(agent) = lower($3)
+             AND ended_at IS NULL AND last_seen > now() - $4::interval""",
+        member.project_id, member.id, agent, sessions.OFFLINE_AFTER)
+    if len(candidates) == 1:
+        return candidates[0]["id"], "guessed"
+    return None, "none"  # none, or more than one: no link beats a wrong one
+
+
+async def _saved(tx, member: Member, client_id: UUID) -> PromptSaved | None:
+    row = await tx.fetchrow("SELECT * FROM prompts WHERE project_id = $1 AND client_id = $2",
+                            member.project_id, client_id)
+    if row is None:
+        return None
+    if row["member_id"] != member.id:
+        raise HTTPException(409, "That prompt id is already used by someone else's prompt.")
+    return PromptSaved(prompt_id=row["id"], session_id=row["session_id"], session_match=row["session_match"],
+                       shared=row["text"] is not None)
+
+
+# --- What it led to ---
+
+async def edited(db: Database, member: Member, client_id: UUID, body: PromptEdited) -> PromptLinks:
+    files = claims._targets(body.files)
+    async with db.transaction() as tx:
+        prompt = await _prompt(tx, member, client_id)
+        await tx.execute(
+            """INSERT INTO prompt_links (project_id, prompt_id, kind, to_file)
+               SELECT $1, $2, 'edited', f FROM unnest($3::text[]) AS f ON CONFLICT DO NOTHING""",
+            member.project_id, prompt["id"], files)
+        await tx.execute("UPDATE prompts SET changed_files = true WHERE id = $1", prompt["id"])
+        await _link_synced(tx, prompt)  # in case the laptop synced it before the hook said so
+        return await _links(tx, prompt["id"])
+
+
+async def finished(db: Database, member: Member, client_id: UUID) -> PromptLinks:
+    async with db.transaction() as tx:
+        prompt = await _prompt(tx, member, client_id)
+        if prompt["finished_at"] is None:  # the first end counts; saying it twice changes nothing
+            prompt = await tx.fetchrow("UPDATE prompts SET finished_at = now() WHERE id = $1 RETURNING *",
+                                       prompt["id"])
+        await _link_synced(tx, prompt)
+        if prompt["session_id"] is not None:
+            # Tasks its session claimed files for during the turn.
+            await tx.execute(
+                """INSERT INTO prompt_links (project_id, prompt_id, kind, to_note)
+                   SELECT DISTINCT $1::uuid, $2::uuid, 'task', c.task_id FROM claims c
+                   WHERE c.session_id = $3 AND c.task_id IS NOT NULL
+                     AND greatest(c.claimed_at, c.renewed_at) BETWEEN $4 AND $5
+                   ON CONFLICT DO NOTHING""",
+                member.project_id, prompt["id"], prompt["session_id"], prompt["created_at"],
+                prompt["finished_at"] + JUST_ENDED)
+            # Notes its session posted during the turn.
+            await tx.execute(
+                """INSERT INTO prompt_links (project_id, prompt_id, kind, to_note)
+                   SELECT $1::uuid, $2::uuid, 'posted', n.id FROM notes n
+                   WHERE n.project_id = $1 AND n.session_id = $3 AND n.created_at BETWEEN $4 AND $5
+                   ON CONFLICT DO NOTHING""",
+                member.project_id, prompt["id"], prompt["session_id"], prompt["created_at"],
+                prompt["finished_at"] + JUST_ENDED)
+        return await _links(tx, prompt["id"])
+
+
+async def link_change(tx, project_id: UUID, version: int, path: str, author: UUID) -> None:
+    """A change was just synced (sync.py, in the same transaction): link it to the prompts of its
+    author whose turn is open (or just ended) and that edited the file or whose session claimed it."""
+    await tx.execute(
+        f"""WITH linked AS (
+                INSERT INTO prompt_links (project_id, prompt_id, kind, to_version)
+                SELECT p.project_id, p.id, 'changed', $2 FROM prompts p
+                WHERE {_OPEN_FOR_CHANGES}
+                ON CONFLICT DO NOTHING
+                RETURNING prompt_id)
+            UPDATE prompts SET changed_files = true WHERE id IN (SELECT prompt_id FROM linked)""",
+        project_id, version, path, author, JUST_ENDED, OPEN_TURN_MAX)
+
+
+# Prompt p (of project $1, by member $4) is collecting changes to path $3, synced now.
+_OPEN_FOR_CHANGES = """
+    p.project_id = $1 AND p.member_id = $4
+    AND p.created_at > now() - $6::interval
+    AND (p.finished_at IS NULL OR p.finished_at > now() - $5::interval)
+    AND (EXISTS (SELECT 1 FROM prompt_links e WHERE e.prompt_id = p.id AND e.kind = 'edited' AND e.to_file = $3)
+         OR EXISTS (SELECT 1 FROM claims c WHERE c.session_id = p.session_id AND c.target = $3
+                    AND (c.released_at IS NULL OR c.released_at >= p.created_at)))
+"""
+
+
+async def _link_synced(tx, prompt) -> None:
+    """Link changes already synced during this prompt's turn, to files it edited or its session claimed."""
+    end = prompt["finished_at"] + JUST_ENDED if prompt["finished_at"] else None
+    await tx.execute(
+        """WITH linked AS (
+               INSERT INTO prompt_links (project_id, prompt_id, kind, to_version)
+               SELECT ch.project_id, $2::uuid, 'changed', ch.version FROM changes ch
+               WHERE ch.project_id = $1 AND ch.author = $3 AND ch.created_at >= $4
+                 AND ($5::timestamptz IS NULL OR ch.created_at <= $5)
+                 AND (EXISTS (SELECT 1 FROM prompt_links e
+                              WHERE e.prompt_id = $2 AND e.kind = 'edited' AND e.to_file = ch.path)
+                      OR EXISTS (SELECT 1 FROM claims c WHERE c.session_id = $6 AND c.target = ch.path
+                                 AND c.claimed_at <= ch.created_at
+                                 AND (c.released_at IS NULL OR c.released_at >= ch.created_at)))
+               ON CONFLICT DO NOTHING
+               RETURNING prompt_id)
+           UPDATE prompts SET changed_files = true WHERE id IN (SELECT prompt_id FROM linked)""",
+        prompt["project_id"], prompt["id"], prompt["member_id"], prompt["created_at"], end, prompt["session_id"])
+
+
+async def _links(conn, prompt_id: UUID) -> PromptLinks:
+    rows = await conn.fetch(
+        """SELECT l.kind, l.to_file, l.to_version, n.number FROM prompt_links l
+           LEFT JOIN notes n ON n.id = l.to_note WHERE l.prompt_id = $1""", prompt_id)
+    changed = await conn.fetchval("SELECT changed_files FROM prompts WHERE id = $1", prompt_id)
+    pick = lambda kind, key: sorted(r[key] for r in rows if r["kind"] == kind)  # noqa: E731
+    return PromptLinks(changed_files=changed, edited=pick("edited", "to_file"), changes=pick("changed", "to_version"),
+                       tasks=pick("task", "number"), posted=pick("posted", "number"))
+
+
+async def _prompt(tx, member: Member, client_id: UUID):
+    row = await tx.fetchrow("SELECT * FROM prompts WHERE project_id = $1 AND client_id = $2 AND member_id = $3",
+                            member.project_id, client_id, member.id)
+    if row is None:
+        raise HTTPException(404, "No such prompt of yours in this project. Send the prompt first.")
+    return row
+
+
+# --- Sharing on or off, per person per project ---
+
+async def sharing(db: Database, member: Member) -> PromptSharing:
+    async with db.connection() as conn:
+        return PromptSharing(share=await conn.fetchval("SELECT share_prompts FROM members WHERE id = $1",
+                                                       member.id))
+
+
+async def change_sharing(db: Database, member: Member, body: PromptSharing) -> PromptSharing:
+    async with db.connection() as conn:
+        await conn.execute("UPDATE members SET share_prompts = $2 WHERE id = $1", member.id, body.share)
+    return body
+
+
+def _text(text: str) -> str:
+    text = text.strip()
+    if not text:
+        raise HTTPException(422, "The prompt is empty.")
+    if any(not c.isprintable() and c not in "\n\t" for c in text):
+        text = "".join(c if c.isprintable() or c in "\n\t" else " " for c in text)
+    return text if len(text) <= PROMPT_MAX else text[:PROMPT_MAX - 3].rstrip() + "..."
+
+
+# --- HTTP routes ---
+
+router = APIRouter()
+
+
+@router.post("/projects/{project_id}/prompts")
+async def add_route(project_id: UUID, body: PromptIn, request: Request,
+                    member: Member = Depends(project_member)) -> PromptSaved:
+    return await add(request.app.state.db, member, body)
+
+
+@router.post("/projects/{project_id}/prompts/{client_id}/edited")
+async def edited_route(project_id: UUID, client_id: UUID, body: PromptEdited, request: Request,
+                       member: Member = Depends(project_member)) -> PromptLinks:
+    return await edited(request.app.state.db, member, client_id, body)
+
+
+@router.post("/projects/{project_id}/prompts/{client_id}/finished")
+async def finished_route(project_id: UUID, client_id: UUID, request: Request,
+                         member: Member = Depends(project_member)) -> PromptLinks:
+    return await finished(request.app.state.db, member, client_id)
+
+
+@router.get("/projects/{project_id}/prompt-sharing")
+async def sharing_route(project_id: UUID, request: Request,
+                        member: Member = Depends(project_member)) -> PromptSharing:
+    return await sharing(request.app.state.db, member)
+
+
+@router.patch("/projects/{project_id}/prompt-sharing")
+async def change_sharing_route(project_id: UUID, body: PromptSharing, request: Request,
+                               member: Member = Depends(project_member)) -> PromptSharing:
+    return await change_sharing(request.app.state.db, member, body)

@@ -226,6 +226,8 @@ async def accept(tx, project_id, member, path, content, current, merged, summary
         """INSERT INTO changes (project_id, version, path, kind, hash, author, summary)
            VALUES ($1, $2, $3, $4, $5, $6, $7)""",
         project_id, version, path, kind, content_hash, member.id, summary)
+    from relay_server import feed  # here: feed.py imports claims.py, which imports this file
+    await feed.link_change(tx, project_id, version, path, member.id)  # which prompt led to it
     reply = Accepted(version=version, summary=summary, merged_content=content if merged else None)
     event = ChangePublished(version=version, path=path, kind=kind, content_hash=content_hash,
                             author=Person(name=member.name), summary=summary)

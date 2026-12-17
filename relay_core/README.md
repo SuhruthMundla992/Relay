@@ -16,5 +16,5 @@ Nothing here imports from `relay_server` or `relay_cli`. Those two import from h
 | `merge.py` | Three-way merge engine | MVP, build first |
 | `hashing.py` | Content fingerprints | MVP |
 | `ignore.py` | Sorts files: ignore, secret, text, binary, ask, too big | MVP |
-| `scrub.py` | Removes secrets from prompts before sharing | MVP |
+| `scrub.py` | Removes secrets from prompts before sharing | Written and tested |
 | `symbols.py` | Find functions and classes in code | Later |

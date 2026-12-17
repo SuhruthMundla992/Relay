@@ -552,6 +552,51 @@ class ProjectSettingsNow(Message):
     history_days: int
 
 
+# --- Prompts: every prompt a person sends their agent (plan/shared_context.md, "Prompts") ---
+
+PROMPT_MAX = 4000  # characters of a prompt kept (secrets removed on the laptop first)
+SessionMatch = Literal["matched", "guessed", "none"]
+
+
+class PromptIn(Message):
+    """POST /projects/{id}/prompts: the hook, as the person sends a prompt. Sending it again is safe."""
+
+    client_id: UUID  # made on the laptop, so a resent prompt (after being offline) is stored once
+    agent: str = Field(min_length=1, max_length=50)  # "Claude Code", "Cursor"...
+    session_id: UUID | None = None  # the hook's Relay session, if it could find it
+    text: str = Field(max_length=PROMPT_MAX * 5)  # the server keeps the first PROMPT_MAX characters
+    sent_at: datetime  # when the person sent it
+
+
+class PromptSaved(Message):
+    prompt_id: UUID
+    session_id: UUID | None  # the session it's linked to: None rather than a wrong guess
+    session_match: SessionMatch
+    shared: bool  # False: this person doesn't share prompt text in this project, so it was left out
+
+
+class PromptEdited(Message):
+    """POST /projects/{id}/prompts/{client_id}/edited: the agent edited these files."""
+
+    files: list[str] = Field(min_length=1, max_length=50)
+
+
+class PromptLinks(Message):
+    """What a prompt has led to so far."""
+
+    changed_files: bool
+    edited: list[str] = []  # files the agent edited
+    changes: list[int] = []  # synced versions
+    tasks: list[int] = []  # tasks it worked on (note numbers)
+    posted: list[int] = []  # notes posted during it
+
+
+class PromptSharing(Message):
+    """GET/PATCH /projects/{id}/prompt-sharing: does this person share their prompts' text here?"""
+
+    share: bool
+
+
 # --- Reading the unions from JSON ---
 # A union isn't a class, so it has no .model_validate_json(). These do the same job.
 
