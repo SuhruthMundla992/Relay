@@ -854,6 +854,24 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
             s.note(f"You chose {decided.choice} for {body.path}.")
         return {"choice": decided.choice}
 
+    @app.get("/api/projects/{project_id}/team")
+    async def team(project_id: str):
+        """Who's working in this project right now: agents, what they're doing, and the files they hold.
+
+        Asked only while the project's panel is open, so the page's frequent refresh stays on this computer.
+        """
+        _find(project_id)
+        login = config.load_token(project_id, home=relay_home())
+        if login is None:
+            raise Problem("This computer has no key for that project. Join it again.")
+
+        async def look():
+            async with ApiClient(login[0], login[1], UUID(project_id)) as api:
+                return await api.board()
+
+        found = await _ask(look())
+        return found.model_dump(mode="json")
+
     return app
 
 

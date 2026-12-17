@@ -234,6 +234,52 @@ def test_create_then_join_from_another_computer(server_url, tmp_path, monkeypatc
 
 
 @pytest.mark.real_db
+def test_working_now_shows_agents_their_tasks_and_files(server_url, tmp_path, monkeypatch):  # noqa: F811
+    import asyncio
+    from uuid import UUID
+
+    from relay_cli.api_client import ApiClient
+    from relay_core.schemas import PostNote
+
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    with client() as c:
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path)}).json()
+        nobody = c.get(f"/api/projects/{made['id']}/team")
+        assert nobody.status_code == 200 and nobody.json()["sessions"] == []
+
+        # An agent on this computer, using the project's key the way relay mcp does.
+        url, token = config.load_token(made["id"], home=tmp_path / "home")
+
+        async def agent_at_work():
+            async with ApiClient(url, token, UUID(made["id"])) as api:
+                session = await api.start_session("Claude Code", "Adding the login page")
+                task = await api.post_note(session.session_id, PostNote(
+                    kind="task", title="Login page", body="Add a login form that posts to /auth and shows errors."))
+                await api.claim(session.session_id, ["web/login.html"], task.number)
+                return task.number
+
+        number = asyncio.run(agent_at_work())
+        [agent] = c.get(f"/api/projects/{made['id']}/team").json()["sessions"]
+        assert agent["name"] == "Alex" and agent["agent"] == "Claude Code" and agent["online"]
+        assert agent["doing"] == "Adding the login page"
+        [held] = agent["claims"]
+        assert held["target"] == "web/login.html" and held["task"] == number and "login form" in held["intent"]
+        c.post(f"/api/projects/{made['id']}/stop", json={})
+
+
+def test_working_now_for_a_project_this_computer_doesnt_know_is_refused():
+    with client() as c:
+        r = c.get("/api/projects/00000000-0000-0000-0000-000000000000/team")
+    assert r.status_code == 400 and "doesn't know" in r.json()["error"]
+
+
+def test_working_now_needs_the_secret():
+    with client() as c:
+        r = c.get("/api/projects/00000000-0000-0000-0000-000000000000/team", headers={"X-Relay-Token": ""})
+    assert r.status_code == 403
+
+
+@pytest.mark.real_db
 def test_a_folder_you_already_have_becomes_the_project(server_url, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setenv("RELAY_SERVER", server_url)
     mine = tmp_path / "Somewhere" / "my code"

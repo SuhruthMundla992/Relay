@@ -111,6 +111,21 @@
   .log div { padding: 3px 0; display: flex; gap: 10px; }
   .log time { color: var(--muted); font-family: Consolas, monospace; flex: none; }
   .muted { color: var(--muted); }
+  /* Working now: agents in this project */
+  .agent { padding: 10px 0; }
+  .agent + .agent { border-top: 1px dashed var(--line); }
+  .agent .who { display: flex; align-items: center; gap: 8px; }
+  .agent .who b { font-weight: 600; }
+  .agent .who .when { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .agent .doing { margin: 4px 0 0 16px; }
+  .agent.away { opacity: .7; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+  .dot.off { background: #b0b6be; }
+  .held { margin: 6px 0 0 16px; padding-left: 10px; border-left: 2px solid var(--accent-soft); }
+  .held > div { padding: 3px 0; font-size: 13px; }
+  .held > div + div { margin-top: 6px; }
+  .held .target { font-family: Consolas, monospace; word-break: break-all; }
+  .held .plan { display: block; font-size: 12px; color: var(--muted); }
   .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #2b2f36; color: #fff; padding: 10px 18px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; }
   .toast.show { opacity: 1; }
   .locked { max-width: 520px; margin: 120px auto; text-align: center; color: var(--muted); }
@@ -561,6 +576,10 @@ function renderPanel() {
       </div>
     </div>
     <div class="section">
+      <h4>Working now</h4>
+      ${teamHtml(p.id)}
+    </div>
+    <div class="section">
       <h4>Share</h4>
       <div class="kv"><span class="grow">Join code: <span class="code">${esc(p.code)}</span></span>
         <button class="btn small" data-act="copy">Copy</button></div>
@@ -602,8 +621,66 @@ async function refresh() {
   catch (e) { if (!$("main").hidden) toast(e.message); }
 }
 
+// --- Working now: the agents in the open project, asked from the server only while its panel is open ---
+let team = { id: null, sessions: null, error: null };
+
+const TEAM_EVERY = 5000;
+const PLAN_SHOWN = 140;  // the plan under each file is cut here; the full plan is in its tooltip
+
+function ago(iso) {
+  const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  return `${h} h ${mins % 60} min`;
+}
+
+function teamHtml(projectId) {
+  if (team.id !== projectId || (team.sessions === null && !team.error)) return `<span class="muted">Looking…</span>`;
+  if (team.error) return `<span class="muted">Can't see who's working: ${esc(team.error)}</span>`;
+  if (!team.sessions.length) return `<span class="muted">No agents are working in this project right now.</span>`;
+  return team.sessions.map((s) => {
+    const when = s.online ? `for ${ago(s.started_at)}` : `not heard from for ${ago(s.last_seen)}`;
+    // Files claimed for the same task share its plan ("#14 Login page: ..."), so it's shown once under them.
+    const byPlan = new Map();
+    for (const c of s.claims) byPlan.set(c.intent, [...(byPlan.get(c.intent) || []), c.target]);
+    const held = byPlan.size ? `<div class="held">${[...byPlan].map(([intent, targets]) => {
+      const plan = intent.length > PLAN_SHOWN ? intent.slice(0, PLAN_SHOWN - 1) + "…" : intent;
+      return `<div>${targets.map((t) => t === "project:structure"
+          ? `<div>The project's layout (folders and frameworks)</div>`
+          : `<div class="target">${esc(t)}</div>`).join("")}
+        <span class="plan" title="${esc(intent)}">${esc(plan)}</span></div>`;
+    }).join("")}</div>` : "";
+    return `<div class="agent ${s.online ? "" : "away"}">
+      <div class="who"><span class="dot ${s.online ? "" : "off"}"></span><b>${esc(s.name)}</b>
+        <span class="muted">${esc(s.agent)}</span><span class="when">${esc(when)}</span></div>
+      <div class="doing">${s.doing ? esc(s.doing) : `<span class="muted">Hasn't said what it's doing.</span>`}</div>
+      ${held}
+    </div>`;
+  }).join("");
+}
+
+async function refreshTeam() {
+  const id = openId;
+  if (!id || document.hidden) return;
+  try {
+    const found = await call(`/api/projects/${encodeURIComponent(id)}/team`);
+    if (openId === id) team = { id, sessions: found.sessions, error: null };
+  } catch (e) {
+    if (openId === id) team = { id, sessions: null, error: e.message };
+  }
+  if (openId === id) renderPanel();
+}
+
+function openProject(id) {
+  if (team.id !== id) team = { id, sessions: null, error: null };
+  openId = id;
+  renderPanel();
+  refreshTeam();
+}
+
 // --- Project list and panel ---
-$("rows").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-id]"); if (tr) { openId = tr.dataset.id; renderPanel(); } });
+$("rows").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-id]"); if (tr) openProject(tr.dataset.id); });
 $("rows").addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.closest("tr[data-id]")?.click(); });
 $("search").addEventListener("input", render);
 $("pClose").addEventListener("click", () => { openId = null; $("panel").classList.remove("open"); });
@@ -737,7 +814,7 @@ if (params.has("signin")) {
   setTimeout(() => toast(said === "ok" ? "Signed in with Google" : said), 300);
 }
 if (params.toString()) history.replaceState(null, "", location.pathname);
-if (!TOKEN) lock(); else { refresh(); setInterval(refresh, 1500); }
+if (!TOKEN) lock(); else { refresh(); setInterval(refresh, 1500); setInterval(refreshTeam, TEAM_EVERY); }
 </script>
 </body>
 </html>

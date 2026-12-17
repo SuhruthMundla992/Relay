@@ -18,6 +18,7 @@ Relay without the terminal. `relay app` starts a small web server on **this comp
 | Keep mine / Take theirs | Decides a conflict on a paused file, like `relay resolve` |
 | Open | Opens the folder in File Explorer |
 | Remove from Relay | Stops syncing and forgets the project. The folder and its files stay |
+| Working now (in the project panel) | Shows the agents in the project: who, which agent, what it's doing, how long, and the files it holds with their task's plan (once per task). An agent not heard from lately is greyed. `GET /api/projects/{id}/team` asks the server's board with the project's key, only while the panel is open (every 5 s), so the page's 1.5 s refresh never reaches the server |
 
 - **Every folder syncs in this one program**, each as its own asyncio task, the way `tests/test_integration.py` runs three folders. When Relay opens, every known project starts syncing.
 - **`~/.relay/folders.json`** lists the projects linked from the app (id, name, code, folder). The token still lives only in `login.json`.
