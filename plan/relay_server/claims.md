@@ -31,6 +31,8 @@ Before claiming, the agent **posts a task** whose text is its plan: what it'll c
 
 Checked in the server for every client, and in the database (`claims_need_a_task`: new claims must have a task). Releasing needs none.
 
+**The answer carries the files' context (Dec 17, 2026):** a granted claim's `context` is what the team knows about the claimed files (decisions, open work, results and facts however old, teammates working in the same folders), from `briefing.for_files`. Each thing is shown once per session.
+
 **Lock order:** a claim may take its task, so it takes the claims lock, then the notes lock. `notes.py` never takes the claims lock, so the two can't deadlock.
 
 ## When something is taken

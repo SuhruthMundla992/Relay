@@ -21,3 +21,4 @@ A **migration** is a numbered SQL script that changes the database's structure: 
 | `007_claim_tasks.sql` | Every claim belongs to a task (the plan lives in the task), and old versions of a task's plan are kept. See `007_claim_tasks.md`. |
 | `008_fact_sources.sql` | Facts need a source, and a teammate's agent can confirm them. See `008_fact_sources.md`. |
 | `009_prompts.sql` | Every prompt a person sends their agent, and what it led to (files, changes, tasks, notes); per-person prompt sharing. See `009_prompts.md`. |
+| `010_briefings.sql` | What each agent session has already been shown in briefings, so nothing is shown twice. See `010_briefings.md`. |

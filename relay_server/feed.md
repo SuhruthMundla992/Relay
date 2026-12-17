@@ -1,6 +1,6 @@
 # feed.py
 
-**Status:** Prompts written and tested (Dec 17, 2026; `tests/test_feed.py`, needs `009_prompts.sql`). Briefings come next (milestone 4, step E).
+**Status:** Prompts written and tested (Dec 17, 2026; `tests/test_feed.py`, needs `009_prompts.sql`). Briefings: server side written (Dec 17, 2026; `briefing.py`, see `plan/relay_server/briefing.md`).
 
 ## Built so far: prompts and what they led to
 Every prompt is stored (plan/shared_context.md, "Prompts"), from any agent, through `relay hook`:
