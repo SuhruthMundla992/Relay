@@ -376,6 +376,7 @@ STRUCTURE = "project:structure"  # the project-wide claim for laying out folders
 PLAN_MIN = 20  # a task's plan, needed to claim files for it: at least a short sentence (tidied)...
 PLAN_MAX = 500  # ...and the most of it shown with a claim
 WHY_MIN = 20  # ideas and decisions must say why, in at least a short sentence (tidied)
+SOURCE_MIN = 10  # a fact's source: how we know it (a file and function, a test, a person, docs)
 
 
 class ClaimRequest(Message):
@@ -423,6 +424,7 @@ PostKind = Literal["task", "question", "idea", "decision", "fact"]  # results co
 DecisionMode = Literal["free", "mixed", "strict"]
 NoteAction = Literal[
     "take", "update", "finish", "drop",    # tasks (update: a new plan; the old one is kept)
+    "confirm",                             # facts: a different person's agent checked the source
     "answer",                              # questions
     "agree", "reject", "bump",             # ideas (bump: "this is big"); reject and bump work on decisions too
     "approve", "pin", "unpin",             # only when the agent's person said so
@@ -441,6 +443,7 @@ class PostNote(Message):
     size: Literal["small", "big"] | None = None  # ideas and decisions: big ones need a person's OK in mixed mode
     to: str | None = Field(default=None, max_length=50)  # a question for one person (their name)
     replaces: list[int] = Field(default=[], max_length=10)  # older decisions or facts this one takes over from
+    source: str | None = Field(default=None, max_length=1000)  # how we know it: required for facts
 
 
 class NoteAnswer(Message):
@@ -502,6 +505,7 @@ class NoteLine(Message):
     for_me: bool = False  # a question aimed at the asker's person
     answer: str | None = None  # questions: the answer, shortened
     result_of: int | None = None  # results: their task
+    confirmed_by: str | None = None  # facts: who confirmed it (None: unconfirmed)
     flags: list[FlagInfo] = []  # open flags only: settled ones are closed
 
 
@@ -527,6 +531,8 @@ class NoteFull(Message):
     hidden: bool = False
     edits: int = 0  # a task: how many times its plan changed (the old versions are kept)
     claimed: list[str] = []  # a task: the files claimed for it right now
+    source: str | None = None  # how we know it (facts always have one)
+    confirm_note: str | None = None  # what the confirmer checked
 
 
 class NotesFull(Message):

@@ -1,6 +1,6 @@
 # notes.py
 
-**Status:** Step 1 of the shared-context plan, written and tested (`tests/test_notes.py`, Dec 16, 2026). Needs `005_notes.sql`. The plan, in plain words, is `plan/shared_context.md`; this note is how the code does it.
+**Status:** Step 1 of the shared-context plan, written and tested (`tests/test_notes.py`, Dec 16, 2026). Needs `005_notes.sql` to `008_fact_sources.sql`. The plan, in plain words, is `plan/shared_context.md`; this note is how the code does it.
 
 ## Routes
 | Route | What |
@@ -23,6 +23,9 @@ Everything checks `project_member`; posting, responding and flagging also need t
 - **Tidying is a view:** finished tasks, agreed ideas and dropped tasks stay off the list (their result or decision speaks for them); questions show their answer. Nothing stored changes when reading.
 - **Related files:** a note about a folder covers its files; a note about no file, or about `project:structure`, is about everything.
 - **Claims:** posting about a file you've claimed renews the claim (the 20 idle minutes start over). Every claim is for a task (007): `update` gives a task a new plan (the old one is kept in `note_edits`; it renews the task's claims); `finish` and `drop` release the files claimed for the task. A task opened in full shows its claimed files and how many times its plan changed.
+
+## Facts are checked, not trusted (008)
+A fact needs a **source** (how we know it, at least 10 characters; checked in `relay mcp`, the server and the database). Any other note may give one. Facts start **unconfirmed**; `confirm` lets a different person's agent mark it checked (`confirmed_by`, with what they checked). A fact can be confirmed once, not by its author, and not once it's replaced or hidden. The list shows "UNCONFIRMED: check its source" or "confirmed by Sam"; the instructions tell agents to check unconfirmed facts before relying on them, then confirm or flag.
 
 ## Not yet (later steps in the plan)
 Topics, automatic links from synced changes, the "may be outdated" label, the blackboard on the board, briefings, summaries.

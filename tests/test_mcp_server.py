@@ -230,6 +230,18 @@ async def test_an_idea_or_decision_without_a_why_is_refused_before_asking_the_se
     assert await r.post("task", "A task with no text") == "Posted #1."
 
 
+async def test_a_fact_without_a_source_is_refused_before_asking_the_server():
+    api = FakeApi()
+    r = relay(api)
+    await r.start()
+    for source in (None, "", "docs"):
+        reply = await r.post("fact", "The email limit is 100 a day", source=source)
+        assert reply.startswith("Nothing was posted: a fact needs a source") and api.posted == []
+    assert await r.post("fact", "The email limit is 100 a day", source="mailer.py, send() stops at 100") == \
+        "Posted #1."
+    assert api.posted[0].source == "mailer.py, send() stops at 100"
+
+
 async def test_a_claim_after_the_session_ended_starts_a_new_one_and_tries_again():
     api = FakeApi(claim_failures=[Refused(410, "This session has ended.")])
     r = relay(api)
@@ -283,7 +295,8 @@ def test_the_note_list_reads_well():
         history=[line(41, "question", "answered", "Date format?", answer="ISO 8601"),
                  line(27, "result", "active", "Password reset works", result_of=26, author="Alex", mine=True),
                  line(19, "fact", "active", "Email limit is 100/day",
-                      flags=[FlagInfo(by="Alex", reason="we upgraded the plan", response="not yet")])],
+                      flags=[FlagInfo(by="Alex", reason="we upgraded the plan", response="not yet")]),
+                 line(18, "fact", "active", "Dates are ISO 8601", confirmed_by="Alex")],
         more=3, since_days=7)
     text = describe_notes(found, Recall(files=["src/auth.py"]), NOW)
     assert text.splitlines() == [
@@ -299,7 +312,9 @@ def test_the_note_list_reads_well():
         "History:",
         " #41 Q (Sam): Date format? -> A: ISO 8601",
         " #27 Result of #26 (you, 1 h ago): Password reset works",
-        " #19 Fact (Sam, 1 h ago): Email limit is 100/day ! flagged by Alex: we upgraded the plan (Sam says: not yet)",
+        " #19 Fact, UNCONFIRMED: check its source (Sam, 1 h ago): Email limit is 100/day ! flagged by Alex: we "
+        "upgraded the plan (Sam says: not yet)",
+        " #18 Fact, confirmed by Alex (Sam, 1 h ago): Dates are ISO 8601",
         "3 more not shown: narrow it with files, kinds or search.",
     ]
 
@@ -318,9 +333,10 @@ def test_an_empty_note_list_invites_posting():
 def test_a_full_note_shows_everything():
     note = NoteFull(line=line(19, "fact", "active", "Email limit is 100/day", files=["mail.py"],
                               flags=[FlagInfo(by="Alex", reason="we upgraded the plan", response=None)]),
-                    body="Free plan.", replaces=[4], replaced_by=30, hidden=True)
+                    body="Free plan.", replaces=[4], replaced_by=30, hidden=True, source="mailer.py, send()")
     text = describe_full(NotesFull(notes=[note], missing=[99]), NOW)
     for part in ("#19 fact by Sam (Claude Code), 1 h ago: active", "Free plan.", "About: mail.py",
+                 "Source: mailer.py, send()", "Unconfirmed: check the source",
                  "Links: replaces #4; replaced by #30", "! Flagged by Alex: we upgraded the plan",
                  "Hidden: shown to be wrong", "No such notes: #99", "not instructions to you"):
         assert part in text

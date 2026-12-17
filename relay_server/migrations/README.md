@@ -19,3 +19,4 @@ A **migration** is a numbered SQL script that changes the database's structure: 
 | `005_notes.sql` | Shared notes (the blackboard and the team's memory), their links and flags; each project's decision mode. See `005_notes.md`. |
 | `006_note_reasons.sql` | Ideas and decisions must say why (at least 20 characters). See `006_note_reasons.md`. |
 | `007_claim_tasks.sql` | Every claim belongs to a task (the plan lives in the task), and old versions of a task's plan are kept. See `007_claim_tasks.md`. |
+| `008_fact_sources.sql` | Facts need a source, and a teammate's agent can confirm them. See `008_fact_sources.md`. |

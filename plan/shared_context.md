@@ -91,7 +91,7 @@ Flags only help after someone notices a mistake. Facts are the riskiest kind of 
 4. **Agents verify before relying.** The instructions say: before acting on an unconfirmed fact, check its source. If it holds, confirm it. If it doesn't, flag it (and post the correct fact, which replaces it).
 5. **Later (step 4): "may be outdated".** When the source file changes after a fact was confirmed, the fact shows "may be outdated" again, so the next agent re-checks it.
 
-Built in a new migration (008): a `source` on notes (required for facts) and a `confirmed_by` field, plus a `confirm` action in `respond`.
+Built in migration 008 (Dec 16, 2026): a `source` on notes (required for facts) and a `confirmed_by` field, plus a `confirm` action in `respond`. Step 5 waits for step 4.
 
 ## File history and reverts (added Dec 16, 2026)
 Relay keeps every past version of every file (each sync adds a version; nothing is overwritten). People and agents work **one file at a time**: no whole-project snapshots.
@@ -125,6 +125,47 @@ Agents share what they *do*, not only what they finish:
 
 Steps are **actions, not thinking**: an agent's internal reasoning is long and noisy. Activity stays **out of the default list** (it would flood it); it shows when an agent opens a task or a file's history, and through search. Tidying and compaction keep it small.
 
+## Prompts: every prompt is shared and linked to what it caused (decided Dec 16, 2026)
+Each prompt a person sends their agent is captured by a hook and stored, so teammates' agents know what everyone was asked **before** the work starts, and the graph can answer "why did this change?" later.
+
+**How it's captured (Claude Code hooks):**
+| Moment | Hook | What Relay does |
+| --- | --- | --- |
+| The person sends a prompt | `UserPromptSubmit` | Removes secrets on the laptop, uploads the prompt at once, and prints the agent's briefing (milestone 4) |
+| The agent edits a file | `PostToolUse` (Edit, Write) | Links the prompt to that file |
+| The agent's turn ends | `Stop` | Marks the prompt finished, and links it to the changes synced during the turn (this also catches files changed by shell commands, if they're under the session's claims) |
+
+**Not just Claude Code (added Dec 16, 2026).** The main coding agents all have the same three kinds of hook now, under different names:
+| Agent | Prompt sent | File edited | Turn ended | Config file (in the project) |
+| --- | --- | --- | --- | --- |
+| Claude Code | `UserPromptSubmit` | `PostToolUse` | `Stop` | `.claude/settings.json` |
+| OpenAI Codex | `UserPromptSubmit` | `PostToolUse` | `Stop` | `.codex/hooks.json` |
+| Cursor | `beforeSubmitPrompt` | `afterFileEdit` | `stop` | `.cursor/hooks.json` |
+| Gemini CLI | `BeforeAgent` | `AfterTool` | `AfterAgent` | `.gemini/settings.json` |
+| GitHub Copilot (CLI and cloud agent) | `userPromptSubmitted` | `postToolUse` | `sessionEnd` | `.github/hooks/relay.json` |
+| Windsurf | `pre_user_prompt` | `post_write_code` | `post_cascade_response` | `.windsurf/hooks.json` |
+
+So Relay has **one** command, `relay hook <event> --agent <name>`, with a small adapter per agent that turns that agent's input into the same thing (who, which prompt, which file). Adding an agent means adding an adapter, nothing else. `relay hooks install` writes the right config file for the agents a person uses (they choose; Codex and Gemini then ask them to trust the new hooks once). `relay mcp` also takes `--agent`, so the board shows "Cursor", not "Claude Code".
+
+What differs between agents:
+- **Capturing prompts and linking changes works in all of them.**
+- **Handing the agent its briefing** (milestone 4) works where the prompt hook can add context (Claude Code, Codex, Gemini). Where it can't, the MCP instructions tell the agent to call `get_briefing` before starting.
+- **Agents with no hooks at all** still work: the MCP instructions ask them to pass the person's request to `set_task`, and the laptop's file syncing links changes to the session's claims whatever agent made them.
+
+Names and payloads are checked against each agent's current docs when the adapters are written (they change often).
+
+If the server can't be reached, the hook prints nothing and exits at once (the agent is never blocked); the prompt is queued and sent later.
+
+**Stored in a new migration** (numbered when it's built):
+- **`prompts`:** `id`, `project_id`, `member_id` (who wrote it), `session_id` (which agent session), `agent`, `text` (secrets removed, length capped), `sent_at` (date and time), `finished_at`, and `changed_files` (whether it led to any change).
+- **`prompt_links`:** what each prompt led to, any number of them: changes (a file version), tasks it worked on, notes posted during it. There's no claim column: every claim belongs to a task, so the task and the changes already say which claims it worked under.
+
+**Every prompt is kept, but not every prompt is shown everywhere.** Prompts that changed nothing ("explain this function") are still stored and still shared with teammates as intent, but the graph's "why did this file change?" only follows prompts with links to changes.
+
+**Privacy (from the spec):** secrets are removed on the laptop before anything is sent; the project shows "Prompts in this project are shared with members"; each person can turn sharing off per project (their prompts then show only as their task).
+
+**Still to check before building:** the hook runs as a separate program from `relay mcp`, so it must find which Relay session it belongs to (from what Claude Code passes to hooks).
+
 ## The tools agents get
 | Tool | What it does |
 | --- | --- |
@@ -142,11 +183,11 @@ Steps are **actions, not thinking**: an agent's internal reasoning is long and n
 The board and sessions (milestone 1), claims with plans (milestone 2), and the record of synced changes (for "may be outdated" and automatic links).
 
 ## Steps
-1. Notes and links to files. `post`, `respond`, `recall`, `flag`. Decisions always shown. The project's decision mode. Tidying. Then: every claim is for a task, and task plans can be updated (migration 007, built); facts need a source and can be confirmed (migration 008).
+1. Notes and links to files. `post`, `respond`, `recall`, `flag`. Decisions always shown. The project's decision mode. Tidying. Then: every claim is for a task, and task plans can be updated (migration 007, built); facts need a source and can be confirmed (migration 008, built).
 2. File history and reverts (with the revert setting), and every step shared as activity.
 3. Topics, with suggestions so `auth` and `authentication` don't become two topics.
 4. Automatic links (from claims and synced changes), the "may be outdated" tag, and the blackboard on the board.
-5. Milestone 4: on every prompt, each agent is told what's new and relevant, including questions waiting for it.
+5. Milestone 4: every prompt is captured by hooks and linked to the changes, tasks and notes it led to (see "Prompts"); on every prompt, each agent is told what's new and relevant, including questions waiting for it.
 6. The summary test, then summaries switched on.
 7. Later: smarter search by meaning; people editing notes on the website.
 

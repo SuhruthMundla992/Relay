@@ -79,11 +79,14 @@ async def start(w, who):
 
 
 WHY = "It keeps every agent on the same page about this."
+SOURCE = "tests/test_notes.py, by construction"
 
 
 async def post(w, who, session_id, kind, title, **more):
     if kind in ("idea", "decision"):
         more.setdefault("body", WHY)  # ideas and decisions must say why (migration 006)
+    if kind == "fact":
+        more.setdefault("source", SOURCE)  # facts need a source (migration 008)
     return await notes.post(w.db, who, session_id, PostNote(kind=kind, title=title, **more))
 
 
@@ -427,6 +430,63 @@ async def test_writing_about_a_claimed_file_keeps_the_claim_in_use(w):
     theirs = await post(w, w.sam, w.s, "task", "Login typo", body="fix a typo in the login error message")
     reply = await claims.claim(w.db, w.sam, w.s, ClaimRequest(targets=["src/auth.py"], task=theirs.number))
     assert not reply.granted
+
+
+@real_db
+async def test_a_fact_needs_a_source(w):
+    for source in (None, "", "   ", "the docs"):
+        detail = await refused(post(w, w.alex, w.a, "fact", "Email limit is 100 a day", source=source), 422)
+        assert "source" in detail
+    reply = await post(w, w.alex, w.a, "fact", "Email limit is 100 a day", source="  mailer.py,\n send() stops at 100 ")
+    assert "unconfirmed" in reply.message
+    note = await full(w, reply.number)
+    assert note.source == "mailer.py, send() stops at 100" and note.line.confirmed_by is None
+    # Other kinds may give a source too, but needn't.
+    task = await post(w, w.alex, w.a, "task", "Raise the limit", source="Resend pricing page")
+    assert (await full(w, task.number)).source == "Resend pricing page"
+
+
+@real_db
+async def test_the_database_refuses_a_fact_without_a_source(w):
+    with pytest.raises(Exception, match="facts_need_a_source"):
+        await w.val("""INSERT INTO notes (project_id, number, kind, status, title, author, agent)
+                       VALUES ($1, 1, 'fact', 'active', 'No source', $2, 'Claude Code') RETURNING id""",
+                    w.id, w.alex.id)
+
+
+@real_db
+async def test_a_teammate_confirms_a_fact_once(w):
+    fact = await post(w, w.alex, w.a, "fact", "Dates are ISO 8601", source="api/dates.py, to_iso()")
+    assert "different person" in await refused(act(w, w.alex, w.a, fact.number, "confirm"), 409)
+
+    reply = await act(w, w.sam, w.s, fact.number, "confirm", "read to_iso(): it returns isoformat()")
+    assert "confirmed" in reply.message
+    note = await full(w, fact.number)
+    assert note.line.confirmed_by == "Sam" and note.confirm_note == "read to_iso(): it returns isoformat()"
+    [line] = [n for n in (await notes.recall(w.db, w.alex, Recall())).history if n.number == fact.number]
+    assert line.confirmed_by == "Sam"
+
+    assert "already confirmed by Sam" in await refused(act(w, w.sam, w.s, fact.number, "confirm"), 409)
+
+
+@real_db
+async def test_only_current_facts_can_be_confirmed(w):
+    task = await post(w, w.alex, w.a, "task", "A task")
+    await refused(act(w, w.sam, w.s, task.number, "confirm"), 409)
+    old = await post(w, w.alex, w.a, "fact", "Limit is 100", source="mailer.py, send()")
+    new = await post(w, w.alex, w.a, "fact", "Limit is 1000", source="Resend upgrade email", replaces=[old.number])
+    assert f"replaced by #{new.number}" in await refused(act(w, w.sam, w.s, old.number, "confirm"), 409)
+    await w.val("UPDATE notes SET hidden_at = now() WHERE project_id = $1 AND number = $2 RETURNING 1",
+                w.id, new.number)
+    await refused(act(w, w.sam, w.s, new.number, "confirm"), 409)  # hidden as wrong
+
+
+@real_db
+async def test_the_database_refuses_self_confirmation(w):
+    fact = await post(w, w.alex, w.a, "fact", "Dates are ISO 8601")
+    with pytest.raises(Exception, match="not_confirmed_by_its_author"):
+        await w.val("UPDATE notes SET confirmed_by = author, confirmed_at = now() "
+                    "WHERE project_id = $1 AND number = $2 RETURNING 1", w.id, fact.number)
 
 
 @real_db

@@ -25,6 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from relay_core.schemas import (
     PLAN_MIN,
+    SOURCE_MIN,
     STRUCTURE,
     WHY_MIN,
     FlagInfo,
@@ -67,6 +68,13 @@ async def post(db: Database, member: Member, session_id: UUID, body: PostNote) -
     if body.size is not None and body.kind not in ("idea", "decision"):
         raise HTTPException(422, "Only ideas and decisions have a size.")
     size = (body.size or "small") if body.kind in ("idea", "decision") else None
+    source = " ".join((body.source or "").split()) or None
+    if source is not None and len(source) > 500:
+        raise HTTPException(422, "Keep the source short: at most 500 characters.")
+    if body.kind == "fact" and len(source or "") < SOURCE_MIN:
+        raise HTTPException(422, "A fact needs a source: how we know it, so teammates' agents can check it. "
+                                 "A file and function ('mailer.py, send() stops at 100'), a test or command "
+                                 "output, a person ('Sam said so'), or docs (a link or name).")
     if body.kind in ("idea", "decision") and len(" ".join(text.split())) < WHY_MIN:
         raise HTTPException(422, f"An {body.kind} needs a why: at least {WHY_MIN} characters in its text on the "
                                  "problem it solves or the trade-off made, so teammates' agents can judge it and "
@@ -80,7 +88,7 @@ async def post(db: Database, member: Member, session_id: UUID, body: PostNote) -
         old = [await _replaceable(tx, member.project_id, n, body.kind) for n in dict.fromkeys(body.replaces)]
         status = _first_status(body.kind, mode, size)
         number, note_id = await _insert(tx, member, session_id, agent, body.kind, status, title, text, size,
-                                        to_member=to_member)
+                                        to_member=to_member, source=source)
         await _link_files(tx, member.project_id, note_id, files)
         for old_id in old:
             await _link(tx, member.project_id, note_id, "replaces", old_id)
@@ -89,6 +97,8 @@ async def post(db: Database, member: Member, session_id: UUID, body: PostNote) -
         await _renew_claims(tx, session_id, files)
 
     message = f"Posted #{number}."
+    if body.kind == "fact":
+        message += " It shows as unconfirmed until a teammate's agent checks the source and confirms it."
     if status == "waiting":
         message += (f" It's a {size} decision and this project's decision mode is {mode}, so it waits for a "
                     "person's OK. Tell your person.")
@@ -272,6 +282,23 @@ async def _approve(tx, member, session_id, agent, note, text, body) -> NoteAnswe
                       message=f"#{note['number']} is approved: it's now a decision the whole team follows.")
 
 
+async def _confirm(tx, member, session_id, agent, note, text, body) -> NoteAnswer:
+    """A different person's agent checked the fact's source, and it holds."""
+    _kind(note, "fact", "confirm")
+    if note["replaced_by"] is not None:
+        newer = await tx.fetchval("SELECT number FROM notes WHERE id = $1", note["replaced_by"])
+        raise HTTPException(409, f"#{note['number']} was replaced by #{newer}: check and confirm that one.")
+    if note["author"] == member.id:
+        raise HTTPException(409, "You can't confirm your own fact: a different person's agent has to check it.")
+    if note["confirmed_by"] is not None:
+        who = await _name(tx, note["confirmed_by"])
+        raise HTTPException(409, f"#{note['number']} is already confirmed by {who}'s agent.")
+    await tx.execute("UPDATE notes SET confirmed_by = $2, confirmed_at = now(), confirm_note = nullif($3, ''), "
+                     "updated_at = now() WHERE id = $1", note["id"], member.id, _short(" ".join(text.split()), 500))
+    return NoteAnswer(number=note["number"], status=note["status"],
+                      message=f"#{note['number']} is confirmed: teammates' agents see it was checked.")
+
+
 async def _pin(tx, member, session_id, agent, note, text, body) -> NoteAnswer:
     pinned = body.action == "pin"
     await tx.execute("UPDATE notes SET pinned_by = $2 WHERE id = $1", note["id"], member.id if pinned else None)
@@ -317,7 +344,7 @@ async def _dismiss_flag(tx, member, session_id, agent, note, text, body) -> Note
 
 _ACTIONS = {
     "take": _take, "update": _update, "finish": _finish, "drop": _drop, "answer": _answer,
-    "agree": _agree, "reject": _reject, "bump": _bump, "approve": _approve, "pin": _pin, "unpin": _pin,
+    "confirm": _confirm, "agree": _agree, "reject": _reject, "bump": _bump, "approve": _approve, "pin": _pin, "unpin": _pin,
     "agree_flag": _agree_flag, "disagree_flag": _disagree_flag,
     "uphold_flag": _uphold_flag, "dismiss_flag": _dismiss_flag,
 }
@@ -359,7 +386,7 @@ async def flag(db: Database, member: Member, session_id: UUID, number: int, body
 # --- Recall: the short list, or chosen notes in full ---
 
 LIST_SQL = """
-SELECT n.*, a.name AS author_name, t.name AS taken_name, tm.name AS to_name,
+SELECT n.*, a.name AS author_name, t.name AS taken_name, tm.name AS to_name, cm.name AS confirmed_name,
        (SELECT array_agg(l.to_file ORDER BY l.to_file) FROM note_links l
          WHERE l.note_id = n.id AND l.kind = 'about') AS files,
        (SELECT r.number FROM note_links l JOIN notes r ON r.id = l.to_note
@@ -372,6 +399,7 @@ FROM notes n
 JOIN members a ON a.id = n.author
 LEFT JOIN members t ON t.id = n.taken_by
 LEFT JOIN members tm ON tm.id = n.to_member
+LEFT JOIN members cm ON cm.id = n.confirmed_by
 WHERE n.project_id = $1
 """
 
@@ -444,7 +472,8 @@ async def _full(conn, member: Member, numbers: list[int]) -> NotesFull:
             became=next((x["number"] for x in links if x["kind"] == "became"), None),
             results=[x["number"] for x in results], hidden=r["hidden_at"] is not None,
             edits=await conn.fetchval("SELECT count(*) FROM note_edits WHERE note_id = $1", r["id"]),
-            claimed=await claims.claimed_for_task(conn, r["id"]) if r["kind"] == "task" else []))
+            claimed=await claims.claimed_for_task(conn, r["id"]) if r["kind"] == "task" else [],
+            source=r["source"], confirm_note=r["confirm_note"]))
     seen = {n.line.number for n in found}
     return NotesFull(notes=found, missing=[n for n in numbers if n not in seen])
 
@@ -458,7 +487,7 @@ def _line_of(r, member: Member, preview: bool = True) -> NoteLine:
         agent=r["agent"], created_at=r["created_at"], updated_at=r["updated_at"], size=r["size"],
         taken_by=r["taken_name"], to=r["to_name"], files=list(r["files"] or []),
         pinned=r["pinned_by"] is not None, mine=r["author"] == member.id, for_me=r["to_member"] == member.id,
-        answer=answer, result_of=r["result_of"],
+        answer=answer, result_of=r["result_of"], confirmed_by=r["confirmed_name"],
         flags=[FlagInfo(**f) for f in json.loads(r["flags"])] if r["flags"] else [])
 
 
@@ -516,13 +545,14 @@ async def _next_number(tx, project_id: UUID) -> int:
 
 
 async def _insert(tx, member: Member, session_id: UUID, agent: str, kind: str, status: str, title: str,
-                  text: str, size: str | None, to_member: UUID | None = None) -> tuple[int, UUID]:
+                  text: str, size: str | None, to_member: UUID | None = None,
+                  source: str | None = None) -> tuple[int, UUID]:
     row = await tx.fetchrow(
         """INSERT INTO notes (project_id, number, kind, status, title, body, size, author, agent, session_id,
-                              to_member)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING number, id""",
+                              to_member, source)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING number, id""",
         member.project_id, await _next_number(tx, member.project_id), kind, status, title, text, size,
-        member.id, agent, session_id, to_member)
+        member.id, agent, session_id, to_member, source)
     return row["number"], row["id"]
 
 

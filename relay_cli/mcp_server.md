@@ -18,7 +18,7 @@ Claude Code finds it through `.mcp.json` in the project folder:
 | `set_task(doing)` | Say what it's working on; shown on the board | 1 |
 | `get_board()` | See every session, what it's doing, and what it has claimed | 1 |
 | `claim(files, task)` / `release(files)` | Reserve files (or `project:structure`) for a task / give them back. The task's text is the plan (post the task first; `respond` "update" when the plan changes). All or nothing: a refusal says who has what and their plan, so the agent rethinks and claims again. Finishing or dropping the task releases its files | 2 (done; tasks since 007) |
-| `post` / `respond` / `recall` / `flag` | Shared notes: tasks, questions, ideas, decisions, results and facts. `recall` gives a short list, then notes in full. See `plan/shared_context.md` | 3 (step 1 done) |
+| `post` / `respond` / `recall` / `flag` | Shared notes: tasks, questions, ideas, decisions, results and facts. `recall` gives a short list, then notes in full. Facts need a `source` and show as unconfirmed until a teammate's agent `confirm`s them. See `plan/shared_context.md` | 3 (step 1 done) |
 | `get_briefing()` | Teammates' recent prompts, tasks and decisions since the last briefing | 4 |
 | `resolve_conflict(id, choice)` | Record the user's pick after asking them | later |
 

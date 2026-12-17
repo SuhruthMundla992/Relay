@@ -16,7 +16,8 @@ ROOT = Path(__file__).parent.parent
 MIGRATIONS = ROOT / "relay_server" / "migrations"
 # Each migration, in order, with how many times it names the real `relay` schema.
 SCHEMA_MENTIONS = {"001_initial.sql": 3, "002_accounts.sql": 1, "003_sessions.sql": 1, "004_claims.sql": 1, "005_notes.sql": 1, "006_note_reasons.sql": 1,
-                   "007_claim_tasks.sql": 1}
+                   "007_claim_tasks.sql": 1,
+                   "008_fact_sources.sql": 1}
 
 
 def pytest_addoption(parser):
