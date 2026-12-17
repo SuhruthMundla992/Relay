@@ -1,6 +1,6 @@
 # claims.py
 
-**Status:** Written and tested (`tests/test_claims.py`). Needs `004_claims.sql`. Milestone 2 of the agent layer. Files and `project:structure`; folder and function-level claims later.
+**Status:** Written and tested (`tests/test_claims.py`). Needs `004_claims.sql` and `007_claim_tasks.sql`. Milestone 2 of the agent layer. Files and `project:structure`; folder and function-level claims later.
 
 ## What it is
 A **claim** says "my agent is working on this file; please don't edit it", with the agent's **plan** for it. Anyone can still read. Claims are a courtesy, not enforced on the files: an agent that ignores them can still edit, and the merge engine in `sync.py` still protects against overwrites.
@@ -8,7 +8,7 @@ A **claim** says "my agent is working on this file; please don't edit it", with 
 ## Routes
 | Route | What |
 | --- | --- |
-| `POST /projects/{id}/sessions/{session_id}/claims` | `{targets, intent}`. **All or nothing:** granted, or refused with who has each taken target, their plan and their task. Refused is a normal answer (200), not an error. Claiming your own again renews it. Also counts as a heartbeat |
+| `POST /projects/{id}/sessions/{session_id}/claims` | `{targets, task}`. **All or nothing:** granted, or refused with who has each taken target, their plan and their task. Refused is a normal answer (200), not an error. Claiming your own again renews it. Also counts as a heartbeat |
 | `POST /projects/{id}/sessions/{session_id}/claims/release` | `{targets}` gives those back; no targets gives back everything the session holds |
 
 Both check `project_member`, and that the session is the caller's (else 404); an ended session gets 410. Ending a session releases all its claims. The board lists each session's claims.
@@ -19,8 +19,19 @@ Worked out when it's read, never stored, like "offline" for sessions:
 2. its session is **online**: a heartbeat in the last 4 minutes. A crashed laptop frees its files within 4 minutes; one that comes back gets them back if nobody took them;
 3. it was **used in the last 20 minutes**: claimed again, or the claimer's laptop synced a change to that file. Later (milestone 4), shared prompts that mention the file will count too.
 
-## A plan is required (decided Dec 15, 2026)
-Every claim carries a plan: one to three short sentences on what the agent will change in those files and why (20 to 500 characters, counted after tidying spaces). Other agents read it when they're refused, so they can work around it. It's checked in three places: `relay mcp` (a clear answer without a round trip), the server (`claims._plan`, for every client), and the database (a `CHECK` on `intent`). Code can check that a plan is there and long enough, not that it's good: the tool description shows a good example. Re-claiming replaces the plan. Releasing needs none.
+## Every claim is for a task (decided Dec 16, 2026; replaces "a plan is required" from Dec 15)
+Before claiming, the agent **posts a task** whose text is its plan: what it'll change, in which files, and why. Then it claims files **for that task** (`task` = its number). If the plan changes, it **updates the task** (`respond` with `update`), and the board shows the new plan at once.
+
+1. **The task must be yours:** taken by you, or open and posted by you (claiming then takes it for you). A teammate's open task must be taken first (and the agent asks its person before taking teammates' work). Done, dropped or hidden tasks, and notes that aren't tasks, are refused.
+2. **The task must have a plan:** at least 20 characters of text. If it has none, the answer says to add one with `update`.
+3. **The claim's plan is read from the task, live,** shown as "#12 Title: text" (at most 500 characters). So the board, and anyone who's refused, always see the latest plan. Claims made before 007 keep their own plan.
+4. **Claiming links the task to the files** (`about` links): the knowledge graph learns which files the task touches.
+5. **Finishing or dropping the task releases its claims** (`claims.release_for_task`, called by `notes.py`); the answer lists the files freed.
+6. **Updating the plan keeps the old one** (in `note_edits`) and counts as using the task's claims (the 20 idle minutes start over).
+
+Checked in the server for every client, and in the database (`claims_need_a_task`: new claims must have a task). Releasing needs none.
+
+**Lock order:** a claim may take its task, so it takes the claims lock, then the notes lock. `notes.py` never takes the claims lock, so the two can't deadlock.
 
 ## When something is taken
 Nothing is granted. The reply lists each taken file with the holder's name, agent, plan and task, and the tool tells the agent to rethink with that context (leave those files, build on the other plan, or pick others) and claim again with only what's free. The agent repeats until it settles.
@@ -31,7 +42,7 @@ Two agents claim the same free file at the same instant. Without care, both chec
 Tested with 50 sessions claiming one file at the same instant: exactly one wins.
 
 ## The "project structure" claim
-`project:structure` is a project-wide claim. The first agent to lay out folders, frameworks or the app skeleton claims it with its plan; others are refused, see the plan, and build on it. Later the plan is also recorded in the context bank (milestone 3). Two agents asking at the same instant: exactly one wins (tested).
+`project:structure` is a project-wide claim. The first agent to lay out folders, frameworks or the app skeleton claims it for a task holding its layout; others are refused, see the plan, and build on it. Two agents asking at the same instant: exactly one wins (tested).
 
 ## Talks to
-`sessions.py` (liveness, and `end` releases claims; the board shows them), `sync.valid_path` (what counts as a path), the `changes` table (synced changes keep a claim in use).
+`sessions.py` (liveness, and `end` releases claims; the board shows them), `notes.py` (the task a claim is for; finishing or dropping it releases its claims), `sync.valid_path` (what counts as a path), the `changes` table (synced changes keep a claim in use).

@@ -28,6 +28,7 @@ uv run pytest
 | `test_sync_engine.py` | The daemon's decisions, two laptops against a fake server | MVP, written |
 | `fake_server.py` | An in-memory server that follows the publish contract and really merges | MVP, written |
 | `test_claims.py` | Claim rules and races | Written |
+| `test_notes.py` | Shared notes: posting, responding, flags, recall, decision modes | Written |
 | `test_conflicts.py` | Holding, notifying, resolving conflicts | MVP |
 | `test_permissions.py` | Role checks | MVP |
 | `test_scrub.py` | Secret scrubbing | MVP |

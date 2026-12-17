@@ -78,6 +78,17 @@ async def board(db: Database, project_id: UUID) -> Board:
         for r in rows])
 
 
+async def touch(conn, member: Member, session_id: UUID) -> str:
+    """The caller's running session, or 404/410. Counts as a heartbeat. Returns its agent's name."""
+    agent = await conn.fetchval(
+        """UPDATE sessions SET last_seen = now()
+           WHERE id = $1 AND project_id = $2 AND member_id = $3 AND ended_at IS NULL RETURNING agent""",
+        session_id, member.project_id, member.id)
+    if agent is None:
+        await _explain_missing(conn, member, session_id)
+    return agent
+
+
 async def _explain_missing(conn, member: Member, session_id: UUID) -> None:
     """A heartbeat found nothing: was the session ended (start a new one), or is it not theirs?"""
     ended = await conn.fetchval(

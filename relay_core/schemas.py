@@ -349,7 +349,8 @@ class SessionUpdate(Message):
 
 class HeldClaim(Message):
     target: str  # a file path, or "project:structure"
-    intent: str  # the agent's plan for it
+    intent: str  # the agent's plan for it: its task's title and text
+    task: int | None = None  # the task it's for (claims made before tasks were required have none)
 
 
 class BoardEntry(Message):
@@ -372,16 +373,18 @@ class Board(Message):
 # --- Claims: "my agent is working on this file" (relay mcp sends these) ---
 
 STRUCTURE = "project:structure"  # the project-wide claim for laying out folders and frameworks
-PLAN_MIN = 20  # a claim's plan: at least a short sentence (counted after tidying spaces)...
-PLAN_MAX = 500  # ...and at most a few
+PLAN_MIN = 20  # a task's plan, needed to claim files for it: at least a short sentence (tidied)...
+PLAN_MAX = 500  # ...and the most of it shown with a claim
+WHY_MIN = 20  # ideas and decisions must say why, in at least a short sentence (tidied)
+SOURCE_MIN = 10  # a fact's source: how we know it (a file and function, a test, a person, docs)
 
 
 class ClaimRequest(Message):
     """POST /projects/{id}/sessions/{session_id}/claims. All of them, or none."""
 
     targets: list[str] = Field(min_length=1, max_length=50)  # paths from the project folder, with "/"
-    # The plan for them, required: what will change and why, shown to anyone who's refused.
-    intent: str = Field(max_length=PLAN_MAX * 2)  # room for extra spaces; claims.py checks the tidied length
+    # The task they're for, required. Its text is the plan, shown to anyone who's refused.
+    task: int = Field(ge=1)
 
 
 class Holder(Message):
@@ -390,15 +393,18 @@ class Holder(Message):
     target: str
     name: str
     agent: str
-    intent: str
+    intent: str  # their plan: the task's title and text
     doing: str
     since: datetime
+    task: int | None = None  # the task they claimed it for
 
 
 class ClaimReply(Message):
     granted: bool
     targets: list[str]  # granted: everything asked for, now yours. Refused: empty
     taken: list[Holder] = []  # refused: the targets someone else has
+    task: int | None = None  # the task they were claimed for
+    took_task: bool = False  # claiming took the task for you (it was open, and yours)
 
 
 class ReleaseRequest(Message):
@@ -409,6 +415,141 @@ class ReleaseRequest(Message):
 
 class Released(Message):
     targets: list[str]  # what was given back
+
+
+# --- Shared notes: the blackboard and the team's memory (plan/shared_context.md) ---
+
+NoteKind = Literal["task", "question", "idea", "decision", "result", "fact"]
+PostKind = Literal["task", "question", "idea", "decision", "fact"]  # results come from finishing a task
+DecisionMode = Literal["free", "mixed", "strict"]
+NoteAction = Literal[
+    "take", "update", "finish", "drop",    # tasks (update: a new plan; the old one is kept)
+    "confirm",                             # facts: a different person's agent checked the source
+    "answer",                              # questions
+    "agree", "reject", "bump",             # ideas (bump: "this is big"); reject and bump work on decisions too
+    "approve", "pin", "unpin",             # only when the agent's person said so
+    "agree_flag", "disagree_flag",         # the author, about a flag on their note
+    "uphold_flag", "dismiss_flag",         # a person settles a flag
+]
+
+
+class PostNote(Message):
+    """POST /projects/{id}/sessions/{session_id}/notes"""
+
+    kind: PostKind
+    title: str = Field(max_length=300)  # one line; checked after tidying spaces
+    body: str = Field(default="", max_length=4000)  # a few sentences
+    files: list[str] = Field(default=[], max_length=20)  # what it's about
+    size: Literal["small", "big"] | None = None  # ideas and decisions: big ones need a person's OK in mixed mode
+    to: str | None = Field(default=None, max_length=50)  # a question for one person (their name)
+    replaces: list[int] = Field(default=[], max_length=10)  # older decisions or facts this one takes over from
+    source: str | None = Field(default=None, max_length=1000)  # how we know it: required for facts
+
+
+class NoteAnswer(Message):
+    """Reply to posting, responding and flagging."""
+
+    number: int  # the note acted on
+    status: str  # its status now
+    message: str  # what happened, in a sentence
+    created: int | None = None  # a note this made: the result of a task, or the decision an idea became
+
+
+class RespondToNote(Message):
+    """POST /projects/{id}/sessions/{session_id}/notes/{number}/respond"""
+
+    action: NoteAction
+    text: str = Field(default="", max_length=4000)  # the result, the answer, the new plan, or a reason
+    files: list[str] = Field(default=[], max_length=20)  # finish: files the result is about; update: files added
+
+
+class FlagNote(Message):
+    """POST /projects/{id}/sessions/{session_id}/notes/{number}/flag"""
+
+    reason: str = Field(max_length=1000)
+
+
+class Recall(Message):
+    """POST /projects/{id}/notes/recall: the short list, or (with `notes`) chosen notes in full."""
+
+    files: list[str] = Field(default=[], max_length=50)
+    kinds: list[NoteKind] = []
+    since_days: int | None = Field(default=None, ge=1, le=3650)  # None: the project's setting
+    search: str | None = Field(default=None, max_length=100)
+    notes: list[int] = Field(default=[], max_length=20)
+
+
+class FlagInfo(Message):
+    by: str
+    reason: str
+    response: str | None  # the author's side, if they answered
+
+
+class NoteLine(Message):
+    """One line of the short list."""
+
+    number: int
+    kind: NoteKind
+    status: str
+    title: str
+    author: str
+    agent: str
+    created_at: datetime
+    updated_at: datetime
+    size: str | None = None
+    taken_by: str | None = None
+    to: str | None = None  # a question aimed at this person
+    files: list[str] = []
+    pinned: bool = False
+    mine: bool = False  # written by the asker's person
+    for_me: bool = False  # a question aimed at the asker's person
+    answer: str | None = None  # questions: the answer, shortened
+    result_of: int | None = None  # results: their task
+    confirmed_by: str | None = None  # facts: who confirmed it (None: unconfirmed)
+    flags: list[FlagInfo] = []  # open flags only: settled ones are closed
+
+
+class NoteList(Message):
+    decisions: list[NoteLine]
+    open: list[NoteLine]
+    history: list[NoteLine]
+    more: int  # left out to keep the list short
+    since_days: int
+
+
+class NoteFull(Message):
+    line: NoteLine
+    body: str
+    answer: str | None = None  # in full
+    answered_by: str | None = None
+    approved_by: str | None = None
+    closed_reason: str | None = None
+    replaces: list[int] = []
+    replaced_by: int | None = None
+    became: int | None = None  # an idea: the decision it became
+    results: list[int] = []  # a task: its results
+    hidden: bool = False
+    edits: int = 0  # a task: how many times its plan changed (the old versions are kept)
+    claimed: list[str] = []  # a task: the files claimed for it right now
+    source: str | None = None  # how we know it (facts always have one)
+    confirm_note: str | None = None  # what the confirmer checked
+
+
+class NotesFull(Message):
+    notes: list[NoteFull]
+    missing: list[int] = []  # numbers asked for that don't exist
+
+
+class ProjectSettings(Message):
+    """PATCH /projects/{id}/settings"""
+
+    decision_mode: DecisionMode | None = None
+    history_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class ProjectSettingsNow(Message):
+    decision_mode: DecisionMode
+    history_days: int
 
 
 # --- Reading the unions from JSON ---

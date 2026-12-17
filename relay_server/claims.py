@@ -3,6 +3,12 @@
 A claim is a courtesy, not a lock on the files: an agent that ignores it can
 still edit, and the merge engine in sync.py still protects against overwrites.
 
+Every claim is for a task on the blackboard: the agent posts the task with its plan
+first, then claims files for it. The claim's plan is the task's text, read live, so
+when the agent updates the task's plan the board shows the new one. Claiming links
+the task to the files (the knowledge graph's task -> file edges); finishing or
+dropping the task releases its claims (notes.py).
+
 When a claim counts ("active"), worked out when it's read, never stored:
 - it hasn't been released, and its session hasn't ended,
 - its session is online (a heartbeat within sessions.OFFLINE_AFTER), and
@@ -13,6 +19,8 @@ The race: two agents claim the same free file at the same instant. Each checks
 "is it free?", both see yes, both insert. So every claim in a project first
 takes the project's claims lock (a Postgres advisory lock, held until the
 transaction ends): the second one waits, then sees the first one's claim.
+A claim may also take its task, so it then takes the notes lock too: always claims
+first, then notes (notes.py never takes the claims lock), so the two can't deadlock.
 """
 
 from __future__ import annotations
@@ -45,10 +53,11 @@ def active(offline: str, idle: str) -> str:
 async def claim(db: Database, member: Member, session_id: UUID, body: ClaimRequest) -> ClaimReply:
     """All the targets, or none: if anyone else has one, say who and what they plan."""
     targets = _targets(body.targets)
-    intent = _plan(body.intent)
     async with db.transaction() as tx:
         # One claim at a time per project. Released when the transaction ends, even if it fails.
         await tx.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"relay-claims:{member.project_id}")
+        # The task may be taken, so the notes lock too (always after the claims lock: see above).
+        await tx.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"relay-notes:{member.project_id}")
 
         # The session must be the caller's and still running. Claiming also counts as a heartbeat.
         alive = await tx.fetchval(
@@ -57,32 +66,78 @@ async def claim(db: Database, member: Member, session_id: UUID, body: ClaimReque
             session_id, member.project_id, member.id)
         if alive is None:
             await sessions._explain_missing(tx, member, session_id)
+        task = await _task(tx, member, body.task)
 
         taken = await tx.fetch(
-            f"""SELECT c.target, m.name, s.agent, c.intent, s.doing, c.claimed_at
+            f"""SELECT c.target, m.name, s.agent, c.intent, s.doing, c.claimed_at, t.number, t.title, t.body
                 FROM claims c JOIN sessions s ON s.id = c.session_id JOIN members m ON m.id = s.member_id
+                LEFT JOIN notes t ON t.id = c.task_id
                 WHERE c.project_id = $1 AND c.target = ANY($2::text[]) AND c.session_id <> $3
                   AND {active('$4', '$5')}
                 ORDER BY c.target, c.claimed_at""",
             member.project_id, targets, session_id, sessions.OFFLINE_AFTER, IDLE_AFTER)
         if taken:
             return ClaimReply(granted=False, targets=[], taken=[
-                Holder(target=r["target"], name=r["name"], agent=r["agent"], intent=r["intent"],
-                       doing=r["doing"], since=r["claimed_at"]) for r in taken])
+                Holder(target=r["target"], name=r["name"], agent=r["agent"], intent=_plan_of(r), doing=r["doing"],
+                       since=r["claimed_at"], task=r["number"]) for r in taken])
 
-        # Ours already: renew it (the idle time starts over) with the new plan. The rest: new claims.
+        took = task["status"] == "open"  # your own open task: claiming for it means you're doing it
+        if took:
+            await tx.execute("UPDATE notes SET status = 'taken', taken_by = $2, updated_at = now() WHERE id = $1",
+                             task["id"], member.id)
+        # Ours already: renew it (the idle time starts over), now for this task. The rest: new claims.
         renewed = await tx.fetch(
-            """UPDATE claims SET renewed_at = now(), intent = $3
+            """UPDATE claims SET renewed_at = now(), task_id = $3
                WHERE session_id = $1 AND target = ANY($2::text[]) AND released_at IS NULL RETURNING target""",
-            session_id, targets, intent)
+            session_id, targets, task["id"])
         held = {r["target"] for r in renewed}
         new = [t for t in targets if t not in held]
         if new:
             await tx.execute(
-                """INSERT INTO claims (project_id, session_id, target, intent)
+                """INSERT INTO claims (project_id, session_id, target, task_id)
                    SELECT $1, $2, target, $4 FROM unnest($3::text[]) AS target""",
-                member.project_id, session_id, new, intent)
-    return ClaimReply(granted=True, targets=targets)
+                member.project_id, session_id, new, task["id"])
+        # The task is about these files now (a link in the knowledge graph).
+        await tx.execute(
+            """INSERT INTO note_links (project_id, note_id, kind, to_file)
+               SELECT $1, $2, 'about', f FROM unnest($3::text[]) AS f ON CONFLICT DO NOTHING""",
+            member.project_id, task["id"], targets)
+    return ClaimReply(granted=True, targets=targets, task=task["number"], took_task=took)
+
+
+async def _task(tx, member: Member, number: int):
+    """The task a claim is for: yours (taken by you, or open and posted by you), with a plan."""
+    task = await tx.fetchrow("SELECT * FROM notes WHERE project_id = $1 AND number = $2",
+                             member.project_id, number)
+    post_one = "Post a task with your plan (post with kind 'task'), then claim for it."
+    if task is None:
+        raise HTTPException(404, f"There's no note #{number} in this project. {post_one}")
+    if task["kind"] != "task":
+        raise HTTPException(422, f"#{number} is a {task['kind']}, not a task. {post_one}")
+    if task["hidden_at"] is not None:
+        raise HTTPException(409, f"#{number} was hidden as wrong. {post_one}")
+    if task["status"] in ("done", "dropped"):
+        raise HTTPException(409, f"#{number} is {task['status']}. For new work, post a new task.")
+    if task["status"] == "taken" and task["taken_by"] != member.id:
+        holder = await tx.fetchval("SELECT name FROM members WHERE id = $1", task["taken_by"])
+        raise HTTPException(409, f"#{number} is taken by {holder}'s agent. {post_one}")
+    if task["status"] == "open" and task["author"] != member.id:
+        author = await tx.fetchval("SELECT name FROM members WHERE id = $1", task["author"])
+        raise HTTPException(409, f"#{number} was posted by {author}'s agent: take it first (respond with "
+                                 "'take'; ask your person before taking teammates' work), then claim.")
+    if len(" ".join(task["body"].split())) < PLAN_MIN:
+        raise HTTPException(422, f"#{number} has no plan yet. Add one (respond to #{number} with 'update' and "
+                                 f"the plan as text, at least {PLAN_MIN} characters: what you'll change in these "
+                                 "files and why), then claim. Other agents read it to work around you.")
+    return task
+
+
+def _plan_of(row) -> str:
+    """A claim's plan as others see it: its task's title and text, on one line. Old claims: their own."""
+    if row["number"] is None:
+        return row["intent"] or ""
+    plan = " ".join(f"#{row['number']} {row['title']}: {row['body']}".split())
+    return plan if len(plan) <= PLAN_MAX else plan[:PLAN_MAX - 3].rstrip() + "..."
 
 
 async def release(db: Database, member: Member, session_id: UUID, body: ReleaseRequest) -> Released:
@@ -108,16 +163,33 @@ async def release_all(conn, session_id: UUID) -> None:
                        session_id)
 
 
+async def release_for_task(conn, task_id: UUID) -> list[str]:
+    """The task is finished or dropped: the files claimed for it are free (notes.py calls this)."""
+    rows = await conn.fetch("UPDATE claims SET released_at = now() WHERE task_id = $1 AND released_at IS NULL "
+                            "RETURNING target", task_id)
+    return sorted({r["target"] for r in rows})
+
+
+async def claimed_for_task(conn, task_id: UUID) -> list[str]:
+    """The files claimed for a task that still count, for opening the task in full."""
+    rows = await conn.fetch(
+        f"""SELECT DISTINCT c.target FROM claims c JOIN sessions s ON s.id = c.session_id
+            WHERE c.task_id = $1 AND {active('$2', '$3')} ORDER BY c.target""",
+        task_id, sessions.OFFLINE_AFTER, IDLE_AFTER)
+    return [r["target"] for r in rows]
+
+
 async def held_by_session(conn, project_id: UUID) -> dict[UUID, list[HeldClaim]]:
     """Every active claim in the project, by session, for the board."""
     rows = await conn.fetch(
-        f"""SELECT c.session_id, c.target, c.intent FROM claims c JOIN sessions s ON s.id = c.session_id
+        f"""SELECT c.session_id, c.target, c.intent, t.number, t.title, t.body
+            FROM claims c JOIN sessions s ON s.id = c.session_id LEFT JOIN notes t ON t.id = c.task_id
             WHERE c.project_id = $1 AND {active('$2', '$3')}
             ORDER BY c.target""",
         project_id, sessions.OFFLINE_AFTER, IDLE_AFTER)
     held: dict[UUID, list[HeldClaim]] = defaultdict(list)
     for r in rows:
-        held[r["session_id"]].append(HeldClaim(target=r["target"], intent=r["intent"]))
+        held[r["session_id"]].append(HeldClaim(target=r["target"], intent=_plan_of(r), task=r["number"]))
     return held
 
 
@@ -134,17 +206,6 @@ def _targets(targets: list[str], refuse_empty: bool = True) -> list[str]:
     if refuse_empty and not found:
         raise HTTPException(422, "Name at least one file to claim.")
     return found
-
-
-def _plan(text: str) -> str:
-    """The claim's plan, on one line. Required: other agents decide what to do from it."""
-    plan = " ".join(text.split())  # no newlines or tabs on the board
-    if len(plan) < PLAN_MIN:
-        raise HTTPException(422, f"A claim needs a plan of a sentence or more (at least {PLAN_MIN} characters): "
-                                 "what you'll change in these files and why, so other agents can work around you.")
-    if len(plan) > PLAN_MAX:
-        raise HTTPException(422, f"Keep the plan to a few sentences (at most {PLAN_MAX} characters).")
-    return plan
 
 
 # --- HTTP routes ---

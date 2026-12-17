@@ -16,3 +16,7 @@ A **migration** is a numbered SQL script that changes the database's structure: 
 | `002_accounts.sql` | Google sign-in accounts, project owners and join requests. See `002_accounts.md`. |
 | `003_sessions.sql` | Agent sessions: who is working, on what, and when they were last heard from. See `003_sessions.md`. |
 | `004_claims.sql` | Claims: which files each agent is working on, and its plan for them. See `004_claims.md`. |
+| `005_notes.sql` | Shared notes (the blackboard and the team's memory), their links and flags; each project's decision mode. See `005_notes.md`. |
+| `006_note_reasons.sql` | Ideas and decisions must say why (at least 20 characters). See `006_note_reasons.md`. |
+| `007_claim_tasks.sql` | Every claim belongs to a task (the plan lives in the task), and old versions of a task's plan are kept. See `007_claim_tasks.md`. |
+| `008_fact_sources.sql` | Facts need a source, and a teammate's agent can confirm them. See `008_fact_sources.md`. |

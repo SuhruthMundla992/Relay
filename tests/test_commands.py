@@ -38,7 +38,7 @@ def relay(*args):
 
 def test_help_lists_the_commands():
     out = relay("--help").output
-    for command in ("create", "join", "up", "status", "resolve"):
+    for command in ("create", "join", "up", "status", "resolve", "settings", "mcp"):
         assert command in out
 
 
@@ -105,6 +105,18 @@ def test_create_join_and_status(server_url, tmp_path):
     # The token is in login.json, never in the project folder.
     token = config.load(tmp_path / "home", "login.json", {})["projects"]
     assert all(t not in (sam / ".relay" / "settings.json").read_text() for t in token.values())
+
+
+@pytest.mark.real_db
+def test_settings_show_and_change_the_decision_mode(server_url, tmp_path):
+    alex = tmp_path / "alex"
+    assert relay("create", "demo", "--name", "Alex", "--folder", alex, "--server", server_url).exit_code == 0
+    shown = relay("settings", "--folder", alex)
+    assert shown.exit_code == 0 and "mixed" in shown.output and "7 days" in shown.output
+    changed = relay("settings", "--decisions", "free", "--history-days", "14", "--folder", alex)
+    assert changed.exit_code == 0 and "free" in changed.output and "14 days" in changed.output
+    wrong = relay("settings", "--decisions", "anything", "--folder", alex)
+    assert wrong.exit_code == 1 and "free, mixed or strict" in wrong.output
 
 
 @pytest.mark.real_db
