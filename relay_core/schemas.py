@@ -405,6 +405,7 @@ class ClaimReply(Message):
     taken: list[Holder] = []  # refused: the targets someone else has
     task: int | None = None  # the task they were claimed for
     took_task: bool = False  # claiming took the task for you (it was open, and yours)
+    context: str = ""  # granted: what the team knows about these files (empty if nothing new)
 
 
 class ReleaseRequest(Message):
@@ -550,6 +551,59 @@ class ProjectSettings(Message):
 class ProjectSettingsNow(Message):
     decision_mode: DecisionMode
     history_days: int
+
+
+# --- Prompts: every prompt a person sends their agent (plan/shared_context.md, "Prompts") ---
+
+PROMPT_MAX = 4000  # characters of a prompt kept (secrets removed on the laptop first)
+SessionMatch = Literal["matched", "guessed", "none"]
+
+
+class PromptIn(Message):
+    """POST /projects/{id}/prompts: the hook, as the person sends a prompt. Sending it again is safe."""
+
+    client_id: UUID  # made on the laptop, so a resent prompt (after being offline) is stored once
+    agent: str = Field(min_length=1, max_length=50)  # "Claude Code", "Cursor"...
+    session_id: UUID | None = None  # the hook's Relay session, if it could find it
+    text: str = Field(max_length=PROMPT_MAX * 5)  # the server keeps the first PROMPT_MAX characters
+    sent_at: datetime  # when the person sent it
+
+
+class PromptSaved(Message):
+    prompt_id: UUID
+    session_id: UUID | None  # the session it's linked to: None rather than a wrong guess
+    session_match: SessionMatch
+    shared: bool  # False: this person doesn't share prompt text in this project, so it was left out
+    briefing: str = ""  # what the agent should know before it starts: print it (empty: print nothing)
+
+
+class PromptEdited(Message):
+    """POST /projects/{id}/prompts/{client_id}/edited: the agent edited these files."""
+
+    files: list[str] = Field(min_length=1, max_length=50)
+
+
+class PromptLinks(Message):
+    """What a prompt has led to so far."""
+
+    changed_files: bool
+    edited: list[str] = []  # files the agent edited
+    changes: list[int] = []  # synced versions
+    tasks: list[int] = []  # tasks it worked on (note numbers)
+    posted: list[int] = []  # notes posted during it
+    note: str = ""  # edited: what the team knows about files edited for the first time this turn
+
+
+class Briefing(Message):
+    """GET /projects/{id}/sessions/{session_id}/briefing: for agents whose prompt hook can't add context."""
+
+    text: str  # empty: nothing new that matters
+
+
+class PromptSharing(Message):
+    """GET/PATCH /projects/{id}/prompt-sharing: does this person share their prompts' text here?"""
+
+    share: bool
 
 
 # --- Reading the unions from JSON ---

@@ -20,12 +20,18 @@ from relay_cli.config import check_server_url
 from relay_cli.sync_engine import Offline
 from relay_core.schemas import (
     Board,
+    Briefing,
     FlagNote,
     NoteAnswer,
     NoteList,
     NotesFull,
     PostNote,
     ProjectSettings,
+    PromptEdited,
+    PromptIn,
+    PromptLinks,
+    PromptSaved,
+    PromptSharing,
     ProjectSettingsNow,
     Recall,
     RespondToNote,
@@ -84,12 +90,12 @@ class TooManyTries(Refused):
 
 class ApiClient:
     def __init__(self, server_url: str, token: str | None = None, project_id: UUID | None = None,
-                 transport: httpx.AsyncBaseTransport | None = None):
+                 transport: httpx.AsyncBaseTransport | None = None, timeout: httpx.Timeout = TIMEOUT):
         self.server_url = check_server_url(server_url)  # never send a token unencrypted
         self.project_id = project_id
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         # Redirects aren't followed: a redirect could send the token somewhere else.
-        self._http = httpx.AsyncClient(base_url=self.server_url, headers=headers, timeout=TIMEOUT,
+        self._http = httpx.AsyncClient(base_url=self.server_url, headers=headers, timeout=timeout,
                                        follow_redirects=False, transport=transport)
 
     async def close(self) -> None:
@@ -230,6 +236,32 @@ class ApiClient:
     async def change_settings(self, change: ProjectSettings) -> ProjectSettingsNow:
         reply = await self._send("PATCH", f"{self._project()}/settings", change)
         return ProjectSettingsNow.model_validate_json(reply)
+
+    # --- Prompts (relay hook) ---
+
+    async def send_prompt(self, prompt: PromptIn) -> PromptSaved:
+        """Safe to send again: the server stores each client_id once."""
+        return PromptSaved.model_validate_json(await self._send("POST", f"{self._project()}/prompts", prompt))
+
+    async def prompt_edited(self, client_id: UUID, files: list[str]) -> PromptLinks:
+        reply = await self._send("POST", f"{self._project()}/prompts/{client_id}/edited", PromptEdited(files=files))
+        return PromptLinks.model_validate_json(reply)
+
+    async def prompt_finished(self, client_id: UUID) -> PromptLinks:
+        return PromptLinks.model_validate_json(
+            await self._send("POST", f"{self._project()}/prompts/{client_id}/finished"))
+
+    async def briefing(self, session_id: UUID) -> Briefing:
+        """What this session should know from teammates, now (empty text: nothing new)."""
+        return Briefing.model_validate_json(
+            await self._send("GET", f"{self._project()}/sessions/{session_id}/briefing"))
+
+    async def prompt_sharing(self) -> PromptSharing:
+        return PromptSharing.model_validate_json(await self._send("GET", f"{self._project()}/prompt-sharing"))
+
+    async def change_prompt_sharing(self, share: bool) -> PromptSharing:
+        reply = await self._send("PATCH", f"{self._project()}/prompt-sharing", PromptSharing(share=share))
+        return PromptSharing.model_validate_json(reply)
 
     # --- Sending ---
 

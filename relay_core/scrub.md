@@ -1,6 +1,6 @@
 # scrub.py
 
-**Status:** MVP (part of the shared prompt feed).
+**Status:** Written and tested (Dec 17, 2026; `tests/test_scrub.py`). Part B of the prompt hook.
 
 ## What it is
 Removes secrets from a prompt before it's shared with the project. It's pure logic: text in, cleaned text out.
@@ -16,8 +16,18 @@ People paste things into prompts: API keys, passwords, database URLs. The shared
 
 Each match is replaced with a placeholder like `[secret removed]`.
 
-## What will go in it
-- `scrub(text, env_values) -> ScrubResult`: the cleaned text, plus how many things were removed (so the hook can tell the user "1 secret was removed before sharing").
+## What's in it
+- `scrub(text, env_values) -> Scrubbed`: the cleaned text, plus how many things were removed (so the hook can tell the person "1 secret was removed before sharing"). Reading the `.env` file is the hook's job; this stays pure.
+
+## Decided while building (Dec 17, 2026)
+| Question | Answer |
+| --- | --- |
+| Short `.env` values | Skipped under 8 characters (`DEBUG=1`, `PORT=8000`) |
+| Key formats | Anthropic, OpenAI, Stripe, GitHub, GitLab, AWS key ids, Google, Slack, Hugging Face, npm, JWTs (Supabase keys are JWTs), `Bearer` tokens, private key blocks (even cut off before their end) |
+| Partly secret | Only the password in `scheme://user:password@host`, and the value after `password=`, `api_key:`, `SECRET_TOKEN =`, "my password is ..." |
+| Random-looking strings | At least 20 key-like characters (letters, digits, `_+=-`), with at least 2 digits and 2 letters, and entropy of 3.5 bits per character or more |
+| Kept on purpose | File paths and URLs (the random-string rule never crosses `/` or `.`), git commit hashes (hex up to 40 characters), UUIDs, snake_case and kebab-case identifiers. They come up in prompts constantly, and removing them makes the shared prompt useless |
+| False positives | A few, like the word after "token:". Harmless: only the shared copy changes; the agent sees the full prompt |
 
 ## Talks to
 Pure function. Used by `relay_cli/hooks.py`, and by `relay_cli/mcp_server.py` for the fallback path.

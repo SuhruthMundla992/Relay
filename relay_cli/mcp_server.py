@@ -24,7 +24,7 @@ from uuid import UUID
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from relay_cli import popup
+from relay_cli import hooks, popup
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused
 from relay_cli.daemon import read_link
 from relay_cli.sync_engine import Offline
@@ -103,6 +103,7 @@ class Relay:
                     await self.sleep(RETRY_WAITS[attempt])
                 continue
             self.session_id, self.heartbeat_every = started.session_id, started.heartbeat_every
+            self._leave_note()
             return
         raise CantStart("Can't reach the Relay server, so your agent isn't connected to Relay.")
 
@@ -140,6 +141,9 @@ class Relay:
         """The agent quit. One quick try; if it fails, the board shows the session offline soon anyway."""
         if self.session_id is None:
             return
+        if self.folder is not None:
+            with suppress(OSError):
+                hooks.remove_session_note(self.folder)
         with suppress(Exception):
             await asyncio.wait_for(self.api.end_session(self.session_id), END_TIMEOUT)
 
@@ -149,7 +153,17 @@ class Relay:
                 return  # another call already replaced it
             started = await self.api.start_session(self.agent, self.doing)
             self.session_id, self.heartbeat_every = started.session_id, started.heartbeat_every
+            self._leave_note()
             log.info("Started a new session: the old one had ended")
+
+    def _leave_note(self) -> None:
+        """Tell `relay hook` (a separate program) which session is ours. See hooks.find_session."""
+        if self.folder is None:
+            return
+        try:
+            hooks.write_session_note(self.folder, self.session_id, self.agent)
+        except OSError as e:  # prompts then fall back to the server's guess
+            log.warning("Couldn't leave the session note for relay hook: %s", e)
 
     def _went_offline(self) -> None:
         if not self.offline:
@@ -192,6 +206,12 @@ class Relay:
             return f"Relay refused that: {e}"
         self._back_online()
         return describe(board, self.session_id)
+
+    async def get_briefing(self) -> str:
+        reply = await self._with_session(lambda: self.api.briefing(self.session_id))
+        if isinstance(reply, str):
+            return reply
+        return reply.text.strip() or "Nothing new from your teammates that touches your work."
 
     async def claim(self, files: list[str], task: int) -> str:
         targets = [self.project_path(f) for f in files if f.strip()]
@@ -416,9 +436,11 @@ def describe_claim(reply: ClaimReply, now: datetime | None = None) -> str:
     """A claim's answer, for a model to act on."""
     if reply.granted:
         took = f" You've also taken #{reply.task}." if reply.took_task else ""
-        return (f"Claimed for #{reply.task}: " + ", ".join(reply.targets) + "." + took + " Teammates' agents see "
+        text = (f"Claimed for #{reply.task}: " + ", ".join(reply.targets) + "." + took + " Teammates' agents see "
                 f"#{reply.task}'s plan and stay off these. If the plan changes, update #{reply.task}. Finishing "
                 "the task releases them; or call release when you're done with some.")
+        # What the team knows about these files (the server frames it and leaves it empty if nothing's new).
+        return text + "\n\n" + reply.context.strip() if reply.context.strip() else text
     now = now or datetime.now(timezone.utc)
     lines = ["Nothing was claimed, because some of it is taken:"]
     for h in reply.taken:
@@ -487,6 +509,14 @@ def build_server(folder: Path, agent: str = AGENT, home: Path | None = None,
         """See who else is working in this project and on what. Call it before starting a new
         piece of work, so you don't take on something a teammate's agent is already doing."""
         return await _relay(ctx).get_board()
+
+    @server.tool()
+    async def get_briefing(ctx: Context) -> str:
+        """What your teammates did that matters to your work: their decisions, questions for
+        you, and their claims, prompts and notes about the files you're working on. Each thing
+        is shown once. Call it at the start of each new request from your person, before you
+        plan. (Agents that are briefed automatically when a prompt is sent don't need to.)"""
+        return await _relay(ctx).get_briefing()
 
     @server.tool()
     async def claim(files: list[str], task: int, ctx: Context) -> str:

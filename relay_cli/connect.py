@@ -1,0 +1,245 @@
+"""Connect a coding agent to a Relay project: its MCP server and its hooks, in one step. See connect.md.
+
+Each agent reads project MCP servers from its own file. We add one server, "relay", that
+runs `relay mcp --agent <name>`, and keep every other server already in the file. Then we
+add Relay's three hooks (`relay hook prompt / edit / stop --agent <key>`, see hooks.py) to
+the agent's hook settings, keeping every other hook there.
+
+These files are inside the project folder, so Relay syncs them: one person connecting
+Claude Code connects it for every teammate who uses Claude Code. That's why the folder is
+never written as a full path (each teammate's folder is somewhere else): agents that start
+servers in the project folder get ".", and Cursor gets its own ${workspaceFolder}.
+
+A file Relay can't read (comments in JSON, a broken TOML file) is left alone, and the
+message says what to add by hand.
+"""
+
+from __future__ import annotations
+
+import json
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+from relay_cli import hooks
+
+SERVER_NAME = "relay"
+COMMAND = "relay"
+HOOK_NAME = "relay"  # Antigravity and Gemini CLI name each hook
+TIMEOUTS = {"prompt": 15, "edit": 10, "stop": 10}  # seconds; the prompt hook waits for the briefing
+
+
+class CantConnect(Exception):
+    """A settings file exists but can't be read, so we won't overwrite it. The message says what to add."""
+
+
+@dataclass(frozen=True)
+class AgentSetup:
+    key: str  # what the page sends, and `relay hook --agent`: "claude-code"
+    file: str  # the MCP settings file, from the project folder, with "/"
+    folder: str  # how the server finds the project folder
+    hooks_file: str  # where its hooks go (may be the same file)
+    style: str  # how that file lists hooks: "claude", "antigravity", "copilot" or "cursor"
+    events: dict  # relay's event: (the agent's event name, matcher or None)
+    note: str = ""  # anything the person must do once, shown after connecting
+    shares_mcp: bool = False  # its MCP file belongs to another agent too: don't replace an existing entry
+    ms: bool = False  # hook timeouts in milliseconds (Gemini CLI)
+
+    @property
+    def name(self) -> str:
+        """As teammates see it on the board: the same name the hooks report."""
+        return hooks.AGENTS[self.key].name
+
+
+AGENTS = {a.key: a for a in [
+    AgentSetup("claude-code", ".mcp.json", ".", ".claude/settings.json", "claude",
+               {"prompt": ("UserPromptSubmit", None),
+                "edit": ("PostToolUse", "Edit|Write|MultiEdit|NotebookEdit|Bash"),
+                "stop": ("Stop", None)},
+               "Claude Code asks you once to allow the project's \"relay\" server, and runs Relay's hooks only "
+               "once you trust this folder."),
+    AgentSetup("cursor", ".cursor/mcp.json", "${workspaceFolder}", ".cursor/hooks.json", "cursor",
+               {"prompt": ("beforeSubmitPrompt", None), "edit": ("afterFileEdit", None), "stop": ("stop", None)},
+               "Turn on \"relay\" in Cursor's MCP settings if it's off. Cursor can't add teammates' news when you "
+               "send a prompt, so its agent asks for it (get_briefing)."),
+    AgentSetup("codex", ".codex/config.toml", ".", ".codex/hooks.json", "claude",
+               {"prompt": ("UserPromptSubmit", None), "edit": ("PostToolUse", "apply_patch|Edit|Write"),
+                "stop": ("Stop", None)},
+               "Codex only reads a project's settings once you trust the project, and asks you to review "
+               "Relay's hooks before it runs them."),
+    AgentSetup("antigravity", ".agents/mcp_config.json", ".", ".agents/hooks.json", "antigravity",
+               {"prompt": ("PreInvocation", None), "edit": ("PostToolUse", "write_file|edit_file"),
+                "stop": ("Stop", None)},
+               "Antigravity runs a project's hooks only once you trust the folder."),
+    AgentSetup("gemini", ".gemini/settings.json", ".", ".gemini/settings.json", "claude",
+               {"prompt": ("BeforeAgent", None), "edit": ("AfterTool", "write_file|replace"),
+                "stop": ("AfterAgent", None)},
+               "Gemini CLI asks before it runs the project's new hooks the first time.", ms=True),
+    AgentSetup("copilot", ".mcp.json", ".", ".github/hooks/relay.json", "copilot",
+               {"prompt": ("userPromptSubmitted", None), "edit": ("postToolUse", None), "stop": ("agentStop", None)},
+               "Copilot loads hooks when it starts, so restart it. It can't add teammates' news when you send a "
+               "prompt, so its agent asks for it (get_briefing).", shares_mcp=True),
+]}
+
+
+@dataclass
+class Change:
+    file: str  # from the project folder, with "/"
+    before: str | None  # None: a new file
+    after: str
+
+
+def entry(agent: AgentSetup) -> dict:
+    """The server entry, the same in every JSON file."""
+    return {"command": COMMAND, "args": ["mcp", "--folder", agent.folder, "--agent", agent.name]}
+
+
+def hook_command(agent: AgentSetup, event: str) -> str:
+    return f"{COMMAND} hook {event} --agent {agent.key}"
+
+
+def plan(folder: Path, key: str) -> list[Change]:
+    """What connecting would change, without writing anything. Raises CantConnect."""
+    agent = AGENTS.get(key)
+    if agent is None:
+        raise CantConnect(f"Relay can't connect \"{key}\" yet.")
+    texts: dict[str, str | None] = {}
+
+    def current(name: str) -> str | None:
+        if name not in texts:
+            path = folder / name
+            texts[name] = path.read_text("utf-8") if path.exists() else None
+        return texts[name]
+
+    before = {}
+    for name in dict.fromkeys([agent.file, agent.hooks_file]):
+        before[name] = current(name)
+    if agent.file.endswith(".toml"):
+        texts[agent.file] = _mcp_toml(current(agent.file), agent)
+    else:
+        texts[agent.file] = _edit_json(current(agent.file), agent.file, lambda s: _add_server(s, agent),
+                                       f"Add this to its \"mcpServers\": \"{SERVER_NAME}\": {json.dumps(entry(agent))}")
+    texts[agent.hooks_file] = _edit_json(current(agent.hooks_file), agent.hooks_file,
+                                         lambda s: _add_hooks(s, agent),
+                                         "Add Relay's hooks to it: " + json.dumps(_add_hooks({}, agent)))
+    return [Change(name, before[name], texts[name]) for name in before if texts[name] != before[name]]
+
+
+def connect(folder: Path, key: str) -> AgentSetup:
+    """Add the relay server and Relay's hooks to that agent's settings in `folder`. Safe to run again."""
+    for change in plan(folder, key):
+        path = folder / change.file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(change.after, "utf-8")
+    return AGENTS[key]
+
+
+def connected(folder: Path) -> dict[str, bool]:
+    """Which agents already have the relay server and Relay's hooks in their settings here."""
+    found = {}
+    for key, agent in AGENTS.items():
+        try:
+            text = (folder / agent.file).read_text("utf-8")
+            if agent.file.endswith(".toml"):
+                server = SERVER_NAME in tomllib.loads(text).get("mcp_servers", {})
+            else:
+                server = SERVER_NAME in json.loads(text).get("mcpServers", {})
+            hooked = hook_command(agent, "prompt") in (folder / agent.hooks_file).read_text("utf-8")
+            found[key] = server and hooked
+        except (OSError, ValueError, AttributeError):
+            found[key] = False
+    return found
+
+
+# --- Editing the files ---
+
+def _edit_json(text: str | None, name: str, change, how: str) -> str:
+    """The file with `change` applied to its settings; keeps everything else in it."""
+    settings = {}
+    if text is not None:
+        try:
+            settings = json.loads(text or "{}")
+        except ValueError:
+            settings = None
+        if not isinstance(settings, dict):
+            raise CantConnect(f"{name} isn't plain JSON Relay can read, so it wasn't changed. {how}")
+    try:
+        change(settings)
+    except _Unexpected:
+        raise CantConnect(f"{name} isn't laid out the way Relay expects, so it wasn't changed. {how}") from None
+    return json.dumps(settings, indent=2) + "\n"
+
+
+class _Unexpected(Exception):
+    """A part of the settings isn't the kind of value the agent's docs describe."""
+
+
+def _part(settings: dict, key: str, kind: type):
+    value = settings.setdefault(key, kind())
+    if not isinstance(value, kind):
+        raise _Unexpected(key)
+    return value
+
+
+def _add_server(settings: dict, agent: AgentSetup) -> None:
+    servers = _part(settings, "mcpServers", dict)
+    if agent.shares_mcp and SERVER_NAME in servers:
+        return  # another agent's entry: relay mcp tells the agents apart by which program started it
+    servers[SERVER_NAME] = entry(agent)
+
+
+def _ours(handler) -> bool:
+    return isinstance(handler, dict) and any(str(handler.get(k, "")).startswith(f"{COMMAND} hook ")
+                                             for k in ("command", "bash", "powershell"))
+
+
+def _add_hooks(settings: dict, agent: AgentSetup) -> dict:
+    """Relay's three hooks, replacing any earlier Relay hooks and keeping everyone else's."""
+    if agent.style == "antigravity":  # {"relay": {"PreInvocation": [handler], "PostToolUse": [{matcher, hooks}]}}
+        ours = {}
+        for event, (name, matcher) in agent.events.items():
+            handler = {"type": "command", "command": hook_command(agent, event), "timeout": TIMEOUTS[event]}
+            ours[name] = [{"matcher": matcher, "hooks": [handler]} if matcher else handler]
+        settings[HOOK_NAME] = ours
+        return settings
+    if agent.style in ("copilot", "cursor"):
+        settings.setdefault("version", 1)
+    events = _part(settings, "hooks", dict)
+    for event, (name, matcher) in agent.events.items():
+        command = hook_command(agent, event)
+        listed = _part(events, name, list)
+        if agent.style == "copilot":
+            listed[:] = [h for h in listed if not _ours(h)]
+            listed.append({"type": "command", "command": command, "timeoutSec": TIMEOUTS[event]})
+        elif agent.style == "cursor":
+            listed[:] = [h for h in listed if not _ours(h)]
+            listed.append({"command": command})
+        else:  # Claude Code's form, also used by Codex and Gemini CLI: groups of handlers
+            kept = []
+            for group in listed:
+                if isinstance(group, dict) and isinstance(group.get("hooks"), list):
+                    group = {**group, "hooks": [h for h in group["hooks"] if not _ours(h)]}
+                    if not group["hooks"]:
+                        continue  # it held only Relay's hook
+                kept.append(group)
+            handler = {"type": "command", "command": command,
+                       "timeout": TIMEOUTS[event] * 1000 if agent.ms else TIMEOUTS[event]}
+            if agent.ms:
+                handler = {"name": HOOK_NAME, **handler}
+            kept.append({"matcher": matcher, "hooks": [handler]} if matcher else {"hooks": [handler]})
+            listed[:] = kept
+    return settings
+
+
+def _mcp_toml(text: str | None, agent: AgentSetup) -> str:
+    text = text or ""
+    try:
+        servers = tomllib.loads(text).get("mcp_servers", {})
+    except tomllib.TOMLDecodeError:
+        raise CantConnect(f"{agent.file} has a mistake in it, so it wasn't changed. Fix it, then connect again.") \
+            from None
+    if SERVER_NAME in servers:
+        return text  # already there; Python has no TOML writer, so we don't rewrite someone's file
+    args = ", ".join(json.dumps(a) for a in entry(agent)["args"])  # TOML strings are written like JSON's
+    block = f'[mcp_servers.{SERVER_NAME}]\ncommand = "{COMMAND}"\nargs = [{args}]\n'
+    return text + ("\n" if text and not text.endswith("\n\n") else "") + block

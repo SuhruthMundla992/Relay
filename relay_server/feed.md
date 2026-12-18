@@ -1,6 +1,17 @@
 # feed.py
 
-**Status:** MVP.
+**Status:** Prompts written and tested (Dec 17, 2026; `tests/test_feed.py`, needs `009_prompts.sql`). Briefings: server side written (Dec 17, 2026; `briefing.py`, see `plan/relay_server/briefing.md`).
+
+## Built so far: prompts and what they led to
+Every prompt is stored (plan/shared_context.md, "Prompts"), from any agent, through `relay hook`:
+| Route | What |
+| --- | --- |
+| `POST /projects/{id}/prompts` | The prompt, as it's sent: `{client_id, agent, session_id?, text, sent_at}`. Safe to send again |
+| `POST /projects/{id}/prompts/{client_id}/edited` | The agent edited these files |
+| `POST /projects/{id}/prompts/{client_id}/finished` | The agent's turn ended: link the tasks and notes of the turn |
+| `GET` / `PATCH /projects/{id}/prompt-sharing` | Does this person share their prompts' text here? |
+
+Synced changes are linked as they arrive (`sync.py` calls `feed.link_change`): same person, turn open or ended under 30 seconds ago, a file the agent edited or its session claimed. Session matching and times: see `migrations/009_prompts.md`.
 
 ## What it is
 The server side of the **shared prompt feed**: it stores every shared prompt and builds each agent's **briefing** (a short summary of what teammates are doing, added to the agent's context before it starts work).
@@ -9,7 +20,7 @@ The server side of the **shared prompt feed**: it stores every shared prompt and
 Merges and claims only protect the *same* file. Two agents told "set up the backend" and "create the project structure" at the same moment will build two competing backends in *different* files. The feed tells each agent what the others were just asked to do, before it starts.
 
 ## What will go in it
-- `add_prompt(session, text)`: store an already-scrubbed prompt in the `prompts` table and broadcast `prompt_shared` through `hub.py`, so the dashboard updates live. Skipped if the person opted out (`copies.share_prompts = false`).
+- `add_prompt`: built as `add` (above). Still to do: broadcast `prompt_shared` through `hub.py`, so the dashboard updates live.
 - `briefing(session) -> str`: builds the text the agent sees. Rules:
   - **Only what's new:** entries since this session's `last_briefed_at`, which is then updated.
   - **Only what's relevant:** teammates' recent prompts and session tasks, claims and plans touching overlapping files, and every project-wide `decision` (from `context_bank.py`).
@@ -17,7 +28,7 @@ Merges and claims only protect the *same* file. Two agents told "set up the back
   - **Nothing new and relevant → print nothing.** Silence is the default, not a briefing on every prompt.
   - **Never the agent's own prompts.** It already knows those.
   - **Open conflicts involving this person, always included** (one line each): "Unresolved conflict in app.py → login(). Ask the user which version to keep, then call resolve_conflict."
-- Opt-out: set or clear `share_prompts` for one person in one project.
+- Opt-out: built (`members.share_prompts`, the `prompt-sharing` routes).
 
 ## Keeping agents from getting confused or overloaded
 A teammate's prompt is written as an order ("set up a Flask backend"). Injected as-is, an agent may treat it as its own task and do it, which creates the duplicate work the feed exists to prevent. Too much of it also crowds the agent's context and makes its work worse. Rules:

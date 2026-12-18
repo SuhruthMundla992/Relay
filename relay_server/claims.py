@@ -102,7 +102,10 @@ async def claim(db: Database, member: Member, session_id: UUID, body: ClaimReque
             """INSERT INTO note_links (project_id, note_id, kind, to_file)
                SELECT $1, $2, 'about', f FROM unnest($3::text[]) AS f ON CONFLICT DO NOTHING""",
             member.project_id, task["id"], targets)
-    return ClaimReply(granted=True, targets=targets, task=task["number"], took_task=took)
+        # Everything the team knows about these files, so moving on to new files never misses it.
+        from relay_server import briefing  # here: briefing.py imports this file
+        context = await briefing.for_files(tx, member, session_id, [t for t in targets], nearby=True)
+    return ClaimReply(granted=True, targets=targets, task=task["number"], took_task=took, context=context)
 
 
 async def _task(tx, member: Member, number: int):

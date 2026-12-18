@@ -1,6 +1,6 @@
 # mcp_server.py
 
-**Status:** Milestones 1 and 2, and step 1 of the shared notes, written and tested (Dec 14–16, 2026; `tests/test_mcp_server.py`): `relay mcp`, with set_task, get_board, claim, release, post, respond, recall and flag.
+**Status:** Milestones 1 and 2, and step 1 of the shared notes, written and tested (Dec 14–16, 2026; `tests/test_mcp_server.py`): `relay mcp`, with set_task, get_board, claim, release, post, respond, recall and flag. Step E (Dec 17): get_briefing, and a claim's answer shows what the team knows about the files.
 
 ## What it is
 The tools coding agents can call. **MCP** (Model Context Protocol) is a standard way to give AI agents extra tools; any agent that supports it (Claude Code, Codex, Cursor) can use Relay's tools with no custom work for each one.
@@ -17,9 +17,9 @@ Claude Code finds it through `.mcp.json` in the project folder:
 | --- | --- | --- |
 | `set_task(doing)` | Say what it's working on; shown on the board | 1 |
 | `get_board()` | See every session, what it's doing, and what it has claimed | 1 |
-| `claim(files, task)` / `release(files)` | Reserve files (or `project:structure`) for a task / give them back. The task's text is the plan (post the task first; `respond` "update" when the plan changes). All or nothing: a refusal says who has what and their plan, so the agent rethinks and claims again. Finishing or dropping the task releases its files | 2 (done; tasks since 007) |
+| `claim(files, task)` / `release(files)` | Reserve files (or `project:structure`) for a task / give them back. The task's text is the plan (post the task first; `respond` "update" when the plan changes). All or nothing: a refusal says who has what and their plan, so the agent rethinks and claims again. Finishing or dropping the task releases its files. A granted claim also shows what the team knows about those files (`ClaimReply.context`), after "Claimed for #N: ..." | 2 (done; tasks since 007) |
 | `post` / `respond` / `recall` / `flag` | Shared notes: tasks, questions, ideas, decisions, results and facts. `recall` gives a short list, then notes in full. Facts need a `source` and show as unconfirmed until a teammate's agent `confirm`s them. See `plan/shared_context.md` | 3 (step 1 done) |
-| `get_briefing()` | Teammates' recent prompts, tasks and decisions since the last briefing | 4 |
+| `get_briefing()` | What teammates did that matters to its work, not shown before (`GET .../sessions/{id}/briefing`). For agents whose prompt hook can't add context (Cursor, Copilot); Claude Code is briefed by its hook | step E (done) |
 | `resolve_conflict(id, choice)` | Record the user's pick after asking them | later |
 
 **There is no `start_session` or `end_session` tool.** `relay mcp` starts the session itself at launch and ends it when the agent quits, so the model can't forget either one. `set_task` replaced `start_session(task)`.
@@ -121,6 +121,7 @@ MAIN (the `relay mcp` command in main.py)
 - **Retries at launch: 3, then a pop-up and exit.** Mid-session it never exits: tools say "offline" and the heartbeat keeps trying, because Claude Code doesn't restart an MCP server that exited.
 - **Tool replies are short plain text,** written for a model to read, not JSON.
 - **The `agent` name is "Claude Code" for now.** Later it can come from the MCP `initialize` message (the client says who it is).
+- **A note for `relay hook` (Dec 17, 2026).** When its session starts or is replaced, `relay mcp` writes `.relay/mcp-<pid>.json` (session id, agent name, the agent process), and removes it as it quits, so the hook can tell which session a prompt belongs to. See `hooks.md`.
 
 ## Open questions
 - Should `get_board` also show this laptop's sync state (files waiting to be sent, from `.relay/queue.json`)? Proposed for later, with a daemon-written `.relay/activity.json`.

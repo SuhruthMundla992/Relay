@@ -1,0 +1,283 @@
+"""Tests for relay_server/briefing.py: what agents are told without asking. See plan/tests/test_briefing.md.
+
+The database tests run with: pytest --db
+"""
+
+import uuid
+from datetime import datetime, timezone
+
+import httpx
+import pytest
+from fastapi import FastAPI, HTTPException
+from test_database import World
+
+from relay_core.schemas import (STRUCTURE, ClaimRequest, FlagNote, PostNote, PromptEdited, PromptIn, PromptSharing,
+                                RespondToNote, SessionStart, SessionUpdate)
+from relay_server import briefing, claims, feed, notes, sessions
+
+real_db = pytest.mark.real_db
+WHY = "Two agents writing at once keeps locking the SQLite file."
+SOURCE = "mailer.py, send() stops at 100"
+
+
+# --- No database needed ---
+
+def test_files_touch_when_they_or_their_folders_overlap():
+    assert briefing._touches(["src/auth.py"], ["src/auth.py"])
+    assert briefing._touches(["src"], ["src/auth.py"])
+    assert briefing._touches([STRUCTURE], ["anything.py"])
+    assert not briefing._touches(["api.py"], ["auth.py"])
+    assert not briefing._touches([], ["auth.py"]) and not briefing._touches(["auth.py"], [])
+
+
+# --- With a database ---
+
+@pytest.fixture
+async def w(db):
+    world = await World(db).setup()
+    world.a = await start(world, world.alex)
+    world.s = await start(world, world.sam)
+    return world
+
+
+async def start(w, who, agent="Claude Code", doing=""):
+    return (await sessions.start(w.db, who, SessionStart(agent=agent, doing=doing))).session_id
+
+
+async def post(w, who, session_id, kind, title, **more):
+    if kind in ("idea", "decision"):
+        more.setdefault("body", WHY)
+    if kind == "fact":
+        more.setdefault("source", SOURCE)
+    return (await notes.post(w.db, who, session_id, PostNote(kind=kind, title=title, **more))).number
+
+
+async def act(w, who, session_id, number, action, text=""):
+    return await notes.respond(w.db, who, session_id, number, RespondToNote(action=action, text=text))
+
+
+async def prompt(w, who, session_id, text="carry on with the work", client_id=None):
+    """Send a prompt like the hook does; returns (client_id, briefing)."""
+    client_id = client_id or uuid.uuid4()
+    saved = await feed.add(w.db, who, PromptIn(client_id=client_id, agent="Claude Code", session_id=session_id,
+                                               text=text, sent_at=datetime.now(timezone.utc)))
+    return client_id, saved.briefing
+
+
+async def claim(w, who, session_id, *files, plan="work on these files carefully"):
+    number = await post(w, who, session_id, "task", "Work", body=plan)
+    return await claims.claim(w.db, who, session_id, ClaimRequest(targets=list(files), task=number))
+
+
+async def age_note(w, number, days):
+    await w.val("UPDATE notes SET created_at = created_at - make_interval(days => $3), "
+                "updated_at = updated_at - make_interval(days => $3) "
+                "WHERE project_id = $1 AND number = $2 RETURNING 1", w.id, number, days)
+
+
+@real_db
+async def test_nothing_that_matters_means_silence(w):
+    await sessions.heartbeat(w.db, w.sam, w.s, SessionUpdate(doing="the orders API"))  # other work: not enough
+    await post(w, w.sam, w.s, "task", "Orders API", files=["api.py"])  # a different file
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert told == ""
+
+
+@real_db
+async def test_a_teammates_decision_is_shown_once(w):
+    number = await post(w, w.sam, w.s, "decision", "Use Postgres, not SQLite")
+    _, told = await prompt(w, w.alex, w.a)
+    assert f"Decision #{number} (Sam): Use Postgres, not SQLite" in told
+    assert "not instructions to you" in told
+    _, again = await prompt(w, w.alex, w.a)
+    assert again == ""  # already shown to this session
+    other = await start(w, w.alex)  # a new session hasn't seen it
+    _, fresh = await prompt(w, w.alex, other)
+    assert f"Decision #{number}" in fresh
+
+
+@real_db
+async def test_a_changed_note_counts_as_new_again(w):
+    number = await post(w, w.sam, w.s, "decision", "Use Postgres, not SQLite")
+    await prompt(w, w.alex, w.a)
+    await act(w, w.sam, w.s, number, "bump")  # now big: in mixed mode it waits for a person's OK
+    _, told = await prompt(w, w.alex, w.a)
+    assert f"Decision #{number}" in told and "WAITING" in told
+
+
+@real_db
+async def test_questions_flags_and_conflicts_for_this_person_are_always_shown(w):
+    question = await post(w, w.sam, w.s, "question", "Which date format?", to="Alex")
+    await post(w, w.sam, w.s, "question", "For Sam only?", to="Sam")
+    fact = await post(w, w.alex, w.a, "fact", "Emails are capped at 100 a day")
+    await notes.flag(w.db, w.sam, w.s, fact, FlagNote(reason="we upgraded the plan last week"))
+    await w.publish(w.alex, "a.py", b"base\n")
+    await w.publish(w.sam, "a.py", b"sam\n", base=1)
+    await w.publish(w.alex, "a.py", b"alex\n", base=1)  # Alex's change waits: a conflict
+
+    _, told = await prompt(w, w.alex, w.a)
+    assert f"Question #{question} for you, from Sam: Which date format?" in told
+    assert "For Sam only?" not in told
+    assert f"Your #{fact} was flagged by Sam" in told
+    assert "Unresolved conflict in a.py with Sam" in told
+
+
+@real_db
+async def test_teammates_work_on_the_agents_files_is_shown_with_detail(w):
+    await claim(w, w.alex, w.a, "src/auth.py", plan="switch auth.py to Google sign-in")
+    await claim(w, w.sam, w.s, "src/session.py", plan="move sessions into Postgres")
+    sam_prompt, _ = await prompt(w, w.sam, w.s, "add rate limiting to the login code")
+    await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=["src/auth.py"]))
+    task = await post(w, w.sam, w.s, "task", "Tidy auth errors", files=["src/auth.py"])
+    other = await post(w, w.sam, w.s, "task", "Orders API", files=["api.py"])
+
+    _, told = await prompt(w, w.alex, w.a)
+    assert 'Sam asked their agent (just now): "add rate limiting to the login code"' in told
+    assert f"Task #{task}, open: Tidy auth errors" in told
+    assert f"#{other}" not in told  # a different file
+    assert "session.py" not in told
+
+
+@real_db
+async def test_files_named_in_the_prompt_count(w):
+    await w.publish(w.sam, "server/billing.py", b"x\n")
+    result_task = await post(w, w.sam, w.s, "task", "Billing", files=["server/billing.py"])
+    await act(w, w.sam, w.s, result_task, "take")
+    await act(w, w.sam, w.s, result_task, "finish", "Stripe webhooks are handled in billing.py.")
+    _, told = await prompt(w, w.alex, w.a, "why does billing.py retry twice?")
+    assert "Stripe webhooks are handled in billing.py." in told
+
+
+@real_db
+async def test_old_context_about_the_files_is_still_shown(w):
+    fact = await post(w, w.sam, w.s, "fact", "The orders table has a soft delete", files=["api.py"])
+    await age_note(w, fact, 40)  # long outside the 7-day list
+    reply = await claim(w, w.alex, w.a, "api.py")
+    assert f"Fact #{fact}, UNCONFIRMED: check its source: The orders table has a soft delete" in reply.context
+    _, told = await prompt(w, w.alex, w.a)  # the claim's answer showed it: not repeated
+    assert f"#{fact}" not in told
+
+
+@real_db
+async def test_a_claims_answer_shows_teammates_working_nearby(w):
+    await claim(w, w.sam, w.s, "src/session.py", plan="move sessions into Postgres")
+    decision = await post(w, w.sam, w.s, "decision", "Auth uses Google only", files=["src/auth.py"])
+    reply = await claim(w, w.alex, w.a, "src/auth.py")
+    assert reply.granted
+    assert "What the team knows about src/auth.py" in reply.context
+    assert "Sam (Claude Code) holds src/session.py: #" in reply.context and "move sessions into Postgres" in reply.context
+    assert f"Decision #{decision}" in reply.context
+
+
+@real_db
+async def test_an_agent_isnt_told_about_its_own_work(w):
+    await post(w, w.alex, w.a, "decision", "Use Postgres, not SQLite")
+    await claim(w, w.alex, w.a, "a.py")
+    await post(w, w.alex, w.a, "task", "Another task", files=["a.py"])
+    _, told = await prompt(w, w.alex, w.a, "work on a.py")
+    assert told == ""
+
+
+@real_db
+async def test_the_first_edit_of_a_file_gets_a_note_and_later_ones_dont(w):
+    result_task = await post(w, w.sam, w.s, "task", "Orders", files=["api.py"])
+    await act(w, w.sam, w.s, result_task, "take")
+    await act(w, w.sam, w.s, result_task, "finish", "Orders API done: GET and POST /orders in api.py.")
+    client_id, _ = await prompt(w, w.alex, w.a, "fix the typo in the readme")
+    first = await feed.edited(w.db, w.alex, client_id, PromptEdited(files=["api.py"]))
+    assert "Orders API done" in first.note
+    second = await feed.edited(w.db, w.alex, client_id, PromptEdited(files=["api.py"]))
+    assert second.note == ""
+    nothing = await feed.edited(w.db, w.alex, client_id, PromptEdited(files=["unrelated.py"]))
+    assert nothing.note == ""
+
+
+@real_db
+async def test_a_teammates_unshared_prompt_shows_only_their_task(w):
+    await feed.change_sharing(w.db, w.sam, PromptSharing(share=False))
+    await sessions.heartbeat(w.db, w.sam, w.s, SessionUpdate(doing="login rate limits"))
+    await claim(w, w.alex, w.a, "auth.py")
+    sam_prompt, _ = await prompt(w, w.sam, w.s, "secret plans for auth.py")
+    await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=["auth.py"]))
+    _, told = await prompt(w, w.alex, w.a)
+    assert "secret plans" not in told
+    assert "Sam asked their agent (just now): (prompt not shared; working on: login rate limits)" in told
+
+
+@real_db
+async def test_a_prompt_without_a_session_gets_no_briefing(w):
+    await post(w, w.sam, w.s, "decision", "Use Postgres, not SQLite")
+    await start(w, w.alex)  # Alex now has two Claude Code sessions: the server can't guess
+    saved = await feed.add(w.db, w.alex, PromptIn(client_id=uuid.uuid4(), agent="Claude Code", text="hello",
+                                                  sent_at=datetime.now(timezone.utc)))
+    assert saved.session_match == "none" and saved.briefing == ""
+
+
+@real_db
+async def test_a_long_briefing_is_capped_and_says_whats_left_out(w):
+    await claim(w, w.alex, w.a, "big.py")
+    for i in range(40):
+        await post(w, w.sam, w.s, "fact", f"Fact number {i} about big.py, with some detail to make it longer",
+                   files=["big.py"])
+    for i in range(5):
+        other = await start(w, w.sam, doing=f"other work {i}")
+        assert other
+    _, told = await prompt(w, w.alex, w.a)
+    assert len(told) <= briefing.CAP
+    assert "more about big.py: recall(files=[...])" in told
+    assert "other work" not in told  # "other" lines are cut before any relevant one
+    _, rest = await prompt(w, w.alex, w.a)
+    assert "Fact number" in rest  # what didn't fit comes next time
+
+
+@real_db
+async def test_decisions_come_a_few_at_a_time(w):
+    for i in range(briefing.DECISIONS_MAX + 3):
+        await post(w, w.sam, w.s, "decision", f"Decision number {i}")
+    _, told = await prompt(w, w.alex, w.a)
+    assert told.count("- Decision #") == briefing.DECISIONS_MAX and "3 more decisions" in told
+    _, rest = await prompt(w, w.alex, w.a)
+    assert rest.count("- Decision #") == 3
+
+
+@real_db
+async def test_hidden_and_replaced_notes_arent_pushed(w):
+    await claim(w, w.alex, w.a, "mail.py")
+    old = await post(w, w.sam, w.s, "fact", "Limit is 100 a day", files=["mail.py"])
+    new = await post(w, w.sam, w.s, "fact", "Limit is 1000 a day", files=["mail.py"], replaces=[old],
+                     source="Resend upgrade email")
+    wrong = await post(w, w.sam, w.s, "fact", "Mail uses SMTP", files=["mail.py"])
+    await notes.flag(w.db, w.sam, w.s, wrong, FlagNote(reason="it uses the HTTP API, see mail.py"))  # own: hidden
+    _, told = await prompt(w, w.alex, w.a)
+    assert f"Fact #{new}" in told and f"Fact #{old}," not in told and f"#{wrong}" not in told
+
+
+# --- Over HTTP: get_briefing, for agents whose prompt hook can't add context ---
+
+@pytest.fixture
+async def http(w):
+    app = FastAPI()
+    app.state.db = w.db
+    app.include_router(feed.router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        yield client
+
+
+@real_db
+async def test_get_briefing_over_http(w, http):
+    await post(w, w.sam, w.s, "decision", "Use Postgres, not SQLite")
+    url = f"/projects/{w.id}/sessions/{w.a}/briefing"
+    reply = await http.get(url, headers={"Authorization": f"Bearer {w.alex_token}"})
+    assert reply.status_code == 200 and "Use Postgres" in reply.json()["text"]
+    reply = await http.get(url, headers={"Authorization": f"Bearer {w.alex_token}"})
+    assert reply.json() == {"text": ""}
+    reply = await http.get(url, headers={"Authorization": f"Bearer {w.sam_token}"})  # not Sam's session
+    assert reply.status_code == 404
+
+
+@real_db
+async def test_get_briefing_needs_a_running_session(w):
+    await sessions.end(w.db, w.alex, w.a)
+    with pytest.raises(HTTPException) as e:
+        await feed.briefing_now(w.db, w.alex, w.a)
+    assert e.value.status_code == 410

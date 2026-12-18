@@ -24,7 +24,7 @@ dependencies = [
 dev = ["pytest", "pytest-asyncio", "ruff"]
 
 [project.scripts]
-relay = "relay_cli.main:app"
+relay = "relay_cli.entry:run"  # entry.py: a fast path for `relay hook`
 relay-server = "relay_server.main:run"
 
 [build-system]

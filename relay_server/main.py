@@ -15,7 +15,7 @@ import asyncpg
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from relay_server import accounts, claims, conflicts, hub, notes, projects, sessions, sync
+from relay_server import accounts, claims, conflicts, feed, hub, notes, projects, sessions, sync
 from relay_server.config import Settings
 from relay_server.db import Database
 
@@ -49,7 +49,7 @@ def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAP
     app.state.check_sign_in = partial(accounts.supabase_user, settings)
     app.state.code_guards = accounts.Guards()
 
-    for part in (projects, sync, conflicts, hub, accounts, sessions, claims, notes):
+    for part in (projects, sync, conflicts, hub, accounts, sessions, claims, notes, feed):
         app.include_router(part.router)
 
     @app.get("/health")

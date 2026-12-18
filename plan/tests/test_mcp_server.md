@@ -2,6 +2,8 @@
 
 **Status:** Written. The real-server case runs with `pytest --db`.
 
-With a fake server: start retries (2 s, then 4 s) and gives up after 3 tries; a lost login isn't retried; one pop-up for going offline and one for coming back; an ended session (410) is replaced once, keeping its task, even when two calls notice at the same time; set_task tidies the text, works offline and is sent later; a lost login stops Relay and the tools say why; ending never raises; how the board reads.
+Also (in `test_hooks.py`): the session note for `relay hook` is written at start and removed at the end.
 
-For real: `relay mcp` runs as a child process and the test talks MCP to it over stdin/stdout, like Claude Code. The session starts at launch, `tools/list` shows only set_task and get_board, set_task shows on the board, get_board marks "(you)", and closing stdin ends the session. Also: a server that can't be reached and an unlinked folder both exit with a reason on stderr and nothing on stdout.
+With a fake server: start retries (2 s, then 4 s) and gives up after 3 tries; a lost login isn't retried; one pop-up for going offline and one for coming back; an ended session (410) is replaced once, keeping its task, even when two calls notice at the same time; set_task tidies the text, works offline and is sent later; a granted claim shows what the team knows about the files after "Claimed for #N"; get_briefing asks for this session and says so when there's nothing new; a lost login stops Relay and the tools say why; ending never raises; how the board reads.
+
+For real: `relay mcp` runs as a child process and the test talks MCP to it over stdin/stdout, like Claude Code. The session starts at launch, `tools/list` shows Relay's tools (get_briefing among them), set_task shows on the board, get_board marks "(you)", and closing stdin ends the session. Also: a server that can't be reached and an unlinked folder both exit with a reason on stderr and nothing on stdout.
