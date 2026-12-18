@@ -23,9 +23,9 @@ Merges and claims only protect the *same* file. Two agents told "set up the back
 - `add_prompt`: built as `add` (above). Still to do: broadcast `prompt_shared` through `hub.py`, so the dashboard updates live.
 - `briefing(session) -> str`: builds the text the agent sees. Rules:
   - **Only what's new:** entries since this session's `last_briefed_at`, which is then updated.
-  - **Only what's relevant:** teammates' recent prompts and session tasks, claims and plans touching overlapping files, and every project-wide `decision` (from `context_bank.py`).
-  - **A hard cap** of roughly 300–500 **tokens** (the word-pieces AI models read; about ¾ of a word each). Drop the oldest and least relevant entries first.
-  - **Nothing new and relevant → print nothing.** Silence is the default, not a briefing on every prompt.
+  - **Everything new, detail only where it's relevant** (changed Dec 18, see `plan/relay_server/briefing.md`): every new teammate note and a line per teammate at work, one short line each; teammates' recent prompts, claims and plans touching overlapping files in detail; every project-wide `decision`.
+  - **A hard cap** of roughly 750 **tokens** (was 300–500; raised Dec 18) (the word-pieces AI models read; about ¾ of a word each). Drop the oldest and least relevant entries first.
+  - **Nothing new → print nothing.** Silence is the default, not a briefing on every prompt.
   - **Never the agent's own prompts.** It already knows those.
   - **Open conflicts involving this person, always included** (one line each): "Unresolved conflict in app.py → login(). Ask the user which version to keep, then call resolve_conflict."
 - Opt-out: built (`members.share_prompts`, the `prompt-sharing` routes).

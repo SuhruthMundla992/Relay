@@ -63,7 +63,7 @@ REQUEST_TIMEOUT = 3.0  # seconds, for each request
 STARTUP_WAIT = 3.0  # seconds the prompt hook waits for a relay mcp that's starting (note_starting)
 STARTING_MAX = 15.0  # seconds a "starting" note counts; after that relay mcp is stuck or gave up
 PAYLOADS_KEPT = 50  # saved payloads kept, when saving is on (save_payload)
-REPLY_MAX = 1_000_000  # bytes of a reply read at most (a briefing is capped at 2000 characters)
+REPLY_MAX = 1_000_000  # bytes of a reply read at most (a briefing is capped at 3000 characters)
 
 
 # --- What every adapter produces ---
