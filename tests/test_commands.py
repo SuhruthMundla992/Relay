@@ -38,7 +38,7 @@ def relay(*args):
 
 def test_help_lists_the_commands():
     out = relay("--help").output
-    for command in ("create", "join", "up", "status", "resolve", "settings", "mcp"):
+    for command in ("create", "join", "up", "status", "resolve", "settings", "mcp", "connect", "prompts"):
         assert command in out
 
 
@@ -56,6 +56,42 @@ def test_an_unencrypted_server_is_refused(tmp_path):
 def test_a_server_that_isnt_running_says_so(tmp_path):
     result = relay("create", "demo", "--name", "Alex", "--folder", tmp_path, "--server", "http://127.0.0.1:9")
     assert result.exit_code == 1 and "Can't reach the Relay server" in result.output
+
+
+def linked_here(tmp_path):
+    """A linked folder without a server: enough for commands that only touch the folder."""
+    from relay_cli.daemon import link_folder
+
+    folder = tmp_path / "project"
+    folder.mkdir()
+    link_folder(folder, uuid.uuid4(), "http://127.0.0.1:9", "token", home=tmp_path / "home")
+    return folder
+
+
+def test_connect_shows_the_changes_and_asks_first(tmp_path):
+    folder = linked_here(tmp_path)
+    said_no = runner.invoke(app, ["connect", "claude-code", "--folder", str(folder)], input="n\n")
+    assert said_no.exit_code == 1 and "Nothing was changed." in said_no.output
+    assert ".mcp.json (new)" in said_no.output and "relay hook prompt --agent claude-code" in said_no.output
+    assert not (folder / ".mcp.json").exists() and not (folder / ".claude").exists()
+    said_yes = runner.invoke(app, ["connect", "claude-code", "--folder", str(folder)], input="y\n")
+    assert said_yes.exit_code == 0 and "trust this folder" in said_yes.output
+    assert (folder / ".mcp.json").exists() and (folder / ".claude" / "settings.json").exists()
+    again = relay("connect", "claude-code", "--folder", folder)
+    assert again.exit_code == 0 and "Nothing to change." in again.output
+
+
+def test_connect_several_agents_at_once_and_refuse_unknown_ones(tmp_path):
+    folder = linked_here(tmp_path)
+    done = relay("connect", "codex", "copilot", "--folder", folder, "--yes")
+    assert done.exit_code == 0 and "Codex: connected." in done.output and "GitHub Copilot: connected." in done.output
+    unknown = relay("connect", "notepad", "--folder", folder, "--yes")
+    assert unknown.exit_code == 1 and "can't connect" in unknown.output
+
+
+def test_prompts_takes_only_on_or_off(tmp_path):
+    result = relay("prompts", "maybe", "--folder", linked_here(tmp_path))
+    assert result.exit_code == 1 and "relay prompts on" in result.output
 
 
 def test_resolve_only_takes_mine_or_theirs(tmp_path):
@@ -117,6 +153,18 @@ def test_settings_show_and_change_the_decision_mode(server_url, tmp_path):
     assert changed.exit_code == 0 and "free" in changed.output and "14 days" in changed.output
     wrong = relay("settings", "--decisions", "anything", "--folder", alex)
     assert wrong.exit_code == 1 and "free, mixed or strict" in wrong.output
+
+
+@pytest.mark.real_db
+def test_prompts_on_and_off(server_url, tmp_path):
+    alex = tmp_path / "alex"
+    assert relay("create", "demo", "--name", "Alex", "--folder", alex, "--server", server_url).exit_code == 0
+    shown = relay("prompts", "--folder", alex)
+    assert shown.exit_code == 0 and "Prompts: shared." in shown.output
+    off = relay("prompts", "off", "--folder", alex)
+    assert off.exit_code == 0 and "not shared" in off.output
+    assert "not shared" in relay("prompts", "--folder", alex).output
+    assert "Prompts: shared." in relay("prompts", "on", "--folder", alex).output
 
 
 @pytest.mark.real_db

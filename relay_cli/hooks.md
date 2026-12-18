@@ -1,6 +1,6 @@
 # hooks.py
 
-**Status:** Step C written and tested (Dec 17, 2026; `tests/test_hooks.py`): the `relay hook` command and the Claude Code adapter. The briefing and file notes reach the model since step E (Dec 17; the server side is `relay_server/briefing.py`). Other agents' adapters and `relay hooks install` come in step D (HANDOFF / `plan/shared_context.md`, "Prompts").
+**Status:** Step C written and tested (Dec 17, 2026; `tests/test_hooks.py`): the `relay hook` command and the Claude Code adapter. The briefing and file notes reach the model since step E (Dec 17; the server side is `relay_server/briefing.py`). Step D (Dec 17): adapters for Codex, Gemini CLI, Antigravity, GitHub Copilot and Cursor, and telling agents apart by the program that started the hook. `relay connect` writes the hook settings (`connect.py`). None of the other agents has been tried for real yet (step F).
 
 ## What it is
 The code behind `relay hook <event> --agent <name>`, the command a coding agent runs automatically when its person sends a prompt, when it edits a file, and when its turn ends. It records each prompt and what it changed, for the team (`relay_server/feed.py`).
@@ -16,7 +16,25 @@ A **hook** is a command an agent program runs automatically when a certain event
 
 An **adapter** per agent turns that agent's JSON into the same three things: which conversation (the agent's own id), the prompt's text, and the edited files. It also turns Relay's answer into that agent's output format, because they differ:
 - Claude Code: on `prompt`, plain text goes into the model's context; on `edit`, only the JSON field `hookSpecificOutput.additionalContext` reaches the model; on `stop`, nothing.
-- Gemini CLI: JSON only, always. Codex: nothing at all on `Stop`. (Step D; see `plan/relay_cli/hook_adapters.md`.)
+- The others: see the table below.
+
+## The adapters (Dec 17, 2026; research in `plan/relay_cli/hook_adapters.md`)
+| `--agent` | Shown as | prompt / edit / stop | Edited file from | What it prints | How sure |
+| --- | --- | --- | --- | --- | --- |
+| `claude-code` | Claude Code | `UserPromptSubmit` / `PostToolUse` / `Stop` | `tool_input.file_path`; Bash's `bashEditDiff` | prompt: plain text; edit: JSON `additionalContext` | Tried for real |
+| `codex` | Codex | `UserPromptSubmit` / `PostToolUse` (`apply_patch`) / `Stop` | the `*** Update File:` (Add, Delete, Move to) lines of the patch | as Claude Code; nothing on `Stop` | Patch lines unconfirmed |
+| `gemini` | Gemini CLI | `BeforeAgent` / `AfterTool` (`write_file`, `replace`) / `AfterAgent` | `tool_input.file_path` | JSON always (`{}` when there's nothing) | Field names from the tools page |
+| `antigravity` | Antigravity | `PreInvocation` (prompt in `lastUserInput`) / `PostToolUse` (`write_file`, `edit_file`) / `Stop` | `toolCall.args.Path` | prompt: `injectSteps` with a `systemMessage`; else `{}`; nothing on `Stop` | Path key inferred |
+| `copilot` | GitHub Copilot | `userPromptSubmitted` / `postToolUse` (`edit`, `create`) / `agentStop` | `toolArgs`: `path`, `file_path` or `filePath` (not documented) | prompt: nothing (Copilot ignores it); edit: `{"additionalContext": ...}` | Path key unconfirmed |
+| `cursor` | Cursor | `beforeSubmitPrompt` / `afterFileEdit` / `stop` | `file_path` | nothing (it can't add context) | All unconfirmed |
+
+Copilot and Cursor can't add a briefing when a prompt is sent, so their agents call the `get_briefing` tool. Where a field name isn't confirmed, the adapter tries several likely keys, and any odd input just means nothing is recorded.
+
+**Antigravity's prompt event runs before every model call,** not once per prompt (`invocationNum` counts them; the docs don't say whether it restarts per prompt). So the turn file keeps a hash of the prompt: the same prompt again while its turn is open is the same turn, not a new prompt. Antigravity can't show a note after an edit (`PostToolUse` can only replace the tool's output), so file notes wait in the turn file and go out with the next `PreInvocation`, before the model's next call.
+
+**Which agent is really running the hook.** Copilot also runs the hooks in `.claude/settings.json`, so one prompt could be recorded twice, once as "Claude Code". The hook walks up to the agent's program (as for session matching, below) and looks at its name: `claude`, `codex`, `cursor`, `antigravity`, `gemini`, `copilot`, or `code` (VS Code, so Copilot). If it's another agent's program, the hook does nothing: that agent's own hooks record the prompt. If the name is unknown (a CLI running under `node`), it trusts `--agent`. `relay mcp` uses the same check for the name on the board, because VS Code reads Claude Code's `.mcp.json`.
+
+**Checking unconfirmed field names.** Create an empty `.relay/save-payloads` file and every hook saves what the agent sent in `.relay/payloads/` (the newest 50). Prompts are saved as typed, secrets and all, so turn it on only to test, and delete the folder after.
 
 Every event returns an `Outcome` with an optional note for the model, taken from the server's reply:
 | Event | The server's reply | What the model sees |
@@ -29,11 +47,11 @@ Every event returns an `Outcome` with an optional note for the model, taken from
 
 **Speed** (measured Dec 17 on this laptop, server running locally, database in Supabase): the hook starts in about 0.4 s, and the server answers a prompt in about 0.8 s, because each of its ~15 database queries is a trip to Supabase (~37 ms each). A server running next to its database answers in a fraction of that.
 
-## How it's set up in Claude Code (until `relay hooks install` exists)
-In the project's `.claude/settings.json`:
+## How it's set up in Claude Code
+`relay connect claude-code` (or the relay app's Connect button) writes this into the project's `.claude/settings.json`, keeping every other setting and hook. Claude Code runs it only once you trust the folder:
 ```json
 {"hooks": {
-  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "relay hook prompt --agent claude-code", "timeout": 10}]}],
+  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "relay hook prompt --agent claude-code", "timeout": 15}]}],
   "PostToolUse": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
                    "hooks": [{"type": "command", "command": "relay hook edit --agent claude-code", "timeout": 10}]}],
   "Stop": [{"hooks": [{"type": "command", "command": "relay hook stop --agent claude-code", "timeout": 10}]}]
@@ -68,6 +86,9 @@ Why not just "the nearest common parent"? Two Claude Code windows in one termina
 | A prompt with no turn file (the hook was installed mid-turn) | Edits and stop are ignored until the next prompt |
 | A turn that never stopped | The next prompt replaces it; turn files older than a day are deleted |
 | The offline queue | The outbox here, not `offline_queue.py` (that's for file saves, which the sync engine already queues) |
+| Outbox order when the clock doesn't move | Each new item is numbered after the newest one waiting. Windows' clock can give two quick items the same time, and an edit sent before its prompt is refused |
+| Claude Code's `FileChanged` event | Not used. It fires for any change to a watched file, including teammates' changes that Relay's sync writes into the folder, so it can't say which changes this prompt made. Shell edits that `bashEditDiff` misses still link to the prompt through synced changes (`feed.link_change`) |
+| Prompt hook timeout | 15 s (Claude Code's default is 30, and a timed-out hook's output is lost); edit and stop 10 s |
 
 ## Talks to
 `relay_core/scrub.py`, `config.py` (the project link and the token), `files.py` (atomic writes), `mcp_server.py` (writes the session note), and the server's prompt routes (`relay_server/feed.py`) over HTTP.

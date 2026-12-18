@@ -14,9 +14,9 @@ The CLI's commands: it defines every `relay ...` command. The `relay` command it
 | `relay setup` | Detect dependencies and install them after you confirm | Yes |
 | `relay status` | Show mode, connection and pending changes | Yes |
 | `relay mcp` | Run the MCP server (your agent launches this) | Yes |
-| `relay connect claude` | Add Relay's MCP server and prompt hook to the project's Claude Code settings (shows the change and asks first) | Yes |
-| `relay hook prompt/edit/stop --agent <name>` | Run by the agent's hooks: records each prompt, the files it edited and the end of the turn (see `hooks.md`). Written Dec 17, 2026; the briefing comes in step E | Yes |
-| `relay feed on/off` | Share your prompts with the project, or stop | Yes |
+| `relay connect <agent>...` | Add Relay's MCP server and hooks to the project's settings for claude-code, codex, cursor, antigravity, gemini or copilot (shows each file's change and asks first; `--yes` skips asking). Written Dec 17, 2026 (`connect.py`) | Yes |
+| `relay hook prompt/edit/stop --agent <name>` | Run by the agent's hooks: records each prompt, the files it edited and the end of the turn (see `hooks.md`). Prints the briefing for the model. Written Dec 17, 2026 | Yes |
+| `relay prompts [on/off]` | Share your prompts' text with the project, or stop; with nothing, shows which. Written Dec 17, 2026 | Yes |
 | `relay mode live/review/manual` | Switch sync mode | Later (the MVP is live mode only) |
 | `relay pull` / `relay publish` | Bring in Incoming changes / publish your drafts | Later |
 | `relay export --git` | Export history as a git repo | Later |

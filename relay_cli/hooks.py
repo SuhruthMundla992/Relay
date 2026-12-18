@@ -30,6 +30,7 @@ hook. Resending is safe: the server stores each client_id once, and edits and
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -59,6 +60,7 @@ TURN_MAX_AGE = 24 * 3600  # seconds: a turn file this old is a leftover (the age
 ENV_FILE_LIMIT = 256 * 1024  # bytes: .env files bigger than this aren't read
 PROMPT_MAX = 4000  # = schemas.PROMPT_MAX (a test checks); not imported, because Pydantic is slow to load
 REQUEST_TIMEOUT = 3.0  # seconds, for each request
+PAYLOADS_KEPT = 50  # saved payloads kept, when saving is on (save_payload)
 REPLY_MAX = 1_000_000  # bytes of a reply read at most (a briefing is capped at 2000 characters)
 
 
@@ -70,6 +72,7 @@ class HookInput:
     folder: str | None = None  # where the agent says it's working
     prompt: str | None = None  # prompt: what the person typed
     files: list[str] = field(default_factory=list)  # edit: the files changed, as the agent gave them
+    repeats: bool = False  # prompt: sent before every model call, so the same prompt comes again in a turn
 
 
 @dataclass
@@ -84,10 +87,46 @@ class Agent:
     name: str  # as teammates see it; must match `relay mcp --agent`, because the server compares them
     read: Callable[[str, dict], HookInput | None]  # (event, the agent's JSON) -> what happened, or None
     reply: Callable[[str, Outcome], str]  # (event, outcome) -> what to print, in this agent's format
+    programs: tuple[str, ...] = ()  # its program's name, lower case, without ".exe" (see running_agent)
+    notes_later: bool = False  # can't show a note after an edit: keep it for the next prompt event
 
 
-# --- Claude Code (plan/relay_cli/hook_adapters.md) ---
+# --- The adapters (plan/relay_cli/hook_adapters.md) ---
+# Parse defensively: a missing key, an extra key or an odd type must never fail the hook.
+# Facts marked "unconfirmed" in hook_adapters.md are read from several likely keys; turn on
+# saving payloads (see save_payload) to check them against a real agent.
 
+def _get(data, *path):
+    """data["a"]["b"]..., or None if anything on the way is missing or not a dict."""
+    for key in path:
+        if not isinstance(data, dict):
+            return None
+        data = data.get(key)
+    return data
+
+
+def _dict(value) -> dict:
+    if isinstance(value, str):  # some agents send tool arguments as a JSON string
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _path_in(args: dict, *keys: str) -> list[str]:
+    for key in keys:
+        if _text(args.get(key)):
+            return [_text(args.get(key))]
+    return []
+
+
+def _context_json(event_name: str, outcome: Outcome) -> str:
+    """The `hookSpecificOutput.additionalContext` form (Claude Code, Codex, Gemini CLI)."""
+    return json.dumps({"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": outcome.context}})
+
+
+# Claude Code: UserPromptSubmit, PostToolUse, Stop.
 CLAUDE_EDIT_TOOLS = {"Edit", "Write", "MultiEdit"}
 
 
@@ -99,14 +138,13 @@ def claude_code_read(event: str, data: dict) -> HookInput | None:
         return got if got.prompt else None
     if event == "edit":
         tool = data.get("tool_name")
-        given = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+        given = _dict(data.get("tool_input"))
         if tool in CLAUDE_EDIT_TOOLS:
-            got.files = [_text(given.get("file_path"))]
+            got.files = _path_in(given, "file_path")
         elif tool == "NotebookEdit":
-            got.files = [_text(given.get("notebook_path"))]
-        elif tool == "Bash":  # newer versions list the files a shell command changed
-            answer = data.get("tool_response") if isinstance(data.get("tool_response"), dict) else {}
-            diff = answer.get("bashEditDiff") if isinstance(answer.get("bashEditDiff"), dict) else {}
+            got.files = _path_in(given, "notebook_path")
+        elif tool == "Bash":  # listed only with bashEditDiffEnabled, or in auto / bypass modes (a beta)
+            diff = _dict(_get(data, "tool_response", "bashEditDiff"))
             for key in ("changedFiles", "createdFiles", "deletedFiles"):
                 for item in diff.get(key) or []:
                     got.files.append(_text(item.get("path") or item.get("file_path")) if isinstance(item, dict)
@@ -122,18 +160,160 @@ def claude_code_reply(event: str, outcome: Outcome) -> str:
     if event == "prompt":
         return outcome.context  # plain text on the prompt hook goes into the model's context
     if event == "edit":  # after an edit, only this JSON field reaches the model
-        return json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
-                                                  "additionalContext": outcome.context}})
+        return _context_json("PostToolUse", outcome)
     return ""  # stop: nothing
 
 
-AGENTS = {"claude-code": Agent("Claude Code", claude_code_read, claude_code_reply)}
+# Codex: the same events and output as Claude Code. Edits come as `apply_patch`, with the
+# file names inside the patch text (unconfirmed: log a real payload).
+PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", re.MULTILINE)
+
+
+def codex_read(event: str, data: dict) -> HookInput | None:
+    got = HookInput(conversation=_text(data.get("session_id")) or "default", folder=_text(data.get("cwd")) or None)
+    if event == "prompt":
+        got.prompt = _text(data.get("prompt"))
+        return got if got.prompt else None
+    if event == "edit":
+        given = _dict(data.get("tool_input"))
+        patch = given.get("command") if "command" in given else data.get("tool_input")
+        if isinstance(patch, list):  # ["apply_patch", "<patch>"]
+            patch = "\n".join(p for p in patch if isinstance(p, str))
+        got.files = [a or b for a, b in PATCH_FILE.findall(patch)] if isinstance(patch, str) else []
+        got.files = got.files or _path_in(given, "file_path", "path")
+        return got if got.files else None
+    return got
+
+
+def codex_reply(event: str, outcome: Outcome) -> str:
+    if not outcome.context or event == "stop":
+        return ""  # Codex's Stop expects JSON or nothing: print nothing
+    return outcome.context if event == "prompt" else _context_json("PostToolUse", outcome)
+
+
+# Gemini CLI: BeforeAgent, AfterTool (write_file, replace), AfterAgent. stdout must be JSON, always.
+def gemini_read(event: str, data: dict) -> HookInput | None:
+    got = HookInput(conversation=_text(data.get("session_id")) or os.environ.get("GEMINI_SESSION_ID") or "default",
+                    folder=_text(data.get("cwd")) or os.environ.get("GEMINI_PROJECT_DIR"))
+    if event == "prompt":
+        got.prompt = _text(data.get("prompt"))
+        return got if got.prompt else None
+    if event == "edit":
+        got.files = _path_in(_dict(data.get("tool_input")), "file_path", "absolute_path", "path")
+        return got if got.files else None
+    return got
+
+
+def gemini_reply(event: str, outcome: Outcome) -> str:
+    if outcome.context and event == "prompt":
+        return _context_json("BeforeAgent", outcome)
+    if outcome.context and event == "edit":
+        return _context_json("AfterTool", outcome)
+    return "{}"
+
+
+# Antigravity: PreInvocation (before every model call; the prompt is `lastUserInput`),
+# PostToolUse (edit_file, write_file; the path is `toolCall.args.Path`), Stop.
+def antigravity_read(event: str, data: dict) -> HookInput | None:
+    roots = data.get("workspacePaths")
+    folder = roots[0] if isinstance(roots, list) and roots and isinstance(roots[0], str) else _text(data.get("cwd"))
+    got = HookInput(conversation=_text(data.get("conversationId")) or "default", folder=folder or None)
+    if event == "prompt":
+        got.prompt = _text(data.get("lastUserInput"))
+        got.repeats = True  # PreInvocation runs before every model call, not once per prompt
+        return got if got.prompt else None
+    if event == "edit":
+        got.files = _path_in(_dict(_get(data, "toolCall", "args")), "Path", "path", "TargetFile", "file_path")
+        return got if got.files else None
+    return got
+
+
+def antigravity_reply(event: str, outcome: Outcome) -> str:
+    if event == "prompt" and outcome.context:
+        return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": outcome.context}}]})
+    return "" if event == "stop" else "{}"  # Stop needs a decision we don't make: print nothing
+
+
+# GitHub Copilot: userPromptSubmitted (its output is ignored), postToolUse (edit, create;
+# the path key isn't documented), agentStop (the end of a turn; sessionEnd is the whole session).
+def copilot_read(event: str, data: dict) -> HookInput | None:
+    got = HookInput(conversation=_text(data.get("sessionId")) or _text(data.get("session_id")) or "default",
+                    folder=_text(data.get("cwd")) or None)
+    if event == "prompt":
+        got.prompt = _text(data.get("prompt"))
+        return got if got.prompt else None
+    if event == "edit":
+        if _text(data.get("toolName")) not in ("edit", "create"):
+            return None
+        got.files = _path_in(_dict(data.get("toolArgs")), "path", "file_path", "filePath", "file")
+        return got if got.files else None
+    return got
+
+
+def copilot_reply(event: str, outcome: Outcome) -> str:
+    if event == "edit" and outcome.context:
+        return json.dumps({"additionalContext": outcome.context})
+    return ""  # the prompt hook can't add context (Copilot's agent calls get_briefing instead)
+
+
+# Cursor: beforeSubmitPrompt, afterFileEdit, stop. All unconfirmed (its docs page redirects
+# off-site). It can't add context at prompt time: its agent calls get_briefing.
+def cursor_read(event: str, data: dict) -> HookInput | None:
+    roots = data.get("workspace_roots")
+    folder = roots[0] if isinstance(roots, list) and roots and isinstance(roots[0], str) else None
+    got = HookInput(conversation=_text(data.get("conversation_id")) or _text(data.get("session_id")) or "default",
+                    folder=folder)
+    if event == "prompt":
+        got.prompt = _text(data.get("prompt"))
+        return got if got.prompt else None
+    if event == "edit":
+        got.files = _path_in(data, "file_path", "path")
+        return got if got.files else None
+    return got
+
+
+def cursor_reply(event: str, outcome: Outcome) -> str:
+    return ""
+
+
+AGENTS = {
+    "claude-code": Agent("Claude Code", claude_code_read, claude_code_reply, programs=("claude",)),
+    "codex": Agent("Codex", codex_read, codex_reply, programs=("codex",)),
+    "gemini": Agent("Gemini CLI", gemini_read, gemini_reply, programs=("gemini",)),
+    "antigravity": Agent("Antigravity", antigravity_read, antigravity_reply, programs=("antigravity",),
+                         notes_later=True),
+    "copilot": Agent("GitHub Copilot", copilot_read, copilot_reply, programs=("copilot", "code")),
+    "cursor": Agent("Cursor", cursor_read, cursor_reply, programs=("cursor",)),
+}
 
 
 def find_agent(given: str) -> Agent | None:
     """By key ("claude-code") or display name ("Claude Code"), any case."""
     key = given.strip().lower()
     return AGENTS.get(key) or next((a for a in AGENTS.values() if a.name.lower() == key), None)
+
+
+def running_agent(me: int | None = None, processes: Callable | None = None) -> Agent | None:
+    """The agent whose program started this one, by the program's name, or None if it's not one we know.
+
+    Needed because files are shared between agents: Copilot also runs the hooks in
+    .claude/settings.json, and VS Code reads the same .mcp.json as Claude Code. Programs
+    that run under Node or Python ("node") can't be told apart this way: then None.
+    """
+    found = agent_process_info(me, processes)
+    if found is None:
+        return None
+    name = re.split(r"[\s._-]", found[1].lower().rsplit("/", 1)[-1].rsplit("\\", 1)[-1], maxsplit=1)[0]
+    return next((a for a in AGENTS.values() if name in a.programs), None)
+
+
+def agent_name(given: str) -> str:
+    """For `relay mcp --agent`: the agent that really started it if we can tell, else what was given."""
+    try:
+        found = running_agent()
+    except Exception:  # noqa: BLE001  (a guess; never stop relay mcp over it)
+        found = None
+    return found.name if found else given
 
 
 # --- The command ---
@@ -158,7 +338,7 @@ def cli(args: list[str]) -> int:
 
 def main(event: str, agent: str, stdin: str | None = None, env: dict | None = None) -> str:
     """Run one hook and return what to print. Never raises."""
-    root = None
+    root, found = None, None
     try:
         found = find_agent(agent)
         if found is None or event not in EVENTS:
@@ -168,23 +348,42 @@ def main(event: str, agent: str, stdin: str | None = None, env: dict | None = No
             return ""
         got = found.read(event, data)
         if got is None:
-            return ""
+            return found.reply(event, Outcome())  # nothing for us (Gemini CLI still needs its "{}")
         root = find_project(Path(got.folder) if got.folder else Path.cwd())
         if root is None:
-            return ""  # not a Relay project: nothing to do
-        outcome = handle(root, event, found.name, got, env=env)
+            return found.reply(event, Outcome())  # not a Relay project: nothing to do
+        save_payload(root, found, event, data)
+        really = running_agent()
+        if really is not None and really is not found:
+            # Another agent running this one's hooks (Copilot reads .claude/settings.json):
+            # its own hooks record the prompt, under its own name.
+            return found.reply(event, Outcome())
+        outcome = handle(root, event, found.name, got, env=env, notes_later=found.notes_later)
         return found.reply(event, outcome)
     except BaseException as e:  # noqa: BLE001  (never fail the agent, whatever went wrong)
         if root is not None:
             log(root, f"{event} --agent {agent}: {type(e).__name__}: {e}")
-        return ""
+        return "{}" if found is not None and found.reply is gemini_reply else ""  # Gemini CLI: JSON, always
 
 
 def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None = None,
-           send: Callable | None = None, home: Path | None = None) -> Outcome:
-    """Record the event in the outbox, then send what can be sent."""
+           send: Callable | None = None, home: Path | None = None, notes_later: bool = False) -> Outcome:
+    """Record the event in the outbox, then send what can be sent.
+
+    notes_later: the agent can't show a note after an edit (Antigravity), so file notes wait
+    in the turn file and go out with its next prompt event, which runs before every model call."""
     outcome = Outcome()
     turn_name = _turn_file(got.conversation)
+    if event == "prompt" and got.repeats:
+        heard = hashlib.sha256(got.prompt.encode("utf-8")).hexdigest()
+        with locked(root, turn_name):
+            turn = _load(root, turn_name)
+            if turn and turn.get("prompt_hash") == heard:  # the same turn, another model call
+                waiting = [t for t in turn.pop("waiting", None) or [] if isinstance(t, str)]
+                if waiting:
+                    _save(root, turn_name, turn)
+                outcome.context = "\n\n".join(waiting)
+                return outcome
     if event == "prompt":
         _tidy_turns(root)
         text = scrub(got.prompt, env_values(root) if env is None else env.values()).text
@@ -195,8 +394,10 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
         session = find_session(root, agent)
         prompt = {"client_id": str(client_id), "agent": agent, "session_id": str(session) if session else None,
                   "text": text, "sent_at": datetime.now(timezone.utc).isoformat()}
+        heard = hashlib.sha256(got.prompt.encode("utf-8")).hexdigest()  # to spot the same prompt again
         with locked(root, turn_name):
-            _save(root, turn_name, {"client_id": str(client_id), "started": time.time(), "edited": []})
+            _save(root, turn_name, {"client_id": str(client_id), "started": time.time(), "edited": [],
+                                    "prompt_hash": heard})
         mine = [queue(root, "prompt", client_id, prompt)]
         answer = "briefing"
     elif event == "edit":
@@ -233,6 +434,13 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
     # (after being offline) is about a turn that's over, and a stale briefing is worse than none.
     found = [r.get(answer) for r in replies.values() if isinstance(r, dict) and answer]
     outcome.context = "\n\n".join(t.strip() for t in found if isinstance(t, str) and t.strip())
+    if event == "edit" and notes_later and outcome.context:
+        with locked(root, turn_name):
+            turn = _load(root, turn_name)
+            if turn:
+                turn["waiting"] = [*(turn.get("waiting") or []), outcome.context]
+                _save(root, turn_name, turn)
+        outcome.context = ""
     return outcome
 
 
@@ -353,6 +561,13 @@ def find_session(root: Path, agent: str, me: int | None = None) -> uuid.UUID | N
 def agent_process(me: int | None = None, processes: Callable[[int], tuple[int, str] | None] | None = None
                   ) -> int | None:
     """The process id of the first parent that isn't Python, the relay launcher or a shell."""
+    found = agent_process_info(me, processes)
+    return found[0] if found else None
+
+
+def agent_process_info(me: int | None = None, processes: Callable[[int], tuple[int, str] | None] | None = None
+                       ) -> tuple[int, str] | None:
+    """(process id, program name) of the first parent that isn't Python, the relay launcher or a shell."""
     info = processes or process_info
     current = me or os.getpid()
     for _ in range(16):
@@ -366,7 +581,7 @@ def agent_process(me: int | None = None, processes: Callable[[int], tuple[int, s
         if above is None:
             return None
         if not _is_wrapper(above[1]):
-            return parent
+            return parent, above[1]
         current = parent
     return None
 
@@ -446,7 +661,11 @@ def _windows_processes() -> dict[int, tuple[int, str]]:
 def queue(root: Path, kind: str, client_id: uuid.UUID, body: dict | None) -> str:
     """One file per item, so two hooks running at once (parallel edits) never overwrite each other.
     Returns the file's name, so the hook can pick out the server's reply to it."""
-    name = f"outbox-{time.time_ns():020d}-{secrets.token_hex(3)}.json"  # sorts oldest first
+    # Sorts oldest first. Windows' clock can give two items the same time, so each new one
+    # is numbered after the newest already waiting (a prompt must go before its edits).
+    newest = max((int(f.name.split("-")[1]) for f in (root / STATE_DIR).glob("outbox-*.json")
+                  if f.name.split("-")[1].isdigit()), default=0)
+    name = f"outbox-{max(time.time_ns(), newest + 1):020d}-{secrets.token_hex(3)}.json"
     _save(root, name, {"kind": kind, "client_id": str(client_id), "body": body, "queued": time.time()})
     return name
 
@@ -613,6 +832,25 @@ def locked(root: Path, name: str):
     finally:
         if held:
             path.unlink(missing_ok=True)
+
+
+def save_payload(root: Path, agent: Agent, event: str, data: dict) -> None:
+    """Keep what the agent sent, to check the unconfirmed field names against a real agent.
+
+    Off unless .relay/save-payloads exists. Kept in .relay/payloads/ (newest PAYLOADS_KEPT).
+    Prompts are saved as sent, secrets and all: turn it on only to test, and delete the folder after."""
+    if not _state(root, "save-payloads").exists():
+        return
+    try:
+        folder = _state(root, "payloads")
+        folder.mkdir(exist_ok=True)
+        key = next(k for k, a in AGENTS.items() if a is agent)
+        name = f"{time.time_ns():020d}-{key}-{event}.json"
+        (folder / name).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        for old in sorted(folder.glob("*.json"))[:-PAYLOADS_KEPT]:
+            old.unlink(missing_ok=True)
+    except OSError as e:
+        log(root, f"Couldn't save a payload: {e}")
 
 
 def log(root: Path, text: str) -> None:

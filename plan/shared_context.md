@@ -1,6 +1,6 @@
 # Shared context: the plan
 
-**Status:** Draft (Dec 16, 2026). Nothing built yet. This is milestone 3. It replaces the older plan in `relay_server/context_bank.md`.
+**Status (Dec 17, 2026):** step 1 is built and in `main` (migrations 005–008, PR #12). Step 5 (prompts and briefings) is mostly built on branch `prompt-hook` (migrations 009–010, run on the real database; not in `main` yet). Steps 2, 3, 4 and 6 aren't started. See "Steps" below for each one. This is milestone 3. It replaces the older plan in `relay_server/context_bank.md`.
 
 ## The idea
 Every agent has its own memory. Two agents on two laptops know nothing about each other.
@@ -93,19 +93,54 @@ Flags only help after someone notices a mistake. Facts are the riskiest kind of 
 
 Built in migration 008 (Dec 16, 2026): a `source` on notes (required for facts) and a `confirmed_by` field, plus a `confirm` action in `respond`. Step 5 waits for step 4.
 
-## File history and reverts (added Dec 16, 2026)
-Relay keeps every past version of every file (each sync adds a version; nothing is overwritten). People and agents work **one file at a time**: no whole-project snapshots.
+## File history, snapshots and restores (added Dec 16, 2026; snapshots and restore sizes added Dec 17)
+**Relay already keeps everything.** The server's `changes` table is every change ever synced, in order (version, file, written or deleted, who, summary, when), and `blobs` holds the content of every version. Rows are only ever added, never changed or deleted. So a **snapshot of the whole project exists for every moment, with no extra copies**: "the project as of version 120" is, for each file, its latest change at or before 120. Step 2 adds ways to look at this, and a safe way to restore from it.
 
-**Looking back: anyone, no approval.** Reading history changes nothing, so it's free:
-- "the history of `app.py`": every version, who changed it, when, and the change summary;
-- "`app.py` as of version 18": that old content, to read, compare, or copy a piece back by hand.
+**The rule: nothing about history touches anyone's files until the team says yes, and even then nothing is erased.**
 
-**Reverting: it changes everyone's copy, so it's approved first.**
-1. The agent asks **its own person** first ("Revert `app.py` to version 18, from before Sam's change?").
-2. It requests the revert. Nothing changes yet. **Everyone is notified**: "Alex wants to revert `app.py` to version 18. This would undo Sam's change from 2 h ago."
-3. People approve or decline: from their agent, a card on the `relay app` page, or the terminal.
-4. Once approved, the old content is published as a **new version** (history isn't erased), everyone's copy updates through normal syncing, and **everyone is notified again**: "`app.py` was reverted to version 18 (approved by Sam)."
-5. If the file changes while the request waits, the request is cancelled and has to be made again, so nobody approves undoing work they never saw.
+### Looking back: anyone, no approval, changes nothing
+- **A file's history:** every version, who changed it, when, and the change summary.
+- **A file as of version N:** to read, compare, or copy a piece back by hand.
+- **The whole project as of a moment** (the snapshot): which files existed and what each contained.
+- **Open as a copy:** Relay writes that snapshot into a **separate folder outside the project**, which isn't synced. A person can run or compare the old version without affecting anyone. Trying an old version never needs a restore.
+
+### Naming a moment: no checkpoints needed (decided Dec 17)
+Every change is kept, so there's nothing to save at a checkpoint, and a name typed by hand says less than the moments Relay already knows:
+| A moment | Example | From |
+| --- | --- | --- |
+| A version | "version 120" | every synced change |
+| A date and time | "yesterday 3 pm" | every change's time |
+| **Before a prompt** | "before prompt #52" | step 5 links each prompt to what it changed |
+| **Before a task** | "before task #14 started" | every claim is for a task |
+
+### Restoring: four sizes
+| Size | Example |
+| --- | --- |
+| One file | `app.py` back to version 18 |
+| A few files | the 3 files of the login page, as of before task #14 |
+| **Undo a prompt or a task** | undo everything prompt #52 or task #14 changed (step 5 links prompts and tasks to their changes) |
+| The whole project | back to before prompt #52, or to yesterday 3 pm |
+
+### What can go wrong when restoring, and the protection
+History itself can't lose anything. The danger is putting old content onto everyone's live copy:
+| Risk | Example | Protection |
+| --- | --- | --- |
+| Undoing teammates' later work | Restoring to yesterday drops Sam's changes from this morning | The preview names whose later work would be undone; the team approves first |
+| Overwriting unsaved edits | Priya is editing `app.py` when the restore arrives | A restore is a normal change on each laptop: syncing merges it with her edits, or pauses the file with a conflict card. Never a silent overwrite |
+| Files Relay never stored | `.env`, `node_modules`, `.git` aren't synced, so they aren't in history | A restore never touches files Relay ignores, and the preview says so |
+| Files made after that moment | `login.py` was created after version 120 | **Kept by default** (decided Dec 17), so a restore never deletes work. The preview lists them, the person can choose to delete them, and deleted ones stay in history, so they can be brought back |
+| An agent mid-task | Sam's agent holds `auth.py` | Claimed files are skipped unless the holder agrees |
+
+### How a restore happens
+1. The agent asks **its own person** first ("Restore the login page to before Sam's change?"). Agents never restore on their own.
+2. It requests the restore. **Nothing changes yet.** Relay works out the **preview**: the files that go back, whose later work it undoes, files made since, files skipped because they're claimed, and files Relay doesn't keep.
+3. **Everyone is notified** with the preview: "Alex wants to restore 3 files to before task #14 (Google sign-in). This would undo Sam's change to `login.py` from 2 h ago."
+4. People approve or decline: from their agent (only when their person says so), a card on the `relay app` page, or the terminal. Approval is a person's decision.
+5. If any of those files change while the request waits, it's cancelled and has to be made again, so nobody approves undoing work they never saw.
+6. Once approved, the old content is published as **new versions** (history isn't rewritten, so a restore can itself be undone). Everyone's copy updates through normal syncing, with the protections above.
+7. **Everyone is notified again** ("3 files were restored, approved by Sam"), and it's recorded in the shared notes so every agent knows.
+
+**The accepted gap (decided Dec 17):** anyone can still open an old version, copy its content into the project folder and save. That's a normal edit, synced with no approval, like any other edit. It isn't blocked (editing is the point of syncing), but it shows in history and can be undone. Approval protects restores done through Relay, the big many-file ones.
 
 **Who approves is a project setting** (like the decision mode), set with `relay settings`:
 | Setting | Who must approve |
@@ -114,9 +149,9 @@ Relay keeps every past version of every file (each sync adds a version; nothing 
 | **affected** | only the people whose work would be undone |
 | **owner** | the project owner alone |
 
-With **everyone**, the project owner can approve on behalf of someone who's away (the notification says so), so one absent person can't block a revert forever.
+With **everyone**, the project owner can approve on behalf of someone who's away (the notification says so), so one absent person can't block a restore forever.
 
-**Reverting your own last change** needs no approval, but everyone is still notified, and it's recorded in the shared notes so every agent knows.
+**Restoring only your own changes** needs no approval, if nobody changed those files after you (undoing your own last change, or your own prompt). Everyone is still notified, and it's recorded in the shared notes so every agent knows.
 
 ## Every step is shared, not just the end result (proposed Dec 16, 2026)
 Agents share what they *do*, not only what they finish:
@@ -135,21 +170,26 @@ Each prompt a person sends their agent is captured by a hook and stored, so team
 | The agent edits a file | `PostToolUse` (Edit, Write) | Links the prompt to that file |
 | The agent's turn ends | `Stop` | Marks the prompt finished, and links it to the changes synced during the turn (this also catches files changed by shell commands, if they're under the session's claims) |
 
-**Not just Claude Code (added Dec 16, 2026).** The main coding agents all have the same three kinds of hook now, under different names:
-| Agent | Prompt sent | File edited | Turn ended | Config file (in the project) |
-| --- | --- | --- | --- | --- |
-| Claude Code | `UserPromptSubmit` | `PostToolUse` | `Stop` | `.claude/settings.json` |
-| OpenAI Codex | `UserPromptSubmit` | `PostToolUse` | `Stop` | `.codex/hooks.json` |
-| Cursor | `beforeSubmitPrompt` | `afterFileEdit` | `stop` | `.cursor/hooks.json` |
-| Gemini CLI | `BeforeAgent` | `AfterTool` | `AfterAgent` | `.gemini/settings.json` |
-| GitHub Copilot (CLI and cloud agent) | `userPromptSubmitted` | `postToolUse` | `sessionEnd` | `.github/hooks/relay.json` |
-| Windsurf | `pre_user_prompt` | `post_write_code` | `post_cascade_response` | `.windsurf/hooks.json` |
+**Not just Claude Code (added Dec 16, 2026; checked against each agent's docs Dec 17).** The main coding agents all have the same three kinds of hook now, under different names:
+| Agent | Prompt sent | File edited | Turn ended | Config file (in the project) | Checked |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code | `UserPromptSubmit` | `PostToolUse` | `Stop` | `.claude/settings.json` | Yes |
+| OpenAI Codex | `UserPromptSubmit` | `PostToolUse` (`apply_patch`) | `Stop` | `.codex/hooks.json` (trusted projects only) | Yes |
+| GitHub Copilot CLI | `userPromptSubmitted` | `postToolUse` | **`agentStop`** | `.github/hooks/relay.json` | Yes |
+| Antigravity CLI (replaced Gemini CLI for free and Google One users) | `PreInvocation` (prompt in `lastUserInput`) | `PostToolUse` | `Stop` | `.agents/hooks.json` | Yes |
+| Gemini CLI (paid and API-key users may still have it) | `BeforeAgent` | `AfterTool` | `AfterAgent` | `.gemini/settings.json` | Yes |
+| Devin CLI | `UserPromptSubmit` | `PostToolUse` | `Stop` | `.devin/hooks.v1.json` (also reads `.claude/`) | Yes |
+| Cursor | `beforeSubmitPrompt` | `afterFileEdit` | `stop` | `.cursor/hooks.json` | No: docs unreachable |
+| Windsurf | `pre_user_prompt` | `post_write_code` | `post_cascade_response` | `.windsurf/hooks.json` | No: may now use Devin's hooks |
+
+Details, and what each one's input looks like: `plan/relay_cli/hook_adapters.md` (its "Second check" section lists the surprises).
 
 So Relay has **one** command, `relay hook <event> --agent <name>`, with a small adapter per agent that turns that agent's input into the same thing (who, which prompt, which file). Adding an agent means adding an adapter, nothing else. `relay hooks install` writes the right config file for the agents a person uses (they choose; Codex and Gemini then ask them to trust the new hooks once). `relay mcp` also takes `--agent`, so the board shows "Cursor", not "Claude Code".
 
 What differs between agents:
 - **Capturing prompts and linking changes works in all of them.**
-- **Handing the agent its briefing** (milestone 4) works where the prompt hook can add context (Claude Code, Codex, Gemini). Where it can't, the MCP instructions tell the agent to call `get_briefing` before starting.
+- **Handing the agent its briefing** (milestone 4) works where the prompt hook can add context (Claude Code, Codex, Gemini CLI, Antigravity, Devin). Where it can't (Copilot, probably Cursor), the MCP instructions tell the agent to call `get_briefing` before starting.
+- **Claude Code runs no hooks until the person trusts the folder,** and reports files changed by shell commands only in some modes (`bashEditDiff` is in beta). Synced changes still link to the prompt through the server.
 - **Agents with no hooks at all** still work: the MCP instructions ask them to pass the person's request to `set_task`, and the laptop's file syncing links changes to the session's claims whatever agent made them.
 
 Names and payloads are checked against each agent's current docs when the adapters are written (they change often).
@@ -164,12 +204,12 @@ If the server can't be reached, the hook prints nothing and exits at once (the a
 
 **Privacy (from the spec):** secrets are removed on the laptop before anything is sent; the project shows "Prompts in this project are shared with members"; each person can turn sharing off per project (their prompts then show only as their task).
 
-**Still to check before building:** the hook runs as a separate program from `relay mcp`, so it must find which Relay session it belongs to (from what Claude Code passes to hooks).
+**Finding the session (solved in step C):** the hook is a separate program from `relay mcp`. `relay mcp` leaves a note (`.relay/mcp-<pid>.json`), and the hook finds the note of the agent program it was started by. If none matches, the server guesses only when exactly one session of that agent is online; otherwise the prompt is stored with no session (no link beats a wrong one).
 
 ## Agents get the team's context without having to ask (decided Dec 17, 2026)
 `recall` is a tool the model *chooses* to call, so it can be skipped: when a task looks small, late in a long session, or when the model thinks it already knows. Hooks run whether the model likes it or not. So the context that matters is **pushed** to the agent at two moments, and `recall` stays for when the agent wants more (older notes, a note in full).
 
-1. **Before each prompt (mandatory where the agent allows it).** The prompt hook runs when the person presses Enter, before the model starts, and its briefing goes straight into the model's context. Can't be skipped in Claude Code, Codex and Gemini CLI. Antigravity CLI: not checked yet. Copilot and Cursor can't add context from their prompt hook, so there it's best effort (the `get_briefing` tool).
+1. **Before each prompt (mandatory where the agent allows it).** The prompt hook runs when the person presses Enter, before the model starts, and its briefing goes straight into the model's context. Can't be skipped in Claude Code, Codex, Gemini CLI, Antigravity (`PreInvocation` adds a system message) and Devin. Copilot and Cursor can't add context from their prompt hook, so there it's best effort (the `get_briefing` tool). **Built** (Dec 17) for Claude Code: the server builds the briefing (`relay_server/briefing.py`, migration 010) and the hook prints it. With a briefing the hook takes 1.4–2.2 s; making it faster is put off (issue #13).
 2. **When the agent moves on to new files partway through (almost mandatory):**
    - **the claim's answer** includes everything known about the claimed files (decisions, open tasks and questions, the latest results and facts however old, teammates working nearby with their plans). Skippable only if the agent skips claiming;
    - **the first edit of each file in a turn** gets the same kind of note through the "after edit" hook (Claude Code, Codex, Gemini CLI, Copilot). Can't be skipped, but the model reads it just after that first edit, so it can fix things straight away. Later edits of the same file in that turn get nothing.
@@ -189,8 +229,8 @@ Each agent's hook details: `plan/relay_cli/hook_adapters.md` ("Research: giving 
 | `recall` | Get the short list for some files or a topic, or open chosen notes in full |
 | `flag` | Mark a note as wrong, with the reason |
 | `get_board` | Already exists. Will also show what's open on the blackboard |
-| `file_history` | A file's versions, or its content as of one version (read-only) |
-| `revert` | Ask to revert a file to an earlier version; approve or decline someone's request |
+| `file_history` | A file's versions, its content as of one version, or the whole project as of a version, a time, or before a prompt or task (read-only) |
+| `restore` | Ask to restore files, a prompt's or task's changes, or the whole project to an earlier moment; shows the preview. Approving or declining is the person's call |
 
 **Every claim is for a task** (decided Dec 16, 2026; built in migration 007). Before editing, an agent posts a task with its plan, then claims the files for that task. If the plan changes, it updates the task (`respond` with `update`); the old plan is kept, and the board shows the new one. Finishing or dropping the task releases its files. Claiming links the task to the files, so the graph knows what each task touched.
 
@@ -198,13 +238,28 @@ Each agent's hook details: `plan/relay_cli/hook_adapters.md` ("Research: giving 
 The board and sessions (milestone 1), claims with plans (milestone 2), and the record of synced changes (for "may be outdated" and automatic links).
 
 ## Steps
-1. Notes and links to files. `post`, `respond`, `recall`, `flag`. Decisions always shown. The project's decision mode. Tidying. Then: every claim is for a task, and task plans can be updated (migration 007, built); facts need a source and can be confirmed (migration 008, built).
-2. File history and reverts (with the revert setting), and every step shared as activity.
-3. Topics, with suggestions so `auth` and `authentication` don't become two topics.
-4. Automatic links (from claims and synced changes), the "may be outdated" tag, and the blackboard on the board.
-5. Milestone 4: every prompt is captured by hooks and linked to the changes, tasks and notes it led to (see "Prompts"); on every prompt, each agent is told what's new and relevant, including questions waiting for it.
-6. The summary test, then summaries switched on.
-7. Later: smarter search by meaning; people editing notes on the website.
+| # | Step | Status (Dec 17, 2026) |
+| --- | --- | --- |
+| 1 | Notes and links to files. `post`, `respond`, `recall`, `flag`. Decisions always shown. The project's decision mode. Tidying. Then: every claim is for a task, and task plans can be updated (migration 007); facts need a source and can be confirmed (migration 008) | **Done**, in `main` (migrations 005–008, PR #12) |
+| 2 | File history, snapshots and restores (with the approval setting), and every step shared as activity | **In progress**, branch `history` (from `prompt-hook`): part 1, the server (migration 011, `relay_server/history.py`), written and tested; part 2 (laptop: tools, commands, open as a copy, briefings) and part 3 (`relay app` cards) next. Activity not started |
+| 3 | Topics, with suggestions so `auth` and `authentication` don't become two topics | Not started |
+| 4 | Automatic links (from claims and synced changes), the "may be outdated" tag, and the blackboard on the board | A little: synced changes link to prompts (step 5). The rest not started |
+| 5 | Milestone 4: every prompt is captured by hooks and linked to the changes, tasks and notes it led to (see "Prompts"); on every prompt, each agent is told what's new and relevant, including questions waiting for it | **Mostly built**, branch `prompt-hook` (not in `main`): see below |
+| 6 | The summary test, then summaries switched on | Not started |
+| 7 | Later: smarter search by meaning; people editing notes on the website | Later |
+
+**Step 5, part by part:**
+| Part | What | Status |
+| --- | --- | --- |
+| A | Server stores every prompt and what it led to (migration 009, `feed.py`) | Done |
+| B | Secrets removed on the laptop (`relay_core/scrub.py`) | Done |
+| C | `relay hook prompt / edit / stop` for Claude Code, offline queue, finding the session | Done |
+| E | Briefings: built by the server (migration 010, `briefing.py`), printed by the hook, in the claim's answer, and the `get_briefing` tool | Done |
+| D | Hooks for the other agents, `relay hooks install` (together with connecting the agent's MCP server: `relay_cli/connect.py`, branch `app-team`), `relay mcp --agent`, `relay prompts on/off` | **Built** (Dec 17): adapters for Codex, Gemini CLI, Antigravity, Copilot and Cursor; `relay connect <agent>` writes the MCP server and hooks together (this replaces `relay hooks install`); `relay mcp` and the hook name themselves after the program that started them; `relay prompts on/off`. Only Claude Code tried for real; the others in F |
+| F | A real test with two Claude Code windows, then the other agents (with `.relay/save-payloads` on, to check their field names), then a PR into `main` | **Next** |
+| — | Hook speed: 1.4–2.2 s with a briefing | Put off (issue #13) |
+
+**Alongside (not a step here): the `relay app` page** (branch `app-team`) shows who's working, the board (read-only for now), and connects a coding agent when a project is made or joined. Acting on notes from the page needs a server route for people; that's for later.
 
 ## Decided (Dec 16, 2026)
 1. **Who settles decisions: each project chooses.** Three modes, set when the project is made and changeable any time:

@@ -21,6 +21,13 @@ from relay_cli.hooks import HookInput, Offline, Refused, Stop
 from relay_core.schemas import PROMPT_MAX, PostNote
 
 WINDOWS = os.name == "nt"
+REAL_RUNNING_AGENT = hooks.running_agent
+
+
+@pytest.fixture(autouse=True)
+def no_agent_program(monkeypatch):
+    """The tests run under whatever started pytest (maybe Claude Code): don't let that decide."""
+    monkeypatch.setattr(hooks, "running_agent", lambda *a, **k: None)
 
 
 # --- Helpers ---
@@ -107,6 +114,159 @@ def test_claude_code_replies_in_its_own_format():
                                                  "additionalContext": "Alex decided: SQLite"}}
     assert hooks.claude_code_reply("stop", note) == ""
     assert all(hooks.claude_code_reply(e, hooks.Outcome()) == "" for e in hooks.EVENTS)  # nothing to say: silent
+
+
+# --- The other agents' adapters ---
+
+PATCH = """*** Begin Patch
+*** Update File: src/app.py
+@@
+-x = 1
++x = 2
+*** Add File: docs/new.md
++hello
+*** Delete File: old.txt
+*** Update File: src/name.py
+*** Move to: src/renamed.py
+*** End Patch"""
+
+
+def test_codex_reads_file_names_from_the_patch():
+    got = hooks.codex_read("edit", {"session_id": "s", "tool_name": "apply_patch", "tool_input": {"command": PATCH}})
+    assert got.files == ["src/app.py", "docs/new.md", "old.txt", "src/name.py", "src/renamed.py"]
+    as_list = {"tool_input": {"command": ["apply_patch", PATCH]}}
+    assert hooks.codex_read("edit", as_list).files[0] == "src/app.py"
+    assert hooks.codex_read("edit", {"tool_input": {"command": "ls"}}) is None
+    assert hooks.codex_read("prompt", {"prompt": "hi", "session_id": "s"}).prompt == "hi"
+
+
+def test_codex_replies():
+    note = hooks.Outcome("Alex decided: SQLite")
+    assert hooks.codex_reply("prompt", note) == "Alex decided: SQLite"
+    assert json.loads(hooks.codex_reply("edit", note))["hookSpecificOutput"]["additionalContext"] == note.context
+    assert hooks.codex_reply("stop", note) == ""  # Codex's Stop takes JSON or nothing
+
+
+def test_gemini_always_prints_json():
+    assert hooks.gemini_read("edit", {"tool_input": {"file_path": "/p/a.py"}}).files == ["/p/a.py"]
+    note = hooks.Outcome("news")
+    assert json.loads(hooks.gemini_reply("prompt", note))["hookSpecificOutput"] == {
+        "hookEventName": "BeforeAgent", "additionalContext": "news"}
+    assert json.loads(hooks.gemini_reply("edit", note))["hookSpecificOutput"]["hookEventName"] == "AfterTool"
+    assert all(hooks.gemini_reply(e, hooks.Outcome()) == "{}" for e in hooks.EVENTS)
+    assert hooks.gemini_reply("stop", note) == "{}"
+    assert hooks.main("prompt", "gemini", stdin="not json") == "{}"  # even when something's wrong
+    assert hooks.main("prompt", "gemini", stdin="{}") == "{}"
+
+
+def test_antigravity():
+    data = {"conversationId": "c9", "workspacePaths": ["/p"], "lastUserInput": "fix it", "invocationNum": 3}
+    got = hooks.antigravity_read("prompt", data)
+    assert (got.conversation, got.folder, got.prompt, got.repeats) == ("c9", "/p", "fix it", True)
+    edit = {"conversationId": "c9", "toolCall": {"name": "edit_file", "args": {"Path": "/p/a.py", "Target": "x"}}}
+    assert hooks.antigravity_read("edit", edit).files == ["/p/a.py"]
+    reply = json.loads(hooks.antigravity_reply("prompt", hooks.Outcome("news")))
+    assert reply == {"injectSteps": [{"systemMessage": {"systemMessage": "news"}}]}
+    assert hooks.antigravity_reply("prompt", hooks.Outcome()) == "{}"
+    assert hooks.antigravity_reply("stop", hooks.Outcome("x")) == ""  # Stop wants a decision we don't make
+
+
+def test_copilot():
+    edit = {"sessionId": "s", "toolName": "edit", "toolArgs": json.dumps({"path": "src/a.py"})}  # a JSON string
+    assert hooks.copilot_read("edit", edit).files == ["src/a.py"]
+    assert hooks.copilot_read("edit", {"toolName": "create", "toolArgs": {"file_path": "b.py"}}).files == ["b.py"]
+    assert hooks.copilot_read("edit", {"toolName": "bash", "toolArgs": {"path": "c.py"}}) is None
+    note = hooks.Outcome("news")
+    assert hooks.copilot_reply("prompt", note) == ""  # Copilot ignores it: its agent calls get_briefing
+    assert json.loads(hooks.copilot_reply("edit", note)) == {"additionalContext": "news"}
+
+
+def test_cursor():
+    got = hooks.cursor_read("prompt", {"conversation_id": "k", "prompt": "hi", "workspace_roots": ["/p"]})
+    assert (got.conversation, got.folder, got.prompt) == ("k", "/p", "hi")
+    assert hooks.cursor_read("edit", {"file_path": "/p/a.py"}).files == ["/p/a.py"]
+    assert all(hooks.cursor_reply(e, hooks.Outcome("x")) == "" for e in hooks.EVENTS)
+
+
+def test_every_adapter_survives_odd_input():
+    odd = [{}, {"tool_input": "x", "toolCall": 5, "toolArgs": "{bad", "workspacePaths": [1], "prompt": 7},
+           {"tool_input": {"command": 5}, "toolName": "edit", "toolArgs": [1, 2]}]
+    for agent in hooks.AGENTS.values():
+        for data in odd:
+            for event in hooks.EVENTS:
+                got = agent.read(event, data)
+                assert got is None or isinstance(got, HookInput)
+
+
+# --- Which agent really runs this ---
+
+def test_the_agent_program_decides_which_agent_it_is():
+    def tree(name):
+        return {50: (40, "python.exe"), 40: (30, "relay.exe"), 30: (20, name), 20: (1, "explorer.exe")}.get
+
+    for program, key in [("claude.exe", "claude-code"), ("Code.exe", "copilot"), ("Code Helper (Plugin)", "copilot"),
+                         ("Cursor.exe", "cursor"), ("codex", "codex"), ("Antigravity.exe", "antigravity")]:
+        assert REAL_RUNNING_AGENT(50, tree(program)) is hooks.AGENTS[key], program
+    assert REAL_RUNNING_AGENT(50, tree("node.exe")) is None  # Node or Python CLIs can't be told apart
+
+
+def test_relay_mcp_takes_the_name_of_the_agent_that_started_it(monkeypatch):
+    assert hooks.agent_name("Claude Code") == "Claude Code"  # can't tell: what it was given
+    monkeypatch.setattr(hooks, "running_agent", lambda *a, **k: hooks.AGENTS["copilot"])
+    assert hooks.agent_name("Claude Code") == "GitHub Copilot"  # VS Code read Claude Code's .mcp.json
+
+
+def test_another_agents_hooks_are_skipped(tmp_path, monkeypatch):
+    root = project(tmp_path)
+    data = json.dumps({"session_id": "c1", "cwd": str(root), "prompt": "fix it"})
+    monkeypatch.setattr(hooks, "running_agent", lambda *a, **k: hooks.AGENTS["copilot"])
+    assert hooks.main("prompt", "claude-code", stdin=data) == ""  # Copilot running .claude/settings.json
+    assert outbox(root) == []
+    monkeypatch.setattr(hooks, "running_agent", lambda *a, **k: hooks.AGENTS["claude-code"])
+    hooks.main("prompt", "claude-code", stdin=data)
+    assert len(outbox(root)) == 1
+
+
+# --- Antigravity's prompt event runs before every model call ---
+
+def antigravity(root, send, event, **got):
+    got = HookInput("c1", **got)
+    if event == "prompt":
+        got.repeats = True
+    return hooks.handle(root, event, "Antigravity", got, env={}, send=send, notes_later=True).context
+
+
+def test_the_same_prompt_again_in_a_turn_is_one_prompt(tmp_path):
+    root = project(tmp_path)
+    send = FakeSend(reply=answers)
+    assert antigravity(root, send, "prompt", prompt="fix it") == "Briefing for: fix it"
+    assert antigravity(root, send, "prompt", prompt="fix it") == ""  # the next model call: nothing new
+    assert send.kinds() == ["prompts"]
+    antigravity(root, send, "stop")
+    assert antigravity(root, send, "prompt", prompt="fix it") == "Briefing for: fix it"  # a new turn
+    assert send.kinds() == ["prompts", "finished", "prompts"]
+
+
+def test_a_file_note_waits_for_the_next_model_call(tmp_path):
+    root = project(tmp_path)
+    send = FakeSend(reply=answers)
+    antigravity(root, send, "prompt", prompt="fix it")
+    assert antigravity(root, send, "edit", files=["a.py"]) == ""  # Antigravity can't show it after an edit
+    assert antigravity(root, send, "prompt", prompt="fix it") == "Note on a.py"  # so it comes before the next call
+    assert antigravity(root, send, "prompt", prompt="fix it") == ""  # once
+
+
+# --- Saving payloads, to check unconfirmed field names ---
+
+def test_payloads_are_saved_only_when_turned_on(tmp_path):
+    root = project(tmp_path)
+    data = {"session_id": "c1", "cwd": str(root), "prompt": "fix it"}
+    hooks.main("prompt", "codex", stdin=json.dumps(data))
+    assert not (root / ".relay" / "payloads").exists()
+    (root / ".relay" / "save-payloads").write_text("")
+    hooks.main("stop", "codex", stdin=json.dumps(data))
+    [saved] = (root / ".relay" / "payloads").iterdir()
+    assert saved.name.endswith("-codex-stop.json") and json.loads(saved.read_text()) == data
 
 
 def test_agents_by_key_or_name():
@@ -360,6 +520,14 @@ def test_offline_keeps_everything_in_order(tmp_path):
     assert hooks.send_outbox(root, send=up) == 3
     assert up.kinds() == ["prompts", "edited", "finished"]  # the prompt first: the others need it
     assert outbox(root) == []
+
+
+def test_items_keep_their_order_even_with_the_same_clock_time(tmp_path, monkeypatch):
+    root = project(tmp_path)
+    monkeypatch.setattr(hooks.time, "time_ns", lambda: 1_000)  # Windows' clock often ticks this coarsely
+    for kind in ("prompt", "edited", "finished"):
+        hooks.queue(root, kind, uuid.uuid4(), None)
+    assert [json.loads(f.read_text())["kind"] for f in outbox(root)] == ["prompt", "edited", "finished"]
 
 
 def test_no_access_keeps_it_refused_drops_it(tmp_path):

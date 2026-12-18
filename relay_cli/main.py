@@ -118,12 +118,67 @@ def settings(decisions: str = typer.Option(None, "--decisions",
 
 
 @app.command()
+def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cursor, antigravity, gemini or copilot."),
+            folder: Path = FOLDER,
+            yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask; just make the changes.")) -> None:
+    """Connect a coding agent: add Relay's MCP server and its hooks to the agent's settings here."""
+    import difflib
+
+    from relay_cli import connect as connecting
+
+    _linked(folder)
+    changes = []
+    for key in agents:
+        try:
+            changes += [(key, c) for c in connecting.plan(folder, key)]
+        except connecting.CantConnect as e:
+            _fail(str(e))
+    if not changes:
+        typer.echo("Already connected. Nothing to change.")
+    else:
+        for key, change in changes:
+            typer.echo(f"\n{change.file} ({'new' if change.before is None else 'changed'}):")
+            lines = difflib.unified_diff((change.before or "").splitlines(), change.after.splitlines(), lineterm="",
+                                         n=2)
+            for line in list(lines)[2:]:  # skip the ---/+++ header
+                typer.echo("  " + line)
+        typer.echo("\nThese files are in the project folder, so they sync to your teammates too.")
+        if not yes and not typer.confirm("Make these changes?"):
+            _fail("Nothing was changed.")
+        for key in dict.fromkeys(agents):
+            try:
+                connecting.connect(folder, key)
+            except connecting.CantConnect as e:
+                _fail(str(e))
+    for key in dict.fromkeys(agents):
+        agent = connecting.AGENTS[key]
+        typer.echo(f"{agent.name}: connected. {agent.note}".rstrip())
+
+
+@app.command()
+def prompts(turn: str = typer.Argument(None, help="on or off. Leave it out to see which it is."),
+            folder: Path = FOLDER) -> None:
+    """Share your prompts' text with your team in this project, or not."""
+    if turn not in (None, "on", "off"):
+        _fail("Choose `relay prompts on` or `relay prompts off`.")
+    link = _linked(folder)
+    now = _call(_prompt_sharing(link, None if turn is None else turn == "on"))
+    if now.share:
+        typer.echo("Prompts: shared. Teammates' agents see what you ask your agent in this project.")
+    else:
+        typer.echo("Prompts: not shared. Teammates' agents see your task and the files you change, not what you ask.")
+
+
+@app.command()
 def mcp(folder: Path = FOLDER,
         agent: str = typer.Option("Claude Code", "--agent", help="Which agent this is, as teammates see it.")) -> None:
     """Relay's tools for a coding agent (MCP over stdin/stdout). The agent starts this, not you."""
-    from relay_cli import mcp_server  # here, not at the top: only this command needs the MCP library
+    from relay_cli import hooks, mcp_server  # here, not at the top: only this command needs the MCP library
 
     _linked(folder)  # a plain message on stderr if the folder isn't a Relay project
+    # Agents share settings files (VS Code reads Claude Code's .mcp.json), so --agent may name
+    # another agent: the program that really started us wins when we can tell.
+    agent = hooks.agent_name(agent)
     try:
         mcp_server.run(folder, agent)
     except KeyboardInterrupt:
@@ -137,7 +192,9 @@ def mcp(folder: Path = FOLDER,
 
 @app.command(context_settings={"ignore_unknown_options": True, "allow_extra_args": True})
 def hook(event: str = typer.Argument("", help="prompt, edit or stop."),
-         agent: str = typer.Option("claude-code", "--agent", help="Which agent runs this hook (claude-code).")) -> None:
+         agent: str = typer.Option("claude-code", "--agent",
+                                   help="Which agent runs this hook: claude-code, codex, gemini, antigravity, "
+                                        "copilot or cursor.")) -> None:
     """Records each prompt, file edit and turn end for the team. The agent runs this, not you."""
     from relay_cli import hooks  # here, not at the top: the agent waits for this, so load little
 
@@ -176,6 +233,11 @@ async def _settings(link, decisions, history_days):
         if decisions is None and history_days is None:
             return await api.settings()
         return await api.change_settings(ProjectSettings(decision_mode=decisions, history_days=history_days))
+
+
+async def _prompt_sharing(link, share):
+    async with ApiClient(link.server_url, link.token, link.project_id) as api:
+        return await api.prompt_sharing() if share is None else await api.change_prompt_sharing(share)
 
 
 def _call(work):

@@ -42,5 +42,6 @@ For each project, the daemon keeps a hidden `.relay/` folder inside your project
 | `env_share.py` | Sharing `.env` on purpose: keys only, or keys and values | MVP |
 | `conflicts.py` | Conflict notifications, agent's advice, sending your choice | MVP |
 | `mcp_server.py` | Tools for coding agents | MVP |
-| `hooks.py` | `relay hook`: records each prompt, its edited files and the end of the turn; the briefing comes in step E | Written (Claude Code) |
+| `hooks.py` | `relay hook`: records each prompt, its edited files and the end of the turn, and prints the briefing | Written (six agents; only Claude Code tried for real) |
+| `connect.py` | `relay connect`: adds Relay's MCP server and hooks to an agent's settings in the project | Written |
 | `local_api.py` | Local endpoint for a future VS Code extension | Later |
