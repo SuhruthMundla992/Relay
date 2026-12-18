@@ -465,7 +465,7 @@ def project_path(root: Path, path: str) -> str | None:
     A file that exists keeps its real name's case, even if the agent wrote it differently
     (Windows finds src\\auth.py for src/Auth.py, and resolve() gives back "Auth.py").
     """
-    path = path.strip()
+    path = path.strip().replace("\\", "/")  # a Windows path on any system: Relay paths only use "/"
     if not path:
         return None
     full = Path(path) if Path(path).is_absolute() else root / path

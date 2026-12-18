@@ -76,7 +76,7 @@ Why not just "the nearest common parent"? Two Claude Code windows in one termina
   - each outbox item is its own file, so they never overwrite each other;
   - each change to the turn file (the current prompt and its edited files) happens under a lock: a `.lock` file made with `O_EXCL`, which only one program can create. A hook waits at most 2 seconds for it, and a lock older than 10 seconds (its hook was killed) is taken over.
   - files are written whole, through a temporary file and a rename (`files.write_atomic`).
-- **One form for paths.** Every path becomes a project path: relative to the project folder, with `/` (`src/app.py`). A file that exists gets its real name's case back, however the agent spelled it. On Windows, "is it the same file?" ignores case, so `src\Auth.py` and `SRC/auth.py` count as one file. Paths outside the project, or in `.relay/`, are ignored.
+- **One form for paths.** Every path becomes a project path: relative to the project folder, with `/` (`src/app.py`). A `\` is turned into `/` on every system (a Windows path sent to a Linux laptop would otherwise be one odd file name, and the server would refuse the whole batch). A file that exists gets its real name's case back, however the agent spelled it. On Windows, "is it the same file?" ignores case, so `src\Auth.py` and `SRC/auth.py` count as one file. Paths outside the project, or in `.relay/`, are ignored.
 
 ## Decided while building (Dec 17, 2026)
 | Question | Answer |

@@ -316,6 +316,7 @@ def test_project_paths_have_one_form(tmp_path):
     assert hooks.project_path(root, "../x.py") is None
     assert hooks.project_path(root, ".relay/settings.json") is None  # Relay's own files
     assert hooks.project_path(root, "  ") is None
+    assert hooks.project_path(root, "src\\Auth.py") == "src/Auth.py"  # a Windows path, on every system
 
 
 @pytest.mark.skipif(not WINDOWS, reason="Windows file names ignore case")
