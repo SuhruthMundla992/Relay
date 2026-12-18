@@ -51,9 +51,22 @@ These read hooks from **`.claude/settings.json`** in Claude Code's format:
 | Trust | Codex runs a hook only after the person reviews and trusts that exact definition; it's keyed to a hash, so a changed hook is skipped until trusted again. `relay hooks install` should say so | Confirmed |
 | Every event's input | `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `model` (not on `SessionEnd`); turn events also have `turn_id` | Confirmed |
 | Prompt sent | `UserPromptSubmit`; `prompt`, `turn_id`. Plain stdout is added as extra developer context; or `hookSpecificOutput.additionalContext` | Confirmed |
-| File edited | `PostToolUse`. Edits report **`tool_name: "apply_patch"`** (matchers `Edit` and `Write` are aliases), and the input is in **`tool_input.command`**. The docs don't describe the patch text: the `*** Add File:` / `*** Update File:` / `*** Delete File:` / `*** Move to:` lines come from Codex's known patch format. Plain stdout is ignored here | Confirmed (patch line format: **not in the docs, log a real payload**) |
+| File edited | `PostToolUse`. Edits report **`tool_name: "apply_patch"`** (matchers `Edit` and `Write` are aliases), and the input is in **`tool_input.command`**. The docs don't describe the patch text: the `*** Add File:` / `*** Update File:` / `*** Delete File:` / `*** Move to:` lines come from Codex's known patch format. Plain stdout is ignored here | Confirmed (patch line format: from Codex's source, below) |
 | Turn ended | `Stop`; `turn_id`, `stop_hook_active`, `last_assistant_message` (may be null). **Plain text output is invalid for Stop** (it expects JSON on exit 0), so print nothing at all | Confirmed |
 | Environment | Hooks run with the session's `cwd` as their working directory | Confirmed |
+
+**Checked against Codex's source code (Dec 18, 2026, github.com/openai/codex, `codex-rs/`), since there's no subscription to run it. Relay's adapter needed no changes:**
+- Inputs (`hooks/src/schema.rs`): `UserPromptSubmit` sends `session_id`, `turn_id`, `cwd`, `prompt` (plus `transcript_path`, `model`, `permission_mode`); `PostToolUse` sends `tool_name`, `tool_input`, `tool_response`, `tool_use_id`, `cwd`; `Stop` sends `stop_hook_active`, `last_assistant_message`.
+- Edits (`core/src/tools/handlers/apply_patch.rs`): `tool_name` is `apply_patch` and `tool_input` is `{"command": "<the raw patch text>"}`, a plain string. `Write` and `Edit` are matcher aliases (`core/src/tools/hook_names.rs`).
+- Patch headers (`apply-patch/src/parser.rs`): `*** Begin Patch`, `*** Add File: `, `*** Delete File: `, `*** Update File: `, `*** Move to: `, `*** End Patch`. Exactly what Relay's `PATCH_FILE` pattern reads.
+- Hook entries (`protocol/src/hooks.rs`): `{"type": "command", "command": ..., "timeout": <seconds>}`; also `commandWindows`, `async`, `statusMessage`, `onFailure`. Replies are strict (unknown fields refused): `hookSpecificOutput.hookEventName` and `.additionalContext`, as Relay prints. A long `additionalContext` (over about 2,500 tokens) is moved to a file; Relay's briefings are well under that.
+- Not checked without running it: trusting the project and reviewing the hooks the first time, and how it runs `relay hook` on Windows.
+
+**Then tested for real (Dec 18, 2026, step F, Codex 0.179 on Windows, free ChatGPT account, model `gpt-6-luna`, Windows sandbox on):** prompts, edits (`apply_patch` with `*** Add File:` / `*** Update File:`), turn ends and Relay's MCP tools all worked, and the briefing reached the model (it followed two of a teammate's decisions, one posted mid-test). Two fixes came out of it:
+1. **Codex reads any hook output starting with `{` or `[` as JSON** (`looks_like_json` in `hooks/src/engine/output_parser.rs`), and Relay's briefings start with `[Relay 12:00 UTC]`. Plain text was refused ("hook returned invalid user prompt submit JSON output") and the briefing lost. Relay now always answers Codex's prompt hook as `{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ...}}`.
+2. **Codex starts MCP servers with only a short list of environment variables** (`WINDOWS_CORE_ENV_VARS` in `protocol/src/shell_environment.rs`: `PATH`, `USERPROFILE`, `APPDATA`... ; Unix: `HOME`, `PATH`...). `USERPROFILE` is enough for Relay's normal login, but `RELAY_HOME` (one computer acting as several people) was dropped, so `relay mcp` couldn't start. Relay's Codex config now adds `env_vars = ["RELAY_HOME"]`.
+- Hooks run outside Codex's sandbox (`hooks/src/engine/command_runner.rs`), through `cmd /C`, with the environment Codex's background service (`codex app-server --managed-daemon`) started with. Changing a variable like `RELAY_HOME` needs that service stopped first.
+- First run: Codex asks to set up its Windows sandbox, to trust the project (it reads `.codex/` only in trusted projects) and to review Relay's hooks (keyed to their text, so a changed hook asks again).
 
 ## Cursor
 | What | Details | How sure |
@@ -101,7 +114,7 @@ These read hooks from **`.claude/settings.json`** in Claude Code's format:
 | Claude Code | Yes (plain stdout) | `tool_input.file_path` (absolute) + `bashEditDiff` | Build first (step C) |
 | Codex | Yes (plain stdout) | Parse `apply_patch` text in `tool_input.command` | Print nothing on Stop |
 | Gemini CLI | Yes (JSON only) | `tool_input.file_path` (log a payload) | stdout must always be JSON; paid users may still have it |
-| Antigravity | Yes (`PreInvocation` → `injectSteps` `systemMessage`; prompt in `lastUserInput`) | Probably `toolCall.args.Path` for `edit_file` (inferred; log a payload) | End of turn: `Stop`; timeouts in seconds |
+| Antigravity | Yes (`PreInvocation` → `injectSteps` `systemMessage`; prompt in `lastUserInput`) | `toolCall.args.Path` for `write_file` and `edit_file` (confirmed by real payloads, Dec 18) | End of turn: `Stop`; timeouts in seconds |
 | Copilot CLI | **No**: use `get_briefing` | `toolArgs`: check a real payload | End of turn is `agentStop` |
 | Cursor | **No**: use `get_briefing` | `file_path`: check a real payload | Docs unreachable |
 | Windsurf / Devin | Devin CLI: yes (Claude format) | Devin: as Claude Code | Cascade: unconfirmed |
@@ -147,9 +160,16 @@ Its hooks are not Gemini CLI's (from `antigravity.google/docs/hooks/`, confirmed
 - `PreToolUse` output: `decision` (`allow`, `auto_approve`, `deny`, `ask`, `force_ask`, `deny_unless_prior_grant`), `reason`, `overwrite` (merges into `toolCall.args`), `permissionOverrides`. `PostToolUse`: `overwriteResult` only.
 - Default timeout 30 seconds. Hooks fail open on errors (except organization-required `PreToolUse` hooks).
 - **`PreInvocation`** (checked Dec 17): receives `invocationNum`, `initialNumSteps` and the common fields; the prompt is the common field **`lastUserInput`**, "the most recent user prompt". It **can add context**: `injectSteps` with a `systemMessage`. `SessionStart` and `PostInvocation` can too. `PostInvocation` fires after every model call (several per turn); **`Stop`** "fires when the execution loop terminates" (`terminationReason`) and is the end of the turn.
-- Edited file: `edit_file` takes `Path`, `Target`, `Replacement`, so the path is probably `toolCall.args.Path` (capital P). Inferred, so log a payload. Matchers are exact: older names like `write_to_file` aren't renamed.
+- Edited file: `edit_file` takes `Path`, `Target`, `Replacement`, so the path is `toolCall.args.Path` (capital P; confirmed by a real payload, below). Matchers are exact: older names like `write_to_file` aren't renamed.
 - Windows: `cmd.exe` runs the hook command, so it can't run shell scripts directly (a plain `relay hook ...` command is fine).
 - Trust: the Antigravity app blocks hooks in Restricted Mode until every folder is trusted; the CLI docs don't say.
+
+**Tested for real (Dec 18, 2026, step F, `agy` CLI on Windows, free personal Google account, payloads saved with `.relay/save-payloads`): everything above is confirmed and Relay's adapter needed no changes.**
+- `PreInvocation`: `lastUserInput`, `conversationId`, `workspacePaths`, `cwd`, `invocationNum`, `initialNumSteps`, `modelName`, `transcriptPath`. It fired 4 to 10 times per prompt (before each model call); Relay counted each prompt once.
+- `PostToolUse`: `toolCall.name` is `write_file` (new file; args `Path`, `Content`) or `edit_file` (existing file; args `Path`, `Target`, `Replacement`). The path is `toolCall.args.Path`, a full Windows path. Antigravity's own migration guide maps Claude Code's `Edit`/`MultiEdit` to `edit_file` and `Write` to `write_file`.
+- `Stop`: `terminationReason` (`NO_TOOL_CALL` at the end of a turn), `fullyIdle`, `executionNum`, `continuationActive`, `error`.
+- Results: 3 prompts matched to the agent's session and finished; the briefing (a teammate's decision) reached the model before it answered and it followed it; both edits linked to their prompts and synced versions; the agent used Relay's tools (posted a task, claimed the file, finished with a result, which released the claim). `.agents/hooks.json` and `.agents/mcp_config.json` stayed personal (not synced).
+- **MCP approvals:** Antigravity asks before every MCP tool call by default ("Ask"); approving on the card only lasts the turn. A person who trusts Relay adds `"mcp(relay/*)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (keep `"mcp(relay/restore)"` in `permissions.ask` if they want restores to still ask). There's no project-level permissions file. Relay tells people this when they connect Antigravity; it doesn't change the file itself (decided Dec 18). Source: https://antigravity.google/docs/permissions.md
 
 ## Sources
 - Claude Code: https://code.claude.com/docs/en/hooks

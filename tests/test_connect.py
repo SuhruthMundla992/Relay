@@ -81,7 +81,8 @@ def test_codex_gets_a_section_added_to_its_toml_and_keeps_the_rest(tmp_path):
     connect.connect(tmp_path, "codex")  # twice: added once
     settings = tomllib.loads((tmp_path / ".codex" / "config.toml").read_text())
     assert settings["model"] == "gpt-5" and settings["mcp_servers"]["docs"] == {"command": "docs-mcp"}
-    assert settings["mcp_servers"]["relay"] == {"command": "relay", "args": ["mcp", "--folder", ".", "--agent", "Codex"]}
+    assert settings["mcp_servers"]["relay"] == {"command": "relay", "args": ["mcp", "--folder", ".", "--agent", "Codex"],
+                                                "env_vars": ["RELAY_HOME"]}  # Codex passes MCP servers few variables
     assert connect.connected(tmp_path)["codex"]
 
 
