@@ -62,3 +62,20 @@ When the server has Google sign-in on (`GET /sign-in` says so), New project and 
 
 ## Not built yet
 Server settings, sharing the server with other computers from the page (starting the Cloudflare tunnel), a combined version when resolving, `relay login` for the terminal commands.
+
+## The ⋮ menu in a project's panel (Dec 18, 2026)
+The panel's top right has a ⋮ menu (an orange dot on it when a restore waits for your OK):
+
+| Item | What's in it | Who sees it |
+| --- | --- | --- |
+| **Settings** | Syncing on or off; whether your prompts are shared; coding agents, each with Connect or Disconnect; the folder; Remove from Relay | Everyone |
+| **Version control** | Restores (approve, decline with a reason, cancel; the owner can approve for everyone who's away); file history: a dropdown of every file, its versions (View), and **Restore…** on an older version: **Restore for everyone** (preview, a "Why", then ask the team, or "Restore now" when it only undoes your own work) or **Open as a copy** (a folder next to the project that never syncs) | Everyone |
+| **Owner settings** | Who settles decisions, days of history agents see, who approves restores; members and the join code | The owner; everyone in a project with no owner (made without Google sign-in) |
+
+Undoing a whole prompt, task or the project is in the terminal (`relay restore prompt|task|project`) and the agents' `restore` tool, not on this page.
+
+A restore waiting for your OK also shows as a card at the bottom right and a pop-up on the screen, once each (`check_restores`, every few seconds with the account check). The card hides while you're in that project's Version control.
+
+The panel redraws every 1.5 s only when something changed, and never while you're typing in a box inside it (it used to take the cursor away mid-word). What you type is kept in the page's state.
+
+Routes: `GET/POST /api/projects/{id}/settings`, `POST .../prompts`, `GET .../files`, `GET .../history?path=`, `GET .../old?path=&version=`, `POST .../copy`, `GET/POST .../restores`, `POST .../restores/{n}/answer`, `POST .../restores/{n}/cancel`, `POST .../disconnect`. The server's settings now say who owns the project and whether you may change them (`owner`, `you_can_change`); a restore says whether it waits for your answer (`for_you`).

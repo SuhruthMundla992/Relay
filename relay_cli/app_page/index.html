@@ -116,6 +116,7 @@
   .section h4 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
   .kv { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
   .kv .grow { flex: 1; min-width: 0; word-break: break-all; }
+  .kv .grow.words { word-break: normal; overflow-wrap: anywhere; }  /* sentences, not paths */
   .banner { border-radius: 8px; padding: 10px 12px; margin-top: 14px; }
   .banner.bad { background: #fdecea; color: var(--bad); }
   .file { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
@@ -163,6 +164,37 @@
   .ntext { white-space: pre-wrap; word-break: break-word; }
   .nflag { color: var(--bad); }
   .files code { font-size: 12px; }
+  /* The ⋮ menu in the panel's top right, and the views it opens */
+  .panel.wide { width: min(720px, 100vw); }
+  .menu-wrap { position: relative; }
+  .dots { border: 0; background: none; font-size: 20px; line-height: 1; color: var(--muted); padding: 4px 10px; border-radius: 6px; position: relative; }
+  .dots:hover, .dots[aria-expanded="true"] { background: var(--band); }
+  .dots .badge { position: absolute; top: 2px; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+  .menu { position: absolute; right: 0; top: calc(100% + 4px); background: var(--paper); border-radius: 8px; box-shadow: 0 6px 28px rgba(0,0,0,.18); padding: 6px 0; min-width: 240px; z-index: 12; }
+  .menu button { display: flex; flex-direction: column; width: 100%; border: 0; background: none; padding: 9px 16px; text-align: left; color: var(--ink); }
+  .menu button:hover, .menu button:focus-visible { background: var(--band); outline: 0; }
+  .menu .sub { font-size: 12px; color: var(--muted); }
+  .menu .count { color: var(--warn); font-weight: 600; }
+  .back { border: 0; background: none; color: var(--accent); padding: 0; margin: 14px 0 0; }
+  .back:hover { text-decoration: underline; }
+  .view-title { font-size: 16px; font-weight: 600; margin: 8px 0 0; }
+  select.field { background: var(--paper); }
+  textarea.field { resize: vertical; min-height: 54px; font: inherit; }
+  .form-row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+  .form-row > div { flex: 1; min-width: 140px; }
+  .form-row label { margin-top: 8px; }
+  .check { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; font-weight: 400; cursor: pointer; }
+  .versions { margin-top: 10px; }
+  .version { padding: 8px 0; border-top: 1px dashed var(--line); }
+  .version .line { display: flex; align-items: center; gap: 8px; }
+  .version .line .grow { flex: 1; min-width: 0; }
+  .oldtext { font: 12px/1.45 Consolas, "SF Mono", monospace; background: #f6f7f9; border-radius: 6px; padding: 10px; max-height: 340px; overflow: auto; white-space: pre; margin-top: 8px; }
+  .restore { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+  .restore.you { background: #fff8ec; border-color: #f3dfb8; }
+  .restore .top { display: flex; align-items: center; gap: 8px; }
+  .restore .top b { flex: 1; font-weight: 600; }
+  .restore ul { margin: 6px 0; padding-left: 18px; font-size: 13px; }
+  .restore .row { justify-content: flex-end; flex-wrap: wrap; margin-top: 8px; }
   .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #2b2f36; color: #fff; padding: 10px 18px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; }
   .toast.show { opacity: 1; }
   .locked { max-width: 520px; margin: 120px auto; text-align: center; color: var(--muted); }
@@ -386,6 +418,10 @@
 <aside class="panel" id="panel" aria-label="Project details">
   <div class="panel-head">
     <h3 id="pTitle"></h3>
+    <div class="menu-wrap">
+      <button class="dots" id="pMenuBtn" aria-label="More options" aria-haspopup="menu" aria-expanded="false" title="More options">⋮</button>
+      <div class="menu" id="pMenu" role="menu" hidden></div>
+    </div>
     <button class="x" id="pClose" aria-label="Close">×</button>
   </div>
   <div class="panel-body" id="pBody"></div>
@@ -528,6 +564,11 @@ function popupsWanted() {
     buttons: `<button class="btn small" data-pop="open" data-project="${esc(p.id)}">Details</button>
               <button class="btn small" data-pop="theirs" data-project="${esc(p.id)}" data-path="${esc(f.path)}">Take theirs</button>
               <button class="btn small primary" data-pop="mine" data-project="${esc(p.id)}" data-path="${esc(f.path)}">Keep mine</button>` });
+  // Not while you're already looking at that project's restores.
+  for (const p of state.projects) for (const r of (openId === p.id && view === "versions") ? [] : p.restores) cards.push({
+    key: `restore:${p.id}:${r.number}`, cls: "warn", title: `${r.by} asks to restore files in ${p.name}`,
+    text: `Restore #${r.number}: ${r.what}. Nothing changes until you and the others who must approve say yes.`,
+    buttons: `<button class="btn small primary" data-pop="restore" data-project="${esc(p.id)}">Review</button>` });
   return cards.filter((c) => !dismissed.has(c.key));
 }
 function renderPopups() {
@@ -539,7 +580,8 @@ $("popups").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-pop]"); if (!b) return;
   const key = b.closest(".pop").dataset.key, act = b.dataset.pop;
   if (act === "dismiss") { dismissed.add(key); return renderPopups(); }
-  if (act === "open") { dismissed.add(key); openId = b.dataset.project; return render(); }
+  if (act === "open") { dismissed.add(key); renderPopups(); return openProject(b.dataset.project); }
+  if (act === "restore") { dismissed.add(key); renderPopups(); openProject(b.dataset.project); return showView("versions"); }
   b.disabled = true;
   try {
     if (act === "accept" || act === "decline") {
@@ -597,30 +639,46 @@ $("serverStop").addEventListener("click", async () => {
 });
 
 // Redraw only when something changed, so a click never lands on a button that's being replaced.
-function setHtml(el, html) { if (el.dataset.drawn !== html) { el.innerHTML = html; el.dataset.drawn = html; } }
+// Never while someone is typing in a box inside it: the redraw would take the cursor away mid-word.
+// The next refresh after they leave the box catches up (what they typed is kept in the page's state).
+function setHtml(el, html) {
+  if (el.dataset.drawn === html) return;
+  const typing = document.activeElement;
+  if (typing && typing !== el && el.contains(typing) && (typing.tagName === "TEXTAREA"
+      || (typing.tagName === "INPUT" && !["checkbox", "radio", "button"].includes(typing.type)))) return;
+  el.innerHTML = html; el.dataset.drawn = html;
+}
 
 function renderPanel() {
   const p = state.projects.find((x) => x.id === openId);
-  if (!p) { $("panel").classList.remove("open"); openId = null; return; }
-  $("pTitle").textContent = p.name;
+  if (!p) { $("panel").classList.remove("open"); openId = null; closeMenu(); return; }
+  $("pTitle").textContent = view === "main" ? p.name : `${p.name} · ${VIEWS[view]}`;
+  setHtml($("pMenuBtn"), `⋮${p.restores.length ? `<span class="badge" title="A restore waits for your OK"></span>` : ""}`);
+  if (!$("pMenu").hidden) renderMenu(p);
+  $("panel").classList.toggle("wide", view === "versions");
+  const body = view === "settings" ? settingsHtml(p) : view === "versions" ? versionsHtml(p)
+             : view === "owner" ? ownerHtml(p) : mainHtml(p);
+  setHtml($("pBody"), view === "main" ? body : `<button class="back" data-act="back">← Back to ${esc(p.name)}</button>${body}`);
+  $("panel").classList.add("open");
+}
+
+function mainHtml(p) {
   const s = status(p);
   const mine = p.paused.filter((f) => f.yours);
   const others = p.paused.filter((f) => !f.yours);
-  setHtml($("pBody"), `
+  return `
     ${p.problem ? `<div class="banner bad">${esc(p.problem)}</div>` : ""}
+    ${p.restores.length ? `<div class="section"><div class="group you">
+      <div class="gtitle">Waiting for your OK</div>
+      ${p.restores.map((r) => `<div class="hint" style="margin:2px 0">Restore #${r.number}: ${esc(r.by)} asks to ${esc(r.what)}.</div>`).join("")}
+      <button class="btn small primary" data-act="view" data-view="versions" style="margin-top:6px">Review in Version control</button>
+    </div></div>` : ""}
     <div class="section">
       <h4>Syncing</h4>
       <div class="kv"><span class="grow"><span class="chip ${s.cls}">${esc(s.text)}</span></span>
         ${p.syncing ? `<button class="btn" data-act="stop">Stop syncing</button>`
                     : `<button class="btn primary" data-act="start" ${p.folder_exists ? "" : "disabled"}>Start syncing</button>`}
       </div>
-    </div>
-    <div class="section">
-      <h4>Coding agents</h4>
-      ${state.agent_choices.map((a) => `<div class="agent-row"><span class="grow">${esc(a.name)} <code>${esc(a.file)}</code></span>
-        ${p.agents[a.key] ? `<span class="connected">✓ Connected</span>`
-                          : `<button class="btn small" data-act="connect" data-agent="${esc(a.key)}" ${p.folder_exists ? "" : "disabled"}>Connect</button>`}</div>`).join("")}
-      <div class="hint">Adds Relay's tools to that agent's settings in this folder. Teammates get the file too, so their agent connects as well.</div>
     </div>
     <div class="section">
       <h4>Working now</h4>
@@ -635,12 +693,6 @@ function renderPanel() {
       <div class="kv"><span class="grow">Join code: <span class="code">${esc(p.code)}</span></span>
         <button class="btn small" data-act="copy">Copy</button></div>
       <div class="hint">Teammates choose “Join with a code” and type it in.${state.account ? " You get a pop-up to let each one in." : ""}</div>
-    </div>
-    <div class="section">
-      <h4>Folder</h4>
-      <div class="kv"><span class="grow">${esc(p.folder)}</span>
-        <button class="btn small" data-act="open" ${p.folder_exists ? "" : "disabled"}>Open</button></div>
-      ${p.folder_exists ? "" : `<div class="hint" style="color:var(--bad)">This folder is missing.</div>`}
     </div>
     ${mine.length ? `<div class="section"><h4>Your decision needed</h4>
       <div class="hint" style="margin:0 0 6px">You and a teammate changed the same lines. Relay paused these files instead of overwriting anyone.</div>
@@ -660,11 +712,7 @@ function renderPanel() {
       <div class="log">${p.log.length ? p.log.map((l) => `<div><time>${esc(l.time)}</time><span>${esc(l.text)}</span></div>`).join("")
                                       : `<span class="muted">Nothing yet. Files you save are sent quietly.</span>`}</div>
     </div>
-    <div class="section">
-      <button class="btn danger" data-act="remove">Remove from Relay</button>
-      <div class="hint">Stops syncing and takes it off this list. The folder and its files stay on your computer.</div>
-    </div>`);
-  $("panel").classList.add("open");
+    <div class="section"><div class="hint" style="margin:0">Coding agents, your prompts, the folder and version history are in the ⋮ menu, top right.</div></div>`;
 }
 
 async function refresh() {
@@ -840,22 +888,323 @@ async function toggleNote(number) {
   if (openId === id) renderPanel();
 }
 
-function refreshProject() { refreshTeam(); refreshBoard(); }
+function refreshProject() {
+  if (view === "main") { refreshTeam(); refreshBoard(); }
+  if (view === "versions") loadVersions(false);
+}
 
 function openProject(id) {
   if (team.id !== id) team = { id, sessions: null, error: null };
   if (board.id !== id) board = { id, list: null, error: null, opened: {} };
+  if (openId !== id) { view = "main"; extra = { id, settings: null, error: null }; vc = freshVc(id); }
   openId = id;
+  closeMenu();
   renderPanel();
   refreshProject();
+  loadSettings();  // so the menu knows whether you own it
 }
+
+// --- The ⋮ menu, top right of the panel: Settings, Version control, Owner settings ---
+const VIEWS = { main: "", settings: "Settings", versions: "Version control", owner: "Owner settings" };
+const enc = encodeURIComponent;
+let view = "main";  // which part of the panel is showing
+// The open project's settings, its owner, whether you may change them, its members, and your prompt sharing.
+let extra = { id: null, settings: null, error: null };
+let vc = freshVc(null);  // version control for the open project
+
+function freshVc(id) {
+  // restoring: the version whose Restore… box is open ({ version, preview, why, copied }).
+  return { id, restores: null, files: [], error: null, path: "", history: null, historyError: null, old: {},
+           declining: null, declineWhy: "", restoring: null };
+}
+
+const canOwn = () => extra.id === openId && !!extra.settings && extra.settings.you_can_change;
+const opt = (current) => ([value, label]) => `<option value="${esc(value)}" ${value === current ? "selected" : ""}>${esc(label)}</option>`;
+
+function renderMenu(p) {
+  const waiting = p.restores.length;
+  const items = [
+    ["settings", "Settings", esc("Syncing, coding agents, your prompts, the folder")],
+    ["versions", "Version control", waiting ? `<span class="count">${waiting} waiting for your OK</span>` : esc("File history, copies and restores")],
+  ];
+  if (canOwn()) items.push(["owner", "Owner settings", esc(extra.settings.owner ? "Decisions, restores and members"
+                                                                                 : "This project has no owner: anyone can change these")]);
+  else if (extra.id === openId && !extra.settings && !extra.error) items.push(["", "Owner settings", esc("Checking whether you own it…")]);
+  setHtml($("pMenu"), items.map(([v, title, sub]) =>
+    `<button role="menuitem" data-view="${v}" ${v ? "" : "disabled"}>${esc(title)}<span class="sub">${sub}</span></button>`).join(""));
+}
+
+function openMenu() {
+  const p = state.projects.find((x) => x.id === openId); if (!p) return;
+  renderMenu(p); $("pMenu").hidden = false; $("pMenuBtn").setAttribute("aria-expanded", "true");
+  loadSettings();
+}
+function closeMenu() { $("pMenu").hidden = true; $("pMenuBtn").setAttribute("aria-expanded", "false"); }
+
+$("pMenuBtn").addEventListener("click", (e) => { e.stopPropagation(); $("pMenu").hidden ? openMenu() : closeMenu(); });
+$("pMenu").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-view]");
+  if (!b || !b.dataset.view) return;
+  closeMenu(); showView(b.dataset.view);
+});
+document.addEventListener("click", (e) => { if (!$("pMenu").hidden && !e.target.closest(".menu-wrap")) closeMenu(); });
+
+function showView(v) {
+  view = v;
+  if (v === "settings" || v === "owner") loadSettings();
+  if (v === "versions") loadVersions(true);
+  if (v === "main") refreshProject();
+  renderPanel();
+  $("pBody").scrollTop = 0;
+}
+
+async function loadSettings() {
+  const id = openId; if (!id) return;
+  try { const found = await call(`/api/projects/${enc(id)}/settings`); if (openId === id) extra = { id, settings: found, error: null }; }
+  catch (e) { if (openId === id) extra = { id, settings: null, error: e.message }; }
+  if (openId === id) renderPanel();
+}
+
+// --- Settings: yours, on this computer ---
+function settingsHtml(p) {
+  const s = status(p);
+  const st = extra.id === p.id ? extra.settings : null;
+  const share = st ? st.share_prompts : null;
+  return `
+    <div class="section">
+      <h4>Syncing</h4>
+      <div class="kv"><span class="grow"><span class="chip ${s.cls}">${esc(s.text)}</span></span>
+        ${p.syncing ? `<button class="btn" data-act="stop">Stop syncing</button>`
+                    : `<button class="btn primary" data-act="start" ${p.folder_exists ? "" : "disabled"}>Start syncing</button>`}
+      </div>
+    </div>
+    <div class="section">
+      <h4>Your prompts</h4>
+      ${share === null ? `<span class="muted">${extra.id === p.id && extra.error ? esc("Can't check: " + extra.error) : "Looking…"}</span>`
+        : `<div class="kv"><span class="grow words">${share ? "Shared: teammates' agents see what you ask your agent in this project."
+                                                     : "Not shared: teammates' agents see your task and the files you change, not what you ask."}</span>
+             <button class="btn small" data-act="prompts" data-share="${share ? "off" : "on"}">${share ? "Stop sharing" : "Share them"}</button></div>`}
+      <div class="hint">Secrets are taken out on this computer before a prompt is sent.</div>
+    </div>
+    <div class="section">
+      <h4>Coding agents</h4>
+      ${state.agent_choices.map((a) => `<div class="agent-row"><span class="grow">${esc(a.name)} <code>${esc(a.file)}</code></span>
+        ${p.agents[a.key] ? `<span class="connected">✓ Connected</span>
+                             <button class="btn small" data-act="disconnect" data-agent="${esc(a.key)}" data-name="${esc(a.name)}" data-file="${esc(a.file)}" ${p.folder_exists ? "" : "disabled"}>Disconnect</button>`
+                          : `<button class="btn small" data-act="connect" data-agent="${esc(a.key)}" ${p.folder_exists ? "" : "disabled"}>Connect</button>`}</div>`).join("")}
+      <div class="hint">Connecting adds Relay's tools to that agent's settings in this folder; disconnecting takes them out. Those files sync, so it's the same for teammates who use that agent here.</div>
+    </div>
+    <div class="section">
+      <h4>Folder</h4>
+      <div class="kv"><span class="grow">${esc(p.folder)}</span>
+        <button class="btn small" data-act="open" ${p.folder_exists ? "" : "disabled"}>Open</button></div>
+      ${p.folder_exists ? "" : `<div class="hint" style="color:var(--bad)">This folder is missing.</div>`}
+    </div>
+    <div class="section">
+      <button class="btn danger" data-act="remove">Remove from Relay</button>
+      <div class="hint">Stops syncing and takes it off this list. The folder and its files stay on your computer.</div>
+    </div>`;
+}
+
+// --- Owner settings: the project's rules (the owner, or anyone when there's no owner) ---
+function ownerHtml(p) {
+  if (extra.id !== p.id || (!extra.settings && !extra.error)) return `<div class="section"><span class="muted">Looking…</span></div>`;
+  if (extra.error) return `<div class="section"><span class="muted">Can't load the settings: ${esc(extra.error)}</span></div>`;
+  const s = extra.settings;
+  if (!s.you_can_change) return `<div class="section"><span class="muted">Only ${esc(s.owner)}, the project's owner, can change these.</span></div>`;
+  return `
+    <div class="section">
+      <div class="hint" style="margin:0">${s.owner ? "You own this project, so these are yours to set."
+        : "This project has no owner (it was made without Google sign-in), so any member can change these."}</div>
+      <label for="oDecisions">Who settles decisions</label>
+      <select class="field" id="oDecisions">${[["free", "Agents settle every decision"], ["mixed", "Agents settle small ones; a person OKs big ones"],
+                                               ["strict", "A person OKs every decision"]].map(opt(s.decision_mode)).join("")}</select>
+      <label for="oDays">Days of history agents see by default</label>
+      <input class="field" id="oDays" type="number" min="1" max="3650" value="${esc(s.history_days)}">
+      <label for="oRestores">Who approves a restore that undoes someone else's work</label>
+      <select class="field" id="oRestores">${[["everyone", "Every other member"], ["affected", "Only the people whose work it undoes"],
+                                              ["owner", "Only the owner"]].map(opt(s.restore_approval)).join("")}</select>
+      <div class="hint">Undoing only your own work never needs anyone's OK.</div>
+      <div class="actions"><button class="btn primary" data-act="save-owner">Save</button></div>
+    </div>
+    <div class="section">
+      <h4>Members (${s.members.length})</h4>
+      ${s.members.map((m) => `<div class="kv"><span class="grow">${esc(m)}${s.owner && m === s.owner ? ` <span class="chip ok">Owner</span>` : ""}</span></div>`).join("")}
+      <div class="kv"><span class="grow">Join code: <span class="code">${esc(p.code)}</span></span><button class="btn small" data-act="copy">Copy</button></div>
+      <div class="hint">${s.owner ? "People who use the code ask to join, and you get a pop-up to let each one in." : "Anyone with the code joins straight away."}</div>
+    </div>`;
+}
+
+// --- Version control: restores, and each file's history. Restoring starts from a version of a file:
+// put it back for everyone (the team approves first if it undoes their work), or open it as a copy. ---
+const APPROVAL = { everyone: "Every other member approves.", affected: "The people whose work it undoes approve.",
+                   owner: "The owner approves.", none: "It only undoes your own work, so nobody else's OK is needed." };
+const RESTORE_STATUS = { waiting: ["warn", "Waiting"], applied: ["ok", "Done"], declined: ["bad", "Declined"], cancelled: ["", "Cancelled"] };
+const FILES_SHOWN = 30;
+
+const restoreWhat = (r) => r.scope === "prompt" || r.scope === "task" ? `undo everything ${r.moment.replace(/^before /, "")} changed`
+  : r.scope === "project" ? `put the whole project back to ${r.moment}` : `put files back to ${r.moment}`;
+
+async function loadVersions(all) {
+  const id = openId; if (!id) return;
+  if (vc.id !== id) vc = freshVc(id);
+  const v = vc;
+  const jobs = [call(`/api/projects/${enc(id)}/restores`).then((r) => { v.restores = r.restores; v.error = null; })
+                                                         .catch((e) => { v.error = e.message; })];
+  if (all) jobs.push(call(`/api/projects/${enc(id)}/files`).then((f) => { v.files = f.paths; }).catch(() => {}));
+  await Promise.all(jobs);
+  // A restore that just went through adds versions: show them in the file history that's open.
+  const done = (v.restores || []).filter((r) => r.status === "applied").map((r) => r.last_version);
+  const newest = done.length ? Math.max(...done) : 0;
+  if (v.history && newest > (v.history.versions[0]?.version ?? 0) && v.seenApplied !== newest) {
+    v.seenApplied = newest;
+    await loadHistory().catch(() => {});
+  }
+  if (openId === id && view === "versions") renderPanel();
+}
+
+function fileLine(f) {
+  const undoes = f.undoes.length ? `, undoing later changes by ${esc(f.undoes.join(", "))}` : "";
+  if (f.action === "restore") return f.back_to === "content" ? `<code>${esc(f.path)}</code>: back to version ${f.to_version}${undoes}`
+                                                            : `<code>${esc(f.path)}</code>: deleted (it didn't exist then)${undoes}`;
+  if (f.action === "keep_new") return `<code>${esc(f.path)}</code>: kept (${esc(f.note || "made since then")})`;
+  return `<code>${esc(f.path)}</code>: left alone (${esc(f.note)})`;
+}
+
+function restoreDetails(r) {
+  const votes = r.votes.map((v) => `${esc(v.name)}: ${v.approve === null ? "not answered" : v.approve ? (v.for_others ? "approved by the owner" : "approved") : "declined"}`);
+  return `<div>${esc(r.requested_by)} asks to ${esc(restoreWhat(r))}.</div>
+    ${r.reason ? `<div class="hint">Why: ${esc(r.reason)}</div>` : ""}
+    <ul>${r.files.slice(0, FILES_SHOWN).map((f) => `<li>${fileLine(f)}</li>`).join("")}
+        ${r.files.length > FILES_SHOWN ? `<li>${r.files.length - FILES_SHOWN} more files</li>` : ""}</ul>
+    <div class="hint">${esc(APPROVAL[r.approval])}${votes.length ? " " + votes.join(" · ") : ""}</div>`;
+}
+
+function restoresHtml() {
+  if (vc.error) return `<span class="muted">Can't see restores: ${esc(vc.error)}</span>`;
+  if (vc.restores === null) return `<span class="muted">Looking…</span>`;
+  if (!vc.restores.length) return `<span class="muted">No restores yet. Choose a file below, then Restore… on one of its versions.</span>`;
+  const ownerApproves = canOwn() && !!extra.settings.owner;
+  return vc.restores.map((r) => {
+    const [cls, text] = RESTORE_STATUS[r.status];
+    let buttons = "";
+    if (r.status === "waiting") {
+      if (r.for_you) buttons = vc.declining === r.number
+        ? `<input class="field" data-vc="declineWhy" value="${esc(vc.declineWhy)}" placeholder="Why? So they know what to do instead" maxlength="500" style="flex:1;min-width:200px">
+           <button class="btn small" data-act="decline-back">Back</button>
+           <button class="btn small danger" data-act="decline" data-n="${r.number}">Decline</button>`
+        : `<button class="btn small" data-act="decline-start" data-n="${r.number}">Decline</button>
+           <button class="btn small primary" data-act="approve" data-n="${r.number}">Approve</button>`;
+      else buttons = `<button class="btn small" data-act="cancel-restore" data-n="${r.number}" title="The person who asked, or the owner">Cancel it</button>`;
+      if (ownerApproves && r.approval === "everyone" && !r.for_you && r.votes.some((v) => v.approve === null))
+        buttons += `<button class="btn small" data-act="approve-all" data-n="${r.number}" title="For when someone's away">Approve for everyone</button>`;
+    }
+    const span = r.first_version === r.last_version ? `version ${r.first_version}` : `versions ${r.first_version}–${r.last_version}`;
+    return `<div class="restore ${r.for_you ? "you" : ""}">
+      <div class="top"><b>Restore #${r.number}</b><span class="chip ${cls}">${r.for_you ? "Waiting for your OK" : text}</span></div>
+      ${restoreDetails(r)}
+      ${r.status_reason ? `<div class="hint">${esc(r.status_reason)}</div>` : ""}
+      ${r.status === "applied" ? `<div class="hint">Put back as ${span}. Nothing was erased, so it can be undone the same way.</div>` : ""}
+      ${buttons ? `<div class="row">${buttons}</div>` : ""}
+    </div>`;
+  }).join("");
+}
+
+function historyHtml() {
+  if (vc.historyError) return `<div class="hint" style="color:var(--bad)">${esc(vc.historyError)}</div>`;
+  if (!vc.history) return `<div class="hint">Every version of a file is kept: who changed it, when, and from which prompt.</div>`;
+  const h = vc.history;
+  return `<div class="versions">${h.versions.map((v, i) => {
+    const old = vc.old[v.version];
+    const restoring = vc.restoring && vc.restoring.version === v.version;
+    return `<div class="version"><div class="line"><div class="grow">
+        <b>Version ${v.version}</b>${i === 0 ? ` <span class="chip ok">Now</span>` : ""} · ${esc(v.author)} · ${esc(ago(v.at))} ago${v.prompt ? ` · prompt #${v.prompt}` : ""}${v.kind === "delete" ? " · deleted" : ` · ${v.size ?? "?"} bytes`}
+        ${v.summary ? `<div class="hint" style="margin:2px 0 0">${esc(v.summary)}</div>` : ""}</div>
+        ${v.kind === "write" ? `<button class="btn small" data-act="view-old" data-v="${v.version}">${old ? "Hide" : "View"}</button>` : ""}
+        ${i > 0 && v.kind === "write" && v.hash !== h.versions[0].hash && !restoring
+          ? `<button class="btn small" data-act="restore-start" data-v="${v.version}">Restore…</button>`
+          : i > 0 && v.kind === "write" && v.hash === h.versions[0].hash ? `<span class="hint" style="margin:0">Same as now</span>` : ""}
+      </div>${old ? `<div class="oldtext">${old === "loading" ? "Opening…" : esc(old.error || old.text)}</div>` : ""}
+      ${restoring ? restoreBoxHtml(v) : ""}</div>`;
+  }).join("")}${h.more ? `<div class="hint">Older versions aren't shown.</div>` : ""}</div>`;
+}
+
+// Restore… on a version: for everyone, or as a copy.
+function restoreBoxHtml(v) {
+  const r = vc.restoring, path = vc.history.path;
+  if (r.copied) return `<div class="restore"><div class="top"><b>Opened as a copy</b><span class="chip ok">Doesn't sync</span></div>
+      <div class="hint" style="margin:0">Version ${v.version} of ${esc(path)} is in ${esc(r.copied)}. Nothing in that folder syncs.</div>
+      <div class="row"><button class="btn small" data-act="restore-close">Close</button></div></div>`;
+  if (!r.preview) return `<div class="restore"><div class="top"><b>Restore version ${v.version} of ${esc(path)}</b></div>
+      <div class="hint" style="margin:0">For everyone: it goes back into the project for the whole team. As a copy: it's written to a separate folder next to the project that never syncs, so nothing changes for anyone.</div>
+      <div class="row"><button class="btn small" data-act="restore-close">Cancel</button>
+        <button class="btn small" data-act="restore-copy" data-v="${v.version}">Open as a copy</button>
+        <button class="btn small primary" data-act="restore-everyone" data-v="${v.version}">Restore for everyone</button></div></div>`;
+  const p = r.preview, changes = p.files.some((f) => f.action === "restore");
+  if (!changes) return `<div class="restore"><div class="hint" style="margin:0">Nothing would change: ${esc(p.files[0]?.note || "the file is already like this")}.</div>
+      <div class="row"><button class="btn small" data-act="restore-close">Close</button></div></div>`;
+  const waitsFor = p.votes.map((x) => x.name);
+  return `<div class="restore"><div class="top"><b>Restore version ${v.version} of ${esc(path)} for everyone</b></div>
+    <ul>${p.files.map((f) => `<li>${fileLine(f)}</li>`).join("")}</ul>
+    <div class="hint">${esc(APPROVAL[p.approval])}${waitsFor.length ? ` Nothing changes until ${esc(waitsFor.join(", "))} say${waitsFor.length === 1 ? "s" : ""} yes.` : ""}</div>
+    <label>Why ${p.approval === "none" ? "(optional, kept in the history)" : "(for the people who approve)"}</label>
+    <textarea class="field" data-restoring="why" maxlength="500">${esc(r.why)}</textarea>
+    <div class="row"><button class="btn small" data-act="restore-close">Cancel</button>
+      <button class="btn small primary" data-act="restore-ask" data-v="${v.version}">${p.approval === "none" ? "Restore now" : "Ask the team"}</button></div></div>`;
+}
+
+function versionsHtml(p) {
+  if (vc.id !== p.id) return `<span class="muted">Looking…</span>`;
+  const files = vc.path && !vc.files.includes(vc.path) ? [vc.path, ...vc.files] : vc.files;
+  return `
+    <div class="section"><h4>Restores</h4>${restoresHtml()}</div>
+    <div class="section">
+      <h4>File history</h4>
+      <label for="vFile" style="margin-top:0">File</label>
+      <select class="field" id="vFile" data-vc="path">
+        <option value="" ${vc.path ? "" : "selected"}>${files.length ? `Choose one of ${files.length} file${files.length === 1 ? "" : "s"}…` : "No files yet"}</option>
+        ${files.map((f) => `<option value="${esc(f)}" ${f === vc.path ? "selected" : ""}>${esc(f)}</option>`).join("")}
+      </select>
+      ${historyHtml()}
+    </div>`;
+}
+
+async function loadHistory() {
+  const id = openId, path = (vc.path || "").trim();
+  vc.old = {}; vc.restoring = null;
+  if (!path) { vc.history = null; vc.historyError = null; return renderPanel(); }
+  try { vc.history = await call(`/api/projects/${enc(id)}/history?path=${enc(path)}`); vc.historyError = null; }
+  catch (e) { vc.history = null; vc.historyError = e.message; }
+  if (openId === id) renderPanel();
+}
+
+async function toggleOld(version) {
+  const id = openId;
+  if (vc.old[version]) { delete vc.old[version]; return renderPanel(); }
+  vc.old[version] = "loading"; renderPanel();
+  try { vc.old[version] = await call(`/api/projects/${enc(id)}/old?path=${enc(vc.history.path)}&version=${version}`); }
+  catch (e) { vc.old[version] = { error: e.message }; }
+  if (openId === id) renderPanel();
+}
+
+// Typing keeps its state, so a redraw never loses it. Choosing a file shows its versions.
+$("pBody").addEventListener("input", (e) => {
+  const t = e.target;
+  if (t.dataset.restoring && vc.restoring) vc.restoring[t.dataset.restoring] = t.value;
+  if (!t.dataset.vc) return;
+  vc[t.dataset.vc] = t.value;
+  if (t.dataset.vc === "path") loadHistory();
+});
 
 // --- Project list and panel ---
 $("rows").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-id]"); if (tr) openProject(tr.dataset.id); });
 $("rows").addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.closest("tr[data-id]")?.click(); });
 $("search").addEventListener("input", render);
-$("pClose").addEventListener("click", () => { openId = null; $("panel").classList.remove("open"); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && openId && !document.querySelector("dialog[open]")) $("pClose").click(); });
+$("pClose").addEventListener("click", () => { openId = null; view = "main"; closeMenu(); $("panel").classList.remove("open"); });
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !openId || document.querySelector("dialog[open]")) return;
+  if (!$("pMenu").hidden) { closeMenu(); $("pMenuBtn").focus(); } else $("pClose").click();
+});
 
 $("pBody").addEventListener("click", async (e) => {
   const head = e.target.closest("button[data-note]");
@@ -867,9 +1216,53 @@ $("pBody").addEventListener("click", async (e) => {
   if (act === "all-recent") { board.allRecent = true; return renderPanel(); }
   if (act === "copy") return copy(p.code);
   if (act === "remove") { removeId = p.id; $("removeText").textContent = `“${p.name}” stops syncing and leaves this list. The folder ${p.folder} and its files stay on your computer.`; return $("removeDlg").showModal(); }
+  if (act === "back") return showView("main");
+  if (act === "view") return showView(b.dataset.view);
+  if (act === "decline-start") { vc.declining = Number(b.dataset.n); vc.declineWhy = ""; return renderPanel(); }
+  if (act === "decline-back") { vc.declining = null; return renderPanel(); }
+  if (act === "view-old") return toggleOld(Number(b.dataset.v));
+  if (act === "restore-start") { vc.restoring = { version: Number(b.dataset.v), preview: null, why: "", copied: null }; return renderPanel(); }
+  if (act === "restore-close") { vc.restoring = null; return renderPanel(); }
+  if (act === "disconnect" && !confirm(`Disconnect ${b.dataset.name}? Relay's tools and hooks come out of ${b.dataset.file} `
+      + `in this folder. That file syncs, so teammates who use ${b.dataset.name} in this project are disconnected too.`)) return;
+  if (act === "cancel-restore" && !confirm(`Cancel restore #${b.dataset.n}? Nothing has changed yet, and nothing will.`)) return;
+  const restoreUrl = (n) => `/api/projects/${enc(p.id)}/restores/${n}`;
   b.disabled = true;
   try {
-    if (act === "connect") {
+    if (act === "prompts") {
+      await call(`/api/projects/${enc(p.id)}/prompts`, { share: b.dataset.share === "on" });
+      toast(b.dataset.share === "on" ? "Your prompts are shared in this project" : "Your prompts aren't shared any more");
+      await loadSettings();
+    } else if (act === "save-owner") {
+      await call(`/api/projects/${enc(p.id)}/settings`, { decision_mode: $("oDecisions").value, history_days: Number($("oDays").value),
+                                                          restore_approval: $("oRestores").value });
+      toast("Saved"); await loadSettings();
+    } else if (act === "restore-everyone") {
+      const preview = await call(`/api/projects/${enc(p.id)}/restores`,
+                                 { files: [vc.history.path], version: Number(b.dataset.v), preview: true });
+      if (vc.restoring) vc.restoring.preview = preview;
+    } else if (act === "restore-ask") {
+      const r = await call(`/api/projects/${enc(p.id)}/restores`, { files: [vc.history.path], version: Number(b.dataset.v),
+                                                                     reason: vc.restoring?.why || "", preview: false });
+      toast(r.message || `Asked for restore #${r.number}`);
+      vc.restoring = null;
+      await loadVersions(false); await loadHistory();
+    } else if (act === "restore-copy") {
+      const r = await call(`/api/projects/${enc(p.id)}/copy`, { version: Number(b.dataset.v), path: vc.history.path });
+      if (vc.restoring) vc.restoring.copied = r.folder;
+    } else if (act === "approve" || act === "approve-all") {
+      const r = await call(`${restoreUrl(b.dataset.n)}/answer`, { approve: true, for_others: act === "approve-all" });
+      toast(r.message); await loadVersions(false);
+    } else if (act === "decline") {
+      const r = await call(`${restoreUrl(b.dataset.n)}/answer`, { approve: false, reason: vc.declineWhy || "" });
+      toast(r.message); vc.declining = null; await loadVersions(false);
+    } else if (act === "cancel-restore") {
+      const r = await call(`${restoreUrl(b.dataset.n)}/cancel`, {});
+      toast(r.message); await loadVersions(false);
+    } else if (act === "disconnect") {
+      const done = await call(`/api/projects/${enc(p.id)}/disconnect`, { agent: b.dataset.agent });
+      toast(`${done.name} disconnected. Restart it to drop Relay's tools.`);
+    } else if (act === "connect") {
       const done = await call(`/api/projects/${p.id}/connect`, { agent: b.dataset.agent });
       toast(`${done.name} connected. ${done.message || "Restart it in the project folder to pick it up."}`);
     } else if (act === "mine" || act === "theirs") {

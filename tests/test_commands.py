@@ -89,6 +89,21 @@ def test_connect_several_agents_at_once_and_refuse_unknown_ones(tmp_path):
     assert unknown.exit_code == 1 and "can't connect" in unknown.output
 
 
+def test_disconnect_shows_the_changes_and_asks_first(tmp_path):
+    from relay_cli import connect
+
+    folder = linked_here(tmp_path)
+    assert "Not connected" in relay("disconnect", "cursor", "--folder", folder).output
+    connect.connect(folder, "cursor")
+    no = runner.invoke(app, ["disconnect", "cursor", "--folder", str(folder)], input="n\n")
+    assert no.exit_code == 1 and ".cursor/mcp.json: deleted" in no.output and "Nothing was changed" in no.output
+    assert connect.connected(folder)["cursor"]
+    done = relay("disconnect", "cursor", "--yes", "--folder", folder)
+    assert done.exit_code == 0 and "Cursor: disconnected" in done.output
+    assert not connect.connected(folder)["cursor"]
+    assert "doesn't know" in relay("disconnect", "notepad", "--folder", folder).output
+
+
 def test_prompts_takes_only_on_or_off(tmp_path):
     result = relay("prompts", "maybe", "--folder", linked_here(tmp_path))
     assert result.exit_code == 1 and "relay prompts on" in result.output

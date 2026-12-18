@@ -556,6 +556,8 @@ class ProjectSettingsNow(Message):
     decision_mode: DecisionMode
     history_days: int
     restore_approval: RestoreApproval = "everyone"  # an older server sends none
+    owner: str | None = None  # the owner's name; None: no owner (made with a plain code), so any member changes these
+    you_can_change: bool = True  # the member asking may change these (the owner, or anyone when there's no owner)
 
 
 # --- Prompts: every prompt a person sends their agent (plan/shared_context.md, "Prompts") ---
@@ -731,6 +733,7 @@ class RestoreState(Message):
     last_version: int | None = None
     created_at: datetime | None = None
     message: str = ""  # what happened, in a sentence
+    for_you: bool = False  # waiting for an answer from the member who asked for this state
 
 
 class RestoreList(Message):

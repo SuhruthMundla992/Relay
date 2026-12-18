@@ -319,7 +319,7 @@ async def ask(db: Database, member: Member, body: RestoreRequest, broadcast) -> 
                              [(restore_id, v) for v in voters])
         if rule == "none":
             events = await _apply(tx, member.project_id, restore_id)
-        state = await _state(tx, member.project_id, restore_id)
+        state = await _state(tx, member.project_id, restore_id, member)
     await _tell(broadcast, member.project_id, events)
     if state.status == "applied":
         message = f"Restore #{number} is done: it only undid your own work, so nobody else's OK was needed."
@@ -366,7 +366,7 @@ async def answer(db: Database, member: Member, number: int, body: RestoreAnswer,
                 "SELECT count(*) FROM restore_votes WHERE restore_id = $1 AND approve IS NOT true", restore["id"])
             if waiting == 0:
                 events = await _apply(tx, member.project_id, restore["id"])
-        state = await _state(tx, member.project_id, restore["id"])
+        state = await _state(tx, member.project_id, restore["id"], member)
     await _tell(broadcast, member.project_id, events)
     if state.status == "applied":
         message = f"Restore #{number} is done: the files are back as they were {state.moment}."
@@ -389,7 +389,7 @@ async def cancel(db: Database, member: Member, number: int) -> RestoreState:
         if restore["requested_by"] != member.id and not await _is_owner(tx, member):
             raise HTTPException(403, "Only the person who asked for it (or the project's owner) can cancel it.")
         await _close(tx, restore["id"], "cancelled", f"Cancelled by {member.name}.")
-        state = await _state(tx, member.project_id, restore["id"])
+        state = await _state(tx, member.project_id, restore["id"], member)
     return state.model_copy(update={"message": f"Restore #{number} is cancelled. Nothing was changed."})
 
 
@@ -456,16 +456,17 @@ async def list_restores(db: Database, member: Member, waiting_only: bool = False
         rows = await conn.fetch(
             """SELECT id FROM restores WHERE project_id = $1 AND (NOT $2 OR status = 'waiting')
                ORDER BY status = 'waiting' DESC, number DESC LIMIT $3""", member.project_id, waiting_only, LIST_LIMIT)
-        return RestoreList(restores=[await _state(conn, member.project_id, r["id"]) for r in rows])
+        return RestoreList(restores=[await _state(conn, member.project_id, r["id"], member) for r in rows])
 
 
 async def get(db: Database, member: Member, number: int) -> RestoreState:
     async with db.connection() as conn:
         restore = await _restore(conn, member.project_id, number)
-        return await _state(conn, member.project_id, restore["id"])
+        return await _state(conn, member.project_id, restore["id"], member)
 
 
-async def _state(conn, project_id: UUID, restore_id: UUID) -> RestoreState:
+async def _state(conn, project_id: UUID, restore_id: UUID, viewer: Member | None = None) -> RestoreState:
+    """A restore as `viewer` sees it: for_you says it's waiting for their answer."""
     r = await conn.fetchrow(
         """SELECT r.*, m.name AS asker FROM restores r JOIN members m ON m.id = r.requested_by
            WHERE r.id = $1 AND r.project_id = $2""", restore_id, project_id)
@@ -481,7 +482,10 @@ async def _state(conn, project_id: UUID, restore_id: UUID) -> RestoreState:
         files=[_file_out(f["path"], f["action"], f["to_hash"], f["to_version"], f["undoes"], f["note"] or "", names)
                for f in files],
         votes=[RestoreVote(name=v["name"], approve=v["approve"], for_others=v["for_others"]) for v in votes],
-        first_version=r["first_version"], last_version=r["last_version"], created_at=r["created_at"])
+        first_version=r["first_version"], last_version=r["last_version"], created_at=r["created_at"],
+        for_you=viewer is not None and r["status"] == "waiting" and bool(await conn.fetchval(
+            "SELECT 1 FROM restore_votes WHERE restore_id = $1 AND member_id = $2 AND approve IS NULL",
+            restore_id, viewer.id)))
 
 
 def _preview(plan: _Plan, member: Member, body: RestoreRequest, reason: str, rule: str, voters: list[UUID],

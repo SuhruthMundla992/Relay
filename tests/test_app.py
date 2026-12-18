@@ -6,12 +6,13 @@ The page's buttons are pressed by sending what the page sends. The real-server c
 import socket
 import sys
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from test_commands import server_url  # noqa: F401  (a fixture: the real server in its own thread)
 
-from relay_cli import config, local_app
+from relay_cli import config, connect, local_app
 
 TOKEN = "test-secret"
 
@@ -337,7 +338,8 @@ def test_making_a_project_can_connect_your_coding_agents(server_url, tmp_path, m
 def test_the_page_is_told_which_agents_can_be_connected():
     with client() as c:
         choices = c.get("/api/state").json()["agent_choices"]
-    assert [a["key"] for a in choices] == ["claude-code", "cursor", "codex", "antigravity"]
+    assert [a["key"] for a in choices] == list(connect.AGENTS)  # step D's list: claude-code, codex, gemini, ...
+    assert {"claude-code", "cursor", "codex", "antigravity"} <= {a["key"] for a in choices}
 
 
 def test_the_board_for_a_project_this_computer_doesnt_know_is_refused():
@@ -562,3 +564,118 @@ def test_signing_in_needs_a_server_with_google():
 def _run(c, work):
     """Run a coroutine on the app's own event loop (where its syncing tasks live)."""
     return c.portal.call(lambda: work)
+
+
+# --- The ⋮ menu: Settings, Owner settings, Version control ---
+
+def test_disconnecting_a_coding_agent_from_settings(tmp_path):
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    config.save(tmp_path / "home", local_app.FOLDERS_FILE, {"projects": [
+        {"project_id": "p1", "name": "shop", "code": "ABC123", "folder": str(folder)}]})
+    connect.connect(folder, "claude-code")
+    with client() as c:
+        assert c.get("/api/state").json()["projects"][0]["agents"]["claude-code"]
+        done = c.post("/api/projects/p1/disconnect", json={"agent": "claude-code"})
+        assert done.status_code == 200 and done.json() == {"agent": "claude-code", "name": "Claude Code"}
+        assert not c.get("/api/state").json()["projects"][0]["agents"]["claude-code"]
+        assert not (folder / ".mcp.json").exists()
+        bad = c.post("/api/projects/p1/disconnect", json={"agent": "notepad"})
+        assert bad.status_code == 400 and "doesn't know" in bad.json()["error"]
+        assert c.post("/api/projects/nope/disconnect", json={"agent": "cursor"}).status_code == 400
+
+@pytest.mark.real_db
+def test_settings_and_owner_settings(server_url, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    with client() as c:
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path)}).json()
+        base = f"/api/projects/{made['id']}"
+        now = c.get(f"{base}/settings").json()
+        # Made with a plain code: no owner, so anyone may change these (the menu shows Owner settings to all).
+        assert now["owner"] is None and now["you_can_change"] and now["members"] == ["Alex"]
+        assert now["share_prompts"] and now["restore_approval"] == "everyone" and now["history_days"] == 7
+
+        changed = c.post(f"{base}/settings", json={"restore_approval": "affected", "history_days": 14}).json()
+        assert changed["restore_approval"] == "affected" and changed["history_days"] == 14
+        assert c.post(f"{base}/settings", json={"decision_mode": "anything"}).status_code == 422
+
+        assert c.post(f"{base}/prompts", json={"share": False}).json() == {"share": False}
+        assert c.get(f"{base}/settings").json()["share_prompts"] is False
+        c.post(f"{base}/stop", json={})
+
+
+@pytest.mark.real_db
+def test_version_control_history_copies_and_restores(server_url, tmp_path, monkeypatch):  # noqa: F811
+    import asyncio
+    import uuid as uuidlib
+    from uuid import UUID
+
+    from relay_cli.api_client import ApiClient
+    from relay_core.hashing import hash_bytes
+    from relay_core.schemas import Moment, PublishChange, RestoreRequest, RestoreScope
+
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    opened = []
+    monkeypatch.setattr(local_app, "_open_in_file_manager", opened.append)
+    popups = []
+    with client(popups=popups) as c:
+        made = c.post("/api/projects", json={"name": "shop", "your_name": "Alex", "location": str(tmp_path)}).json()
+        base, pid = f"/api/projects/{made['id']}", UUID(made["id"])
+        c.post(f"{base}/stop", json={})  # this test writes through the server, not the folder
+        url, alex_token = config.load_token(made["id"], home=tmp_path / "home")
+
+        def write(data, base_version):
+            return PublishChange(request_id=uuidlib.uuid4(), path="app.py", kind="write", base_version=base_version,
+                                 content=data, content_hash=hash_bytes(data))
+
+        async def history_happens():
+            async with ApiClient(url) as anyone:
+                sam = await anyone.join(made["code"], "Sam")
+            async with ApiClient(url, alex_token, pid) as alex, ApiClient(url, sam.device_token, pid) as as_sam:
+                await alex.publish(write(b"one\n", None))      # v1, Alex
+                await as_sam.publish(write(b"two\n", 1))       # v2, Sam
+                await alex.publish(write(b"three\n", 2))       # v3, Alex
+                # Sam asks to go back to version 2: it undoes Alex's work, so it waits for Alex.
+                await as_sam.ask_restore(RestoreRequest(scope=RestoreScope(files=["app.py"]), moment=Moment(version=2),
+                                                        reason="three broke checkout"))
+            return sam.device_token
+
+        sam_token = asyncio.run(history_happens())
+
+        assert c.get(f"{base}/files").json() == {"version": 3, "paths": ["app.py"]}
+        versions = c.get(f"{base}/history", params={"path": "app.py"}).json()["versions"]
+        assert [(v["version"], v["author"]) for v in versions] == [(3, "Alex"), (2, "Sam"), (1, "Alex")]
+        old = c.get(f"{base}/old", params={"path": "app.py", "version": 1}).json()
+        assert old["text"] == "one\n" and old["author"] == "Alex"
+
+        # Open as a copy: next to the project, never inside it, and shown in the file manager.
+        copied = c.post(f"{base}/copy", json={"version": 1}).json()
+        folder = Path(copied["folder"])
+        assert (folder / "app.py").read_bytes() == b"one\n" and opened == [folder]
+        assert not folder.is_relative_to(Path(made["folder"]))
+        assert "Choose the moment" in c.post(f"{base}/copy", json={}).json()["error"]
+
+        # Sam's restore waits for Alex: a card and one pop-up.
+        _run(c, c.app.state.check_restores())
+        [project] = c.get("/api/state").json()["projects"]
+        [waiting] = project["restores"]
+        assert waiting["number"] == 1 and waiting["by"] == "Sam" and "back to version 2" in waiting["what"]
+        assert len(popups) == 1 and "Sam asks to restore" in popups[0][0]
+        _run(c, c.app.state.check_restores())
+        assert len(popups) == 1  # once per restore
+        [listed] = c.get(f"{base}/restores").json()["restores"]
+        assert listed["for_you"] and listed["reason"] == "three broke checkout"
+
+        done = c.post(f"{base}/restores/1/answer", json={"approve": True}).json()
+        assert done["status"] == "applied"
+        assert c.get("/api/state").json()["projects"][0]["restores"] == []  # checked again after answering
+
+        # Alex's own request: a preview first, stored only when asked; then called off.
+        preview = c.post(f"{base}/restores", json={"files": ["app.py"], "version": 1, "preview": True}).json()
+        assert preview["status"] == "preview" and preview["number"] is None and preview["files"][0]["undoes"] == ["Sam"]
+        asked = c.post(f"{base}/restores", json={"files": ["app.py"], "version": 1, "preview": False,
+                                                 "reason": "back to the start"}).json()
+        assert asked["status"] == "waiting" and asked["number"] == 2
+        assert c.post(f"{base}/restores/2/cancel", json={}).json()["status"] == "cancelled"
+        assert "Choose what to restore" in c.post(f"{base}/restores", json={"version": 1}).json()["error"]
+        assert sam_token  # Sam's laptop is separate: its key never touched this computer's login.json
