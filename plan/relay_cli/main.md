@@ -3,7 +3,7 @@
 **Status:** MVP. The first commands are written and tested (`tests/test_commands.py`). The rest of the table below isn't built.
 
 ## What it is
-The CLI's commands: it defines every `relay ...` command. The `relay` command itself starts at `relay_cli/entry.py` (set in `pyproject.toml`): `relay hook` goes straight to `hooks.py` without loading this file, because the agent waits for it on every prompt and loading Typer, httpx and Pydantic takes over a second; every other command runs the `app` object here. (Changing the entry point needs `pip install -e .` again.)
+The CLI's commands: it defines every `relay ...` command. The `relay` command itself starts at `relay_cli/entry.py` (set in `pyproject.toml`): `relay hook` goes straight to `hooks.py` without loading this file, because the agent waits for it on every prompt and loading Typer, httpx and Pydantic takes over a second; every other command runs the `app` object here, and `relay mcp` first leaves a "starting" note so a prompt sent while it starts waits for its session (`hooks.note_starting`). (Changing the entry point needs `pip install -e .` again.)
 
 ## Commands
 | Command | What it does | MVP? |
