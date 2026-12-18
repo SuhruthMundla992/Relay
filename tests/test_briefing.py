@@ -140,6 +140,26 @@ async def test_every_agent_hears_what_teammates_are_doing_even_elsewhere(w):
 
 
 @real_db
+async def test_a_teammate_with_a_long_task_and_many_long_paths_still_fits(w):
+    await sessions.heartbeat(w.db, w.sam, w.s, SessionUpdate(doing="x" * 100))
+    sam_prompt, _ = await prompt(w, w.sam, w.s, "big refactor")
+    files = [f"src/some/deeply/nested/folder/module_number_{i}.py" for i in range(10)]
+    await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=files))
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")  # the "seen" key must fit in 200 characters
+    assert "; changed src/some/deeply/nested" in told  # the line itself is cut at 240 characters
+    _, again = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert again == ""
+
+
+@real_db
+async def test_a_teammate_with_no_task_line_shows_the_task_they_hold_files_for(w):
+    number = await post(w, w.sam, w.s, "task", "Invoices page", body="build the invoices page in pay.py")
+    await claims.claim(w.db, w.sam, w.s, ClaimRequest(targets=["pay.py"], task=number))
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert f"Sam (Claude Code): #{number} Invoices page" in told
+
+
+@real_db
 async def test_a_teammate_with_no_task_shows_the_files_they_changed(w):
     sam_prompt, _ = await prompt(w, w.sam, w.s, "tidy things up")
     files = [f"f{i}.py" for i in range(briefing.FILES_MAX + 2)]
@@ -255,8 +275,44 @@ async def test_the_first_edit_of_a_file_gets_a_note_and_later_ones_dont(w):
     assert "Orders API done" in first.note
     second = await feed.edited(w.db, w.alex, client_id, PromptEdited(files=["api.py"]))
     assert second.note == ""
+    await claim(w, w.alex, w.a, "unrelated.py")
     nothing = await feed.edited(w.db, w.alex, client_id, PromptEdited(files=["unrelated.py"]))
-    assert nothing.note == ""
+    assert nothing.note == ""  # claimed, and nothing known about it
+
+
+@real_db
+async def test_editing_a_file_without_claiming_it_brings_a_reminder(w):
+    client_id, _ = await prompt(w, w.alex, w.a, "tidy up")
+    first = await feed.edited(w.db, w.alex, client_id, PromptEdited(files=["a.py"]))
+    assert "you edited a.py without claiming it" in first.note
+    assert "holds" not in first.note
+    again = await feed.edited(w.db, w.alex, client_id, PromptEdited(files=["a.py"]))
+    assert again.note == ""  # once per file per turn
+
+    await claim(w, w.alex, w.a, "src")  # a folder covers its files
+    covered = await feed.edited(w.db, w.alex, client_id, PromptEdited(files=["src/b.py"]))
+    assert "without claiming" not in covered.note
+
+    await claim(w, w.sam, w.s, "c.py", plan="rewrite c.py for the new API")
+    theirs = await feed.edited(w.db, w.alex, client_id, PromptEdited(files=["c.py"]))
+    assert "you edited c.py without claiming it" in theirs.note
+    assert "Sam's agent holds c.py: stop editing it and ask your person" in theirs.note
+
+
+@real_db
+async def test_ending_a_task_clears_the_board_line_once_no_claims_are_left(w):
+    await sessions.heartbeat(w.db, w.sam, w.s, SessionUpdate(doing="the orders API"))
+    one = await post(w, w.sam, w.s, "task", "Orders", body="write the orders API in api.py")
+    two = await post(w, w.sam, w.s, "task", "Invoices", body="write the invoices page in pay.py")
+    for task, path in ((one, "api.py"), (two, "pay.py")):
+        await act(w, w.sam, w.s, task, "take")
+        await claims.claim(w.db, w.sam, w.s, ClaimRequest(targets=[path], task=task))
+    done = await act(w, w.sam, w.s, one, "finish", "Orders API done: GET and POST /orders in api.py.")
+    assert "board is cleared" not in done.message  # still holds pay.py
+    assert await w.val("SELECT doing FROM sessions WHERE id = $1", w.s) == "the orders API"
+    dropped = await act(w, w.sam, w.s, two, "drop", "not needed after all")
+    assert "Your line on the board is cleared" in dropped.message
+    assert await w.val("SELECT doing FROM sessions WHERE id = $1", w.s) == ""
 
 
 @real_db

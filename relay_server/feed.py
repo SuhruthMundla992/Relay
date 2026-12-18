@@ -24,6 +24,12 @@ Which session a prompt belongs to: the hook says, when it can find it ("matched"
 If not, the server looks at the person's online sessions of that agent: exactly
 one is a fair guess ("guessed"); two or more, and it records none rather than risk
 a wrong link ("none"). Prompts are kept either way.
+
+The first edit of a file in a turn gets a note back (the edit hook passes it to the
+model): what the team knows about the file (briefing.for_files), and, if the agent's
+session hasn't claimed it, a reminder to claim it. Claims are what stop two agents
+editing one file at once, and in the two-agent test (Dec 18) an agent went straight to
+editing a file once its briefing said the teammate had released it.
 """
 
 from __future__ import annotations
@@ -115,8 +121,31 @@ async def edited(db: Database, member: Member, client_id: UUID, body: PromptEdit
         first = [f for f in files if f not in before]  # the first edit of these files this turn
         if prompt["session_id"] is None or not first:
             return links
+        remind = await _unclaimed(tx, member, prompt["session_id"], first)
         note = await briefing.for_files(tx, member, prompt["session_id"], first)
-        return links.model_copy(update={"note": note})
+        return links.model_copy(update={"note": "\n\n".join(x for x in (remind, note) if x)})
+
+
+async def _unclaimed(tx, member: Member, session_id: UUID, files: list[str]) -> str:
+    """A reminder when the agent edited files its session hasn't claimed; empty when it has.
+    Says who holds a file, if a teammate does."""
+    rows = await tx.fetch(
+        f"""SELECT c.target, c.session_id, m.name FROM claims c JOIN sessions s ON s.id = c.session_id
+            JOIN members m ON m.id = s.member_id
+            WHERE c.project_id = $1 AND {claims.active('$2', '$3')}""",
+        member.project_id, sessions.OFFLINE_AFTER, claims.IDLE_AFTER)
+    mine = [r["target"] for r in rows if r["session_id"] == session_id]
+    missing = [f for f in files if not briefing._touches(mine, [f])]
+    if not missing:
+        return ""
+    held = {f: r["name"] for f in missing for r in rows
+            if r["session_id"] != session_id and briefing._touches([r["target"]], [f])}
+    lines = [f"Relay: you edited {', '.join(missing)} without claiming "
+             f"{'it' if len(missing) == 1 else 'them'}. Claim files before editing them (claim, for your task; "
+             "post or take a task first if you have none), so a teammate's agent can't edit them at the same time."]
+    for path, name in held.items():
+        lines.append(f"{name}'s agent holds {path}: stop editing it and ask your person how to go on.")
+    return " ".join(lines)
 
 
 async def finished(db: Database, member: Member, client_id: UUID) -> PromptLinks:
