@@ -40,6 +40,7 @@ START_TRIES = 3
 RETRY_WAITS = (2, 4)  # seconds between the start tries
 END_TIMEOUT = 5  # seconds to say goodbye before giving up; the board shows it offline later anyway
 DOING_LIMIT = 200  # the server's limit for `doing`
+BOARD_CLEARED = "Your line on the board is cleared"  # = notes._clear_doing's message (a test checks)
 
 INSTRUCTIONS = f"""Relay connects you with teammates' agents working in this same project.
 Use set_task to say what you're working on, and get_board to see what others are doing.
@@ -89,6 +90,7 @@ class Relay:
         self.session_id: UUID | None = None
         self.heartbeat_every = 60
         self.doing = ""
+        self.doing_unsent = False  # set_task ran while offline: the next heartbeat sends it
         self.offline = False
         self.stopped: str | None = None  # why this laptop lost its access, if it did
         self._renewing = asyncio.Lock()
@@ -118,15 +120,22 @@ class Relay:
         while self.stopped is None:
             await self.sleep(self.heartbeat_every)
             try:
-                await self.heartbeat(self.doing or None)  # resends the task, in case it was set while offline
+                await self.heartbeat(self.unsent_doing())
             except Refused as e:  # unexpected; keep the loop alive and try again next time
                 log.warning("A heartbeat was refused: %s", e)
+
+    def unsent_doing(self) -> str | None:
+        """What a plain heartbeat sends as `doing`: only a task set while offline. Sending it every
+        time would bring back a line the server cleared when a task ended (seen Dec 18)."""
+        return self.doing if self.doing_unsent else None
 
     async def heartbeat(self, doing: str | None = None) -> None:
         """One heartbeat, optionally changing `doing`. Notes being offline instead of raising."""
         ended = self.session_id
         try:
             await self.api.heartbeat(self.session_id, doing)
+            if doing is not None:
+                self.doing_unsent = False
         except Offline:
             self._went_offline()
             return
@@ -191,6 +200,7 @@ class Relay:
         if self.stopped:
             return f"Relay stopped: {self.stopped}"
         self.doing = doing  # kept even when offline: a new session starts with it
+        self.doing_unsent = True
         try:
             await self.heartbeat(doing)
         except Refused as e:
@@ -258,7 +268,11 @@ class Relay:
     async def respond(self, note: int, action: str, text: str = "", files: list[str] | None = None) -> str:
         response = RespondToNote(action=action, text=text, files=self.project_paths(files))
         reply = await self._with_session(lambda: self.api.respond_to_note(self.session_id, note, response))
-        return reply if isinstance(reply, str) else reply.message
+        if isinstance(reply, str):
+            return reply
+        if BOARD_CLEARED in reply.message:  # the server cleared our line: a new session mustn't bring it back
+            self.doing = ""
+        return reply.message
 
     async def flag(self, note: int, reason: str) -> str:
         reply = await self._with_session(lambda: self.api.flag_note(self.session_id, note, reason))

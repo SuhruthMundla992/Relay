@@ -398,8 +398,14 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
                   "text": text, "sent_at": datetime.now(timezone.utc).isoformat()}
         heard = hashlib.sha256(got.prompt.encode("utf-8")).hexdigest()  # to spot the same prompt again
         with locked(root, turn_name):
+            open_before = _load(root, turn_name)
             _save(root, turn_name, {"client_id": str(client_id), "started": time.time(), "edited": [],
                                     "prompt_hash": heard})
+        if open_before and open_before.get("client_id"):
+            # A prompt sent while the agent is still working joins the same turn (Claude Code gives
+            # it the same prompt_id, and only one Stop comes). The earlier prompt ends here, or it
+            # would stay open for good (seen in the Dec 18 manual test).
+            queue(root, "finished", uuid.UUID(open_before["client_id"]), None)
         mine = [queue(root, "prompt", client_id, prompt)]
         answer = "briefing"
     elif event == "edit":

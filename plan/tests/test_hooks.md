@@ -3,6 +3,7 @@
 **Status:** Written (Dec 17, 2026): 45 cases. Three run on the real server with `pytest --db`; one runs only on Windows.
 
 ## Cases covered
+- **A prompt sent mid-turn** ends the one before it (Dec 18): prompt, edit, prompt, stop sends prompts, edited, finished (the first), prompts, finished (the second).
 - **The Claude Code adapter:** the prompt from `UserPromptSubmit`; edited files from Edit, Write, MultiEdit, NotebookEdit and Bash's list of changed files; other tools and malformed input are ignored.
 - **The other agents' adapters:** Codex's file names from the patch text (also as a list), and its replies (nothing on Stop); Gemini CLI prints JSON always, even on bad input; Antigravity's `lastUserInput`, `toolCall.args.Path` and `injectSteps`; Copilot's `toolArgs` as an object or a JSON string, only `edit` and `create`, and nothing printed at prompt time; Cursor's fields and silence. Every adapter survives odd input.
 - **Which agent really runs it:** the agent program's name decides (`claude.exe`, VS Code, Cursor, Codex, Antigravity; `node` can't be told); `relay mcp` takes that name; a hook run by another agent's program does nothing.

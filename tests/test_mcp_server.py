@@ -41,6 +41,7 @@ class FakeApi:
         self.posted, self.asked, self.opened = [], [], []
         self.started = []  # the `doing` of each session started
         self.heartbeats = []  # (session_id, doing)
+        self.respond_message = "Done."
         self.ended = []
         self.board_reply = Board(sessions=[])
         self.claim_context = ""  # what the team knows about claimed files
@@ -80,6 +81,9 @@ class FakeApi:
     async def post_note(self, session_id, note):
         self.posted.append(note)
         return NoteAnswer(number=1, status="open", message="Posted #1.")
+
+    async def respond_to_note(self, session_id, number, response):
+        return NoteAnswer(number=number, status="done", message=self.respond_message)
 
     async def note_list(self, ask):
         self.asked.append(ask)
@@ -180,8 +184,39 @@ async def test_set_task_while_offline_says_so_and_is_sent_later():
     r = relay(api)
     await r.start()
     assert "offline" in await r.set_task("tests")
-    await r.heartbeat(r.doing or None)  # what the heartbeat loop sends
+    await r.heartbeat(r.unsent_doing())  # what the heartbeat loop sends
     assert api.heartbeats[-1][1] == "tests"
+    await r.heartbeat(r.unsent_doing())
+    assert api.heartbeats[-1][1] is None  # sent once: not again
+
+
+async def test_heartbeats_dont_bring_back_a_line_the_server_cleared():
+    api = FakeApi()
+    r = relay(api)
+    await r.start()
+    await r.set_task("orders API")
+    await r.heartbeat(r.unsent_doing())
+    assert api.heartbeats[-1][1] is None  # already sent: the server's line is left alone
+
+
+async def test_finishing_a_task_that_clears_the_line_forgets_it_here_too():
+    api = FakeApi()
+    r = relay(api)
+    await r.start()
+    await r.set_task("orders API")
+    api.respond_message = "#1 is done. Its result is #2."
+    await r.respond(1, "finish", "Orders API done in api.py.")
+    assert r.doing == "orders API"  # the server kept the line (other claims left)
+    api.respond_message = "#1 is done. Its result is #2. " + mcp_server.BOARD_CLEARED + ": set_task when..."
+    await r.respond(1, "finish", "Orders API done in api.py.")
+    assert r.doing == ""  # a new session won't start with the old line
+
+
+def test_the_cleared_message_matches_the_server():
+    import inspect
+
+    from relay_server import notes
+    assert mcp_server.BOARD_CLEARED in inspect.getsource(notes._clear_doing)
 
 
 async def test_a_lost_login_stops_relay_and_the_tools_say_why():
