@@ -17,6 +17,11 @@ The CLI's commands: it defines every `relay ...` command. The `relay` command it
 | `relay connect <agent>...` | Add Relay's MCP server and hooks to the project's settings for claude-code, codex, cursor, antigravity, gemini or copilot (shows each file's change and asks first; `--yes` skips asking). Written Dec 17, 2026 (`connect.py`) | Yes |
 | `relay hook prompt/edit/stop --agent <name>` | Run by the agent's hooks: records each prompt, the files it edited and the end of the turn (see `hooks.md`). Prints the briefing for the model. Written Dec 17, 2026 | Yes |
 | `relay prompts [on/off]` | Share your prompts' text with the project, or stop; with nothing, shows which. Written Dec 17, 2026 | Yes |
+| `relay history PATH` | A file's versions, newest first: who, when, which prompt. Changes nothing. Written Dec 18, 2026 (`history.py`) | Yes |
+| `relay copy --version N` (or `--time`, `--before-prompt`, `--before-task`) | "Open as a copy": the project (or `--file`) as it was, written to a separate folder outside the project (default: next to it, `NAME (version N)`). Not linked, so nothing in it syncs. Refuses a folder inside the project or one that isn't empty. Written Dec 18, 2026 | Yes |
+| `relay restore files PATH... / project / prompt N / task N` | Ask to put old content back for everyone. Shows the preview, asks "Ask for this restore?" (`--yes` skips), then sends it; it waits for approval unless it only undoes your own work. `--delete-new` also deletes files made since; `--reason` says why. Written Dec 18, 2026 | Yes |
+| `relay restore list / show N / approve N / decline N --reason / cancel N` | Follow and answer restores. `approve --for-others`: the owner approves for everyone who hasn't answered. Written Dec 18, 2026 | Yes |
+| `relay settings --restores everyone/affected/owner` | Who approves restores that undo someone else's work. Written Dec 18, 2026 | Yes |
 | `relay mode live/review/manual` | Switch sync mode | Later (the MVP is live mode only) |
 | `relay pull` / `relay publish` | Bring in Incoming changes / publish your drafts | Later |
 | `relay export --git` | Export history as a git repo | Later |

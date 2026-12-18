@@ -541,16 +541,21 @@ class NotesFull(Message):
     missing: list[int] = []  # numbers asked for that don't exist
 
 
+RestoreApproval = Literal["everyone", "affected", "owner"]
+
+
 class ProjectSettings(Message):
     """PATCH /projects/{id}/settings"""
 
     decision_mode: DecisionMode | None = None
     history_days: int | None = Field(default=None, ge=1, le=3650)
+    restore_approval: RestoreApproval | None = None
 
 
 class ProjectSettingsNow(Message):
     decision_mode: DecisionMode
     history_days: int
+    restore_approval: RestoreApproval = "everyone"  # an older server sends none
 
 
 # --- Prompts: every prompt a person sends their agent (plan/shared_context.md, "Prompts") ---
@@ -571,6 +576,7 @@ class PromptIn(Message):
 
 class PromptSaved(Message):
     prompt_id: UUID
+    number: int | None = None  # "prompt #52" in this project; an older server sends none
     session_id: UUID | None  # the session it's linked to: None rather than a wrong guess
     session_match: SessionMatch
     shared: bool  # False: this person doesn't share prompt text in this project, so it was left out
@@ -604,6 +610,139 @@ class PromptSharing(Message):
     """GET/PATCH /projects/{id}/prompt-sharing: does this person share their prompts' text here?"""
 
     share: bool
+
+
+# --- File history and restores (plan/shared_context.md, "File history, snapshots and restores") ---
+
+class Moment(Message):
+    """A moment in the project's history: exactly one of these. Sent as query parameters or in a body."""
+
+    version: int | None = Field(default=None, ge=0)  # the project as of this version
+    time: datetime | None = None  # as of this date and time (with a time zone)
+    before_prompt: int | None = Field(default=None, ge=1)  # just before prompt #N arrived
+    before_task: int | None = Field(default=None, ge=1)  # just before task #N was posted
+
+    @model_validator(mode="after")
+    def _exactly_one(self):
+        given = [v for v in (self.version, self.time, self.before_prompt, self.before_task) if v is not None]
+        if len(given) != 1:
+            raise ValueError("give exactly one of: version, time, before_prompt, before_task")
+        if self.time is not None and self.time.tzinfo is None:
+            raise ValueError("give the time with its time zone")
+        return self
+
+
+class FileVersion(Message):
+    """One change to a file, in its history."""
+
+    version: int
+    kind: Literal["write", "delete"]
+    hash: str | None  # the content (fetch it with GET /blobs/{hash}); None for a delete
+    size: int | None
+    author: str
+    summary: str
+    at: datetime
+    prompt: int | None = None  # the prompt it came from, if known
+
+
+class FileHistory(Message):
+    """GET /projects/{id}/history?path=..."""
+
+    path: str
+    versions: list[FileVersion]  # newest first
+    more: bool = False  # older versions left out
+
+
+class SnapshotFile(Message):
+    path: str
+    hash: str
+    size: int
+    version: int  # the change it's from
+    author: str
+    at: datetime
+
+
+class Snapshot(Message):
+    """GET /projects/{id}/snapshot?<moment>: every file as it was then. Also one file, with ?path=."""
+
+    moment: str  # in words: "version 120", "before task #14"
+    at_version: int  # the project version that moment means
+    files: list[SnapshotFile]  # files that existed then, by path
+
+
+class RestoreScope(Message):
+    """What to restore: exactly one of these."""
+
+    files: list[str] = Field(default=[], max_length=200)  # these files, to the moment
+    prompt: int | None = Field(default=None, ge=1)  # undo what prompt #N changed (each file to just before it)
+    task: int | None = Field(default=None, ge=1)  # undo what task #N changed
+    project: bool = False  # the whole project, to the moment
+
+    @model_validator(mode="after")
+    def _exactly_one(self):
+        given = [bool(self.files), self.prompt is not None, self.task is not None, self.project]
+        if sum(given) != 1:
+            raise ValueError("give exactly one of: files, prompt, task, project")
+        return self
+
+
+class RestoreRequest(Message):
+    """POST /projects/{id}/restores. Nothing changes until it's approved."""
+
+    scope: RestoreScope
+    moment: Moment | None = None  # needed for files and project; prompt and task have their own
+    delete_new: bool = False  # files made since the moment: kept (default) or deleted
+    reason: str = Field(default="", max_length=500)
+    session_id: UUID | None = None  # the agent session asking, if an agent is
+    preview_only: bool = False  # True: work out what it would do, store nothing
+
+
+class RestoreFile(Message):
+    path: str
+    action: Literal["restore", "keep_new", "skip_claimed", "skip_conflict"]
+    back_to: Literal["content", "no file"] | None = None  # restore: the old content, or deleted (no file then)
+    to_version: int | None = None
+    undoes: list[str] = []  # names of the people whose later changes to it would be undone
+    note: str = ""
+
+
+class RestoreVote(Message):
+    name: str
+    approve: bool | None  # None: hasn't answered yet
+    for_others: bool = False
+
+
+class RestoreState(Message):
+    """A restore request: what it would do, who must approve, and where it's at."""
+
+    number: int | None  # None in a preview
+    status: Literal["preview", "waiting", "applied", "declined", "cancelled"]
+    status_reason: str = ""
+    requested_by: str
+    scope: Literal["files", "prompt", "task", "project"]
+    moment: str
+    at_version: int
+    reason: str = ""
+    delete_new: bool
+    approval: Literal["everyone", "affected", "owner", "none"]  # none: it only undoes the asker's own work
+    files: list[RestoreFile]
+    votes: list[RestoreVote] = []
+    first_version: int | None = None  # applied: the new versions it became
+    last_version: int | None = None
+    created_at: datetime | None = None
+    message: str = ""  # what happened, in a sentence
+
+
+class RestoreList(Message):
+    restores: list[RestoreState]
+
+
+class RestoreAnswer(Message):
+    """POST /projects/{id}/restores/{number}/answer: a person's decision."""
+
+    approve: bool
+    reason: str = Field(default="", max_length=500)  # declining: say why
+    for_others: bool = False  # the owner, approving for everyone who hasn't answered (someone's away)
 
 
 # --- Reading the unions from JSON ---

@@ -55,9 +55,13 @@ async def add(db: Database, member: Member, body: PromptIn) -> PromptSaved:
             return old  # sent again (e.g. after being offline): it's already here
         share = await tx.fetchval("SELECT share_prompts FROM members WHERE id = $1", member.id)
         session_id, match = await _session(tx, member, body.session_id, agent)
+        # Numbers in order, one at a time per project ("prompt #52"): held until the transaction ends.
+        await tx.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"relay-prompts:{member.project_id}")
         await tx.execute(
-            """INSERT INTO prompts (project_id, client_id, member_id, session_id, session_match, agent, text, sent_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, least($8, now()))   -- a laptop clock ahead: now
+            """INSERT INTO prompts (project_id, number, client_id, member_id, session_id, session_match, agent,
+                                    text, sent_at)
+               VALUES ($1, (SELECT coalesce(max(number), 0) + 1 FROM prompts WHERE project_id = $1),
+                       $2, $3, $4, $5, $6, $7, least($8, now()))   -- a laptop clock ahead: now
                ON CONFLICT (project_id, client_id) DO NOTHING""",
             member.project_id, body.client_id, member.id, session_id, match, agent,
             text if share else None, body.sent_at)
@@ -93,8 +97,8 @@ async def _saved(tx, member: Member, client_id: UUID) -> PromptSaved | None:
         return None
     if row["member_id"] != member.id:
         raise HTTPException(409, "That prompt id is already used by someone else's prompt.")
-    return PromptSaved(prompt_id=row["id"], session_id=row["session_id"], session_match=row["session_match"],
-                       shared=row["text"] is not None)
+    return PromptSaved(prompt_id=row["id"], number=row["number"], session_id=row["session_id"],
+                       session_match=row["session_match"], shared=row["text"] is not None)
 
 
 # --- What it led to ---

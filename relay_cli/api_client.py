@@ -52,8 +52,15 @@ from relay_core.schemas import (
     SignInSetup,
     ConflictResolved,
     ConflictState,
+    FileHistory,
     FileList,
     JoinRequest,
+    Moment,
+    RestoreAnswer,
+    RestoreList,
+    RestoreRequest,
+    RestoreState,
+    Snapshot,
     ProjectCreate,
     ProjectInfo,
     ProjectJoined,
@@ -262,6 +269,38 @@ class ApiClient:
     async def change_prompt_sharing(self, share: bool) -> PromptSharing:
         reply = await self._send("PATCH", f"{self._project()}/prompt-sharing", PromptSharing(share=share))
         return PromptSharing.model_validate_json(reply)
+
+    # --- File history and restores (relay mcp, relay history / copy / restore) ---
+
+    async def file_history(self, path: str, limit: int | None = None) -> FileHistory:
+        params = {"path": path} | ({"limit": limit} if limit else {})
+        return FileHistory.model_validate_json(await self._send("GET", f"{self._project()}/history", params=params))
+
+    async def snapshot(self, moment: Moment, path: str | None = None) -> Snapshot:
+        """Every file as it was at the moment (or just `path`). Each file's content: fetch(its hash)."""
+        params = {k: v for k, v in moment.model_dump(mode="json").items() if v is not None}
+        if path:
+            params["path"] = path
+        return Snapshot.model_validate_json(await self._send("GET", f"{self._project()}/snapshot", params=params))
+
+    async def ask_restore(self, request: RestoreRequest) -> RestoreState:
+        """A preview (request.preview_only), or a request that waits for the people who must approve."""
+        return RestoreState.model_validate_json(await self._send("POST", f"{self._project()}/restores", request))
+
+    async def restores(self, waiting_only: bool = False) -> RestoreList:
+        params = {"waiting": "true"} if waiting_only else None
+        return RestoreList.model_validate_json(await self._send("GET", f"{self._project()}/restores", params=params))
+
+    async def restore(self, number: int) -> RestoreState:
+        return RestoreState.model_validate_json(await self._send("GET", f"{self._project()}/restores/{number}"))
+
+    async def answer_restore(self, number: int, answer: RestoreAnswer) -> RestoreState:
+        reply = await self._send("POST", f"{self._project()}/restores/{number}/answer", answer)
+        return RestoreState.model_validate_json(reply)
+
+    async def cancel_restore(self, number: int) -> RestoreState:
+        return RestoreState.model_validate_json(
+            await self._send("POST", f"{self._project()}/restores/{number}/cancel"))
 
     # --- Sending ---
 

@@ -7,7 +7,8 @@ Three moments, one builder:
 3. a file is edited for the first time in a turn (the edit hook's note): `for_files`.
 
 No score. Each thing a teammate did is sorted by fixed rules:
-- always: decisions, questions to this person, flags on their notes, their open conflicts;
+- always: decisions, questions to this person, flags on their notes, their open conflicts,
+  restores waiting for their OK, and recent restores they asked for or that undid their work;
 - relevant: anything about the agent's files (claimed, recently edited, or named in the
   prompt): teammates' claims and recent prompts there, and notes about them however old
   (a result from weeks ago still matters when you're about to change that file);
@@ -152,7 +153,56 @@ async def _always(conn, member: Member, session_id: UUID) -> list[Item]:
         items.append(Item(f"conflict:{r['id']}", "always",
                           f"Unresolved conflict in {r['path']} with {r['other']}: ask your person which version "
                           "to keep.", r["created_at"]))
+    return items + await _restores(conn, member)
+
+
+async def _restores(conn, member: Member) -> list[Item]:
+    """Restores this person must answer, and recent ones that undid their work or that they asked for."""
+    items = []
+    for r in await conn.fetch(
+            """SELECT r.id, r.number, r.scope, r.moment, r.created_at, m.name AS asker,
+                      (SELECT array_agg(f.path ORDER BY f.path) FROM restore_files f
+                       WHERE f.restore_id = r.id AND f.action = 'restore' AND $2 = ANY(f.undoes)) AS mine
+               FROM restores r JOIN restore_votes v ON v.restore_id = r.id AND v.member_id = $2 AND v.approve IS NULL
+               JOIN members m ON m.id = r.requested_by
+               WHERE r.project_id = $1 AND r.status = 'waiting'""", member.project_id, member.id):
+        undoing = f", undoing your work in {_files(r['mine'])}" if r["mine"] else ""
+        items.append(Item(f"restore:{r['id']}:waiting", "always",
+                          f"Restore #{r['number']} waits for your person's OK: {r['asker']} asked to "
+                          f"{_restore_what(r)}{undoing}. Tell your person; they approve or decline it themselves "
+                          f"(relay restore show {r['number']}). Don't answer for them.", r["created_at"]))
+    for r in await conn.fetch(
+            """SELECT r.id, r.number, r.scope, r.moment, r.status, r.status_reason, r.decided_at,
+                      r.requested_by = $2 AS asked, m.name AS asker,
+                      (SELECT array_agg(f.path ORDER BY f.path) FROM restore_files f
+                       WHERE f.restore_id = r.id AND f.action = 'restore' AND $2 = ANY(f.undoes)) AS mine
+               FROM restores r JOIN members m ON m.id = r.requested_by
+               WHERE r.project_id = $1 AND r.status <> 'waiting' AND r.decided_at > now() - $3::interval
+                 AND ((r.requested_by = $2 AND r.approval <> 'none')
+                      OR (r.status = 'applied' AND r.requested_by <> $2 AND EXISTS (
+                          SELECT 1 FROM restore_files f WHERE f.restore_id = r.id AND f.action = 'restore'
+                            AND $2 = ANY(f.undoes))))""", member.project_id, member.id, RECENT):
+        if r["asked"]:
+            outcome = {"applied": "was approved and is done", "declined": "was declined",
+                       "cancelled": "was cancelled"}[r["status"]]
+            why = f": {r['status_reason']}" if r["status"] != "applied" and r["status_reason"] else ""
+            line = f"Your person's restore #{r['number']} ({_restore_what(r)}) {outcome}{why}"
+        else:
+            line = (f"Restore #{r['number']} by {r['asker']} put {_files(r['mine'])} back ({_restore_what(r)}), "
+                    "undoing your work there. Read those files again before editing them.")
+        items.append(Item(f"restore:{r['id']}:{r['status']}", "always", line, r["decided_at"]))
     return items
+
+
+def _restore_what(r) -> str:
+    if r["scope"] in ("prompt", "task"):
+        return f"undo everything {r['moment'].removeprefix('before ')} changed"
+    return ("put the whole project back to " if r["scope"] == "project" else "put files back to ") + r["moment"]
+
+
+def _files(paths) -> str:
+    paths = list(paths or [])
+    return ", ".join(paths[:3]) + (f" and {len(paths) - 3} more" if len(paths) > 3 else "")
 
 
 async def _relevant(conn, member: Member, session_id: UUID, files: list[str], nearby: bool = False,

@@ -1,6 +1,6 @@
 # Shared context: the plan
 
-**Status (Dec 17, 2026):** step 1 is built and in `main` (migrations 005–008, PR #12). Step 5 (prompts and briefings) is mostly built on branch `prompt-hook` (migrations 009–010, run on the real database; not in `main` yet). Steps 2, 3, 4 and 6 aren't started. See "Steps" below for each one. This is milestone 3. It replaces the older plan in `relay_server/context_bank.md`.
+**Status (Dec 18, 2026):** step 1 is built and in `main` (migrations 005–008, PR #12). Step 5 (prompts and briefings) is built and in `main` (migrations 009–010, PRs #14 and #15); its real test with other agents is next. Step 2 (file history and restores) is built on the laptop and server, on branch `history` (migration 011); its `relay app` cards are next. Steps 3, 4 and 6 aren't started. See "Steps" below for each one. This is milestone 3. It replaces the older plan in `relay_server/context_bank.md`.
 
 ## The idea
 Every agent has its own memory. Two agents on two laptops know nothing about each other.
@@ -243,13 +243,13 @@ Each agent's hook details: `plan/relay_cli/hook_adapters.md` ("Research: giving 
 The board and sessions (milestone 1), claims with plans (milestone 2), and the record of synced changes (for "may be outdated" and automatic links).
 
 ## Steps
-| # | Step | Status (Dec 17, 2026) |
+| # | Step | Status (Dec 18, 2026) |
 | --- | --- | --- |
 | 1 | Notes and links to files. `post`, `respond`, `recall`, `flag`. Decisions always shown. The project's decision mode. Tidying. Then: every claim is for a task, and task plans can be updated (migration 007); facts need a source and can be confirmed (migration 008) | **Done**, in `main` (migrations 005–008, PR #12) |
-| 2 | File history, snapshots and restores (with the approval setting), and every step shared as activity | **In progress**, branch `history` (from `prompt-hook`): part 1, the server (migration 011, `relay_server/history.py`), written and tested; part 2 (laptop: tools, commands, open as a copy, briefings) and part 3 (`relay app` cards) next. Activity not started |
+| 2 | File history, snapshots and restores (with the approval setting), and every step shared as activity | **In progress**, branch `history`: part 1, the server (migration 011, run; `relay_server/history.py`), and part 2, the laptop (`file_history` and `restore` tools, `relay history / copy / restore`, restores in briefings; `relay_cli/history.py`), written and tested. Part 3 (`relay app` cards) next. Activity not started |
 | 3 | Topics, with suggestions so `auth` and `authentication` don't become two topics | Not started |
 | 4 | Automatic links (from claims and synced changes), the "may be outdated" tag, and the blackboard on the board | A little: synced changes link to prompts (step 5). The rest not started |
-| 5 | Milestone 4: every prompt is captured by hooks and linked to the changes, tasks and notes it led to (see "Prompts"); on every prompt, each agent is told what's new and relevant, including questions waiting for it | **Mostly built**, branch `prompt-hook` (not in `main`): see below |
+| 5 | Milestone 4: every prompt is captured by hooks and linked to the changes, tasks and notes it led to (see "Prompts"); on every prompt, each agent is told what's new and relevant, including questions waiting for it | **Built and in `main`** (PRs #14 and #15); the real test with other agents (F) is next: see below |
 | 6 | The summary test, then summaries switched on | Not started |
 | 7 | Later: smarter search by meaning; people editing notes on the website | Later |
 

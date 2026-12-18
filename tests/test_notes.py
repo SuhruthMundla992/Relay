@@ -543,5 +543,5 @@ async def test_notes_over_http(w, http):
     reply = await http.post(f"{base}/sessions/{w.a}/notes/1/flag", json={"reason": "short"}, headers=alex)
     assert reply.status_code == 422
     reply = await http.patch(f"{base}/settings", json={"decision_mode": "strict"}, headers=sam)
-    assert reply.json() == {"decision_mode": "strict", "history_days": 7}
+    assert reply.json() == {"decision_mode": "strict", "history_days": 7, "restore_approval": "everyone"}
     assert (await http.post(f"{base}/notes/recall", json={})).status_code == 401
