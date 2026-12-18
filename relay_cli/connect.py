@@ -5,10 +5,11 @@ runs `relay mcp --agent <name>`, and keep every other server already in the file
 add Relay's three hooks (`relay hook prompt / edit / stop --agent <key>`, see hooks.py) to
 the agent's hook settings, keeping every other hook there.
 
-These files are inside the project folder, so Relay syncs them: one person connecting
-Claude Code connects it for every teammate who uses Claude Code. That's why the folder is
-never written as a full path (each teammate's folder is somewhere else): agents that start
-servers in the project folder get ".", and Cursor gets its own ${workspaceFolder}.
+Connecting is personal (decided Dec 18, 2026): these files sit in the project folder, but
+Relay never syncs them (relay_core/ignore.py, PERSONAL_FILES), so connecting your agent
+never connects a teammate's, and disconnecting never disconnects one. The folder is still
+written as "." (Cursor: ${workspaceFolder}), never a full path, in case a team shares these
+files some other way, like git.
 
 A file Relay can't read (comments in JSON, a broken TOML file) is left alone, and the
 message says what to add by hand.

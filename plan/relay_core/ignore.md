@@ -48,6 +48,9 @@ Look at the bytes, not the file extension: if the first 8 KB contain a **null by
 - `.env` and every `.env.*` file are `SECRET`. They're **always** `SECRET`, whatever `.relayignore` says. `.relayignore` can't make a secret sync automatically; only the share prompt can.
 - **Except** templates: `.env.example`, `.env.sample` and `.env.template` contain no real values, so they're `TEXT` and sync normally.
 
+## Coding agents' settings are personal (Dec 18, 2026)
+Each coding agent's settings files at the project's root (`.mcp.json`, `.claude/settings.json`, `.cursor/mcp.json` and the rest: `PERSONAL_FILES`) are `IGNORE`, always, whatever `.relayignore` says. Relay adds itself to them when you connect your agent, and that must never connect a teammate's. The sync engine also never writes one arriving from a teammate (an older Relay may still send them). Other files in those folders, like `.claude/agents/*.md` or `.github/workflows/`, sync as usual. See `plan/relay_cli/connect.md`.
+
 ## What will go in it
 ```
 classify(rel_path, size, head, rules) -> Decision

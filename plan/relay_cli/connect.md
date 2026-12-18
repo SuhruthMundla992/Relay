@@ -42,4 +42,9 @@ Timeouts: the prompt hook 15 seconds (it waits for the briefing; Claude Code's d
 3. A file left with nothing in it (only empty lists or a version number) is deleted; a file with nothing of Relay's in it isn't touched, not even re-formatted.
 4. Codex: the `[mcp_servers.relay]` table comes out of `.codex/config.toml`. One written another way (inline) is left alone, with a message to remove it by hand.
 
-The files are in the project folder and sync, so disconnecting also disconnects teammates who use that agent in this project. The page and the command both say so before changing anything.
+## Connecting is personal (decided Dec 18, 2026)
+The settings files sit in the project folder, but Relay never syncs them, in either direction, whatever `.relayignore` says (`relay_core/ignore.py`, `PERSONAL_FILES`). So connecting or disconnecting your agent never changes a teammate's: each person connects their own.
+
+- The list is exact paths at the project's root: `.mcp.json`, `.claude/settings.json`, `.cursor/mcp.json`, `.cursor/hooks.json`, `.codex/config.toml`, `.codex/hooks.json`, `.agents/mcp_config.json`, `.agents/hooks.json`, `.gemini/settings.json`, `.github/hooks/relay.json`. `tests/test_connect.py` checks every file this module writes is on it.
+- The trade-off: anything else a team keeps in those files (their own MCP servers, shared permissions) doesn't sync through Relay either. Teams share those through git.
+- Files synced before this change: each laptop forgets its record of them at startup (the file stays), never publishes them again (not even a delete), and never writes a teammate's copy sent by an older Relay.

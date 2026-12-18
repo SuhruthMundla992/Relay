@@ -32,6 +32,7 @@ from relay_core.ignore import (
     Decision,
     Rules,
     classify,
+    is_personal,
     is_secret,
     load_rules,
 )
@@ -146,8 +147,9 @@ class Watcher:
         paths = [event.src_path] + ([event.dest_path] if kind == "moved" else [])
         for i, raw in enumerate(paths):
             rel = self._relative(raw)
-            if rel is None or _always_ignored(rel) or self._ignored_by_pattern(rel):
-                continue  # outside the project, our own .relay/ (temp files), .git/, or node_modules/ etc.
+            if rel is None or _always_ignored(rel) or is_personal(rel) or self._ignored_by_pattern(rel):
+                continue  # outside the project, our own .relay/ (temp files), .git/, an agent's own settings
+                #           (personal), or node_modules/ etc.
             if not event.is_directory:
                 self._mark(rel)
             elif kind == "deleted" or (kind == "moved" and i == 0):

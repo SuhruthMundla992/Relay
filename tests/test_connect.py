@@ -198,6 +198,13 @@ def test_the_plan_shows_each_file_before_and_after(tmp_path):
     assert not (tmp_path / ".claude").exists()  # planning writes nothing
 
 
+def test_every_file_relay_writes_is_personal_so_it_never_syncs():
+    from relay_core.ignore import is_personal
+
+    for agent in connect.AGENTS.values():
+        assert is_personal(agent.file) and is_personal(agent.hooks_file), agent.key
+
+
 # --- Disconnecting ---
 
 def files_of(folder):
