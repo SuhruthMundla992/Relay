@@ -86,6 +86,7 @@ Why not just "the nearest common parent"? Two Claude Code windows in one termina
 | Agent name | `--agent claude-code` (a key) or the display name; the prompt is stored with the display name ("Claude Code"), which `relay mcp --agent` must match |
 | A prompt with no turn file (the hook was installed mid-turn) | Edits and stop are ignored until the next prompt |
 | A turn that never stopped | The next prompt replaces it; turn files older than a day are deleted |
+| A prompt sent while the agent is still working (Dec 18) | Claude Code adds it to the running turn: the same `prompt_id`, and one `Stop` for both. So a new prompt first sends "finished" for the prompt still open in that conversation; otherwise the earlier one stayed open for good (found in the manual two-window test). Sending "finished" twice is harmless: the server keeps the first |
 | The offline queue | The outbox here, not `offline_queue.py` (that's for file saves, which the sync engine already queues) |
 | Outbox order when the clock doesn't move | Each new item is numbered after the newest one waiting. Windows' clock can give two quick items the same time, and an edit sent before its prompt is refused |
 | Claude Code's `FileChanged` event | Not used. It fires for any change to a watched file, including teammates' changes that Relay's sync writes into the folder, so it can't say which changes this prompt made. Shell edits that `bashEditDiff` misses still link to the prompt through synced changes (`feed.link_change`) |

@@ -78,7 +78,10 @@ LIFESPAN (startup and shutdown)
 HEARTBEAT (background loop)
     forever:
         wait heartbeat_every seconds
-        try: api.heartbeat(session_id)
+        try: api.heartbeat(session_id, doing only if set_task ran while offline)
+             # never the line every time: when a task ends the server clears it, and resending
+             # would bring it back (seen Dec 18). A finish/drop answer saying the line was
+             # cleared also empties state.doing, so a new session doesn't start with it.
             if it worked and state.offline: state.offline = False, popup "Relay: reconnected"
         on Offline (can't reach the server):
             if not state.offline: state.offline = True, popup "Relay: lost the connection to the server"

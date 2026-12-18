@@ -111,6 +111,16 @@ async def test_moving_to_a_file_brings_its_context_even_if_mentioned_before(w):
 
 
 @real_db
+async def test_a_note_shown_in_full_isnt_shown_again_as_a_short_line(w):
+    await w.publish(w.sam, "api.py", b"ORDERS = {}\n")  # a prompt names only files that exist
+    task = await post(w, w.sam, w.s, "task", "Orders API", files=["api.py"])
+    _, told = await prompt(w, w.alex, w.a, "add cancel_order to api.py")  # api.py named: in full
+    assert f"Task #{task}, open: Orders API" in told and "(about api.py)" not in told
+    _, later = await prompt(w, w.alex, w.a, "what is everyone doing?")  # api.py no longer named
+    assert f"#{task}" not in later  # seen in full: the short line counts as seen too
+
+
+@real_db
 async def test_notes_older_than_the_history_window_arent_pushed(w):
     old = await post(w, w.sam, w.s, "task", "An old task", files=["api.py"])
     await age_note(w, old, 8)  # history_days is 7 by default

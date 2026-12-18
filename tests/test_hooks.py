@@ -425,6 +425,20 @@ def test_env_values_are_scrubbed(tmp_path):
     assert send.sent[0][1]["text"] == "pw is [secret removed]"
 
 
+def test_a_prompt_sent_mid_turn_ends_the_one_before(tmp_path):
+    # Claude Code adds a prompt sent while it's still working to the running turn: one Stop for both.
+    root, send = project(tmp_path), FakeSend()
+    prompt(root, send, "build the orders API")
+    first = turn(root)["client_id"]
+    edit(root, send, str(root / "api.py"))
+    prompt(root, send, "and post a decision about it")
+    second = turn(root)["client_id"]
+    stop(root, send)
+    assert send.kinds() == ["prompts", "edited", "finished", "prompts", "finished"]
+    finished = [path for path, _ in send.sent if path.endswith("/finished")]
+    assert f"/prompts/{first}/finished" in finished[0] and f"/prompts/{second}/finished" in finished[1]
+
+
 def test_long_prompts_are_cut(tmp_path):
     root = project(tmp_path)
     send = FakeSend()

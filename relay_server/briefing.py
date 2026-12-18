@@ -334,10 +334,13 @@ async def _new(conn, member: Member, session_id: UUID) -> list[Item]:
 # --- Rendering ---
 
 async def _render(conn, session_id: UUID, items: list[Item], head: str, foot: str, files: list[str]) -> str:
+    # A "new" item's key is "new:" + the note's own key. Once the note was shown in full (now,
+    # or in an earlier briefing), its short line counts as seen too.
+    full = [i.key[len("new:"):] for i in items if i.group == "new"]
     seen = {r["item"] for r in await conn.fetch(
         "SELECT item FROM briefing_seen WHERE session_id = $1 AND item = ANY($2::text[])",
-        session_id, [i.key for i in items])}
-    detailed = {"new:" + i.key for i in items if i.group == "relevant"}
+        session_id, [i.key for i in items] + full)}
+    detailed = {"new:" + i.key for i in items if i.group == "relevant"} | {"new:" + k for k in full if k in seen}
     fresh, keys = [], set()
     for item in items:
         if item.key not in seen and item.key not in keys and item.key not in detailed:
