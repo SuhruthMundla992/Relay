@@ -190,7 +190,9 @@ def codex_read(event: str, data: dict) -> HookInput | None:
 def codex_reply(event: str, outcome: Outcome) -> str:
     if not outcome.context or event == "stop":
         return ""  # Codex's Stop expects JSON or nothing: print nothing
-    return outcome.context if event == "prompt" else _context_json("PostToolUse", outcome)
+    # Always JSON: Codex reads any output starting with "{" or "[" as JSON (looks_like_json in
+    # codex-rs/hooks/src/engine/output_parser.rs), and a briefing starts with "[Relay 12:00 UTC]".
+    return _context_json("UserPromptSubmit" if event == "prompt" else "PostToolUse", outcome)
 
 
 # Gemini CLI: BeforeAgent, AfterTool (write_file, replace), AfterAgent. stdout must be JSON, always.

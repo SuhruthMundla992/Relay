@@ -48,6 +48,7 @@ ALWAYS_IGNORED_DIRS = {".relay", ".git"}
 # teammate's, so they never sync, in either direction, whatever .relayignore says.
 PERSONAL_FILES = frozenset({
     ".mcp.json", ".claude/settings.json",               # Claude Code (Copilot reads .mcp.json too)
+    ".claude/settings.local.json",                      # Claude Code's own personal settings
     ".cursor/mcp.json", ".cursor/hooks.json",           # Cursor
     ".codex/config.toml", ".codex/hooks.json",          # Codex
     ".agents/mcp_config.json", ".agents/hooks.json",    # Antigravity

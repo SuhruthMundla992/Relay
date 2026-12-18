@@ -43,8 +43,10 @@ Timeouts: the prompt hook 15 seconds (it waits for the briefing; Claude Code's d
 4. Codex: the `[mcp_servers.relay]` table comes out of `.codex/config.toml`. One written another way (inline) is left alone, with a message to remove it by hand.
 
 ## Connecting is personal (decided Dec 18, 2026)
+Approving each Relay tool call is the agent's own setting, and each person changes it themselves (decided Dec 18): Antigravity `mcp(relay/*)` in `permissions.allow` (`~/.gemini/antigravity-cli/settings.json`), Codex `default_tools_approval_mode = "approve"` under `[mcp_servers.relay]`, Claude Code `mcp__relay` in `permissions.allow`. Relay doesn't write these.
+
 The settings files sit in the project folder, but Relay never syncs them, in either direction, whatever `.relayignore` says (`relay_core/ignore.py`, `PERSONAL_FILES`). So connecting or disconnecting your agent never changes a teammate's: each person connects their own.
 
-- The list is exact paths at the project's root: `.mcp.json`, `.claude/settings.json`, `.cursor/mcp.json`, `.cursor/hooks.json`, `.codex/config.toml`, `.codex/hooks.json`, `.agents/mcp_config.json`, `.agents/hooks.json`, `.gemini/settings.json`, `.github/hooks/relay.json`. `tests/test_connect.py` checks every file this module writes is on it.
+- The list is exact paths at the project's root: `.mcp.json`, `.claude/settings.json`, `.claude/settings.local.json` (Claude Code's own personal file, added Dec 18), `.cursor/mcp.json`, `.cursor/hooks.json`, `.codex/config.toml`, `.codex/hooks.json`, `.agents/mcp_config.json`, `.agents/hooks.json`, `.gemini/settings.json`, `.github/hooks/relay.json`. `tests/test_connect.py` checks every file this module writes is on it.
 - The trade-off: anything else a team keeps in those files (their own MCP servers, shared permissions) doesn't sync through Relay either. Teams share those through git.
 - Files synced before this change: each laptop forgets its record of them at startup (the file stays), never publishes them again (not even a delete), and never writes a teammate's copy sent by an older Relay.

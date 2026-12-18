@@ -71,7 +71,9 @@ AGENTS = {a.key: a for a in [
     AgentSetup("antigravity", ".agents/mcp_config.json", ".", ".agents/hooks.json", "antigravity",
                {"prompt": ("PreInvocation", None), "edit": ("PostToolUse", "write_file|edit_file"),
                 "stop": ("Stop", None)},
-               "Antigravity runs a project's hooks only once you trust the folder."),
+               "Antigravity runs a project's hooks only once you trust the folder. It asks before each Relay tool "
+               "call; to stop that, add \"mcp(relay/*)\" to \"permissions\" > \"allow\" in "
+               "~/.gemini/antigravity-cli/settings.json."),
     AgentSetup("gemini", ".gemini/settings.json", ".", ".gemini/settings.json", "claude",
                {"prompt": ("BeforeAgent", None), "edit": ("AfterTool", "write_file|replace"),
                 "stop": ("AfterAgent", None)},
@@ -386,5 +388,8 @@ def _mcp_toml(text: str | None, agent: AgentSetup) -> str:
     if SERVER_NAME in servers:
         return text  # already there; Python has no TOML writer, so we don't rewrite someone's file
     args = ", ".join(json.dumps(a) for a in entry(agent)["args"])  # TOML strings are written like JSON's
-    block = f'[mcp_servers.{SERVER_NAME}]\ncommand = "{COMMAND}"\nargs = [{args}]\n'
+    # Codex gives MCP servers only a few environment variables; RELAY_HOME (one computer acting as
+    # several people, for testing) has to be passed on by name. Unset, it changes nothing.
+    block = (f'[mcp_servers.{SERVER_NAME}]\ncommand = "{COMMAND}"\nargs = [{args}]\n'
+             'env_vars = ["RELAY_HOME"]\n')
     return text + ("\n" if text and not text.endswith("\n\n") else "") + block

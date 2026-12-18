@@ -142,9 +142,18 @@ def test_codex_reads_file_names_from_the_patch():
 
 def test_codex_replies():
     note = hooks.Outcome("Alex decided: SQLite")
-    assert hooks.codex_reply("prompt", note) == "Alex decided: SQLite"
+    prompt = json.loads(hooks.codex_reply("prompt", note))  # always JSON: see the next test
+    assert prompt == {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": note.context}}
     assert json.loads(hooks.codex_reply("edit", note))["hookSpecificOutput"]["additionalContext"] == note.context
     assert hooks.codex_reply("stop", note) == ""  # Codex's Stop takes JSON or nothing
+
+
+def test_a_codex_briefing_starting_with_a_bracket_is_still_valid_json():
+    # Codex reads any output starting with "{" or "[" as JSON, and briefings start "[Relay 12:00 UTC]".
+    # Found in the real test (Dec 18): plain text there was refused as "invalid user prompt submit JSON".
+    briefing = hooks.Outcome("[Relay 12:00 UTC] For awareness only: ...\n- Decision #1 (Sam): Prices in cents")
+    reply = hooks.codex_reply("prompt", briefing)
+    assert json.loads(reply)["hookSpecificOutput"]["additionalContext"] == briefing.context
 
 
 def test_gemini_always_prints_json():
