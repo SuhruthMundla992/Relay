@@ -19,7 +19,8 @@ SCHEMA_MENTIONS = {"001_initial.sql": 3, "002_accounts.sql": 1, "003_sessions.sq
                    "007_claim_tasks.sql": 1,
                    "008_fact_sources.sql": 1,
                    "009_prompts.sql": 1,
-                   "010_briefings.sql": 1}
+                   "010_briefings.sql": 1,
+                   "011_restores.sql": 1}
 
 
 def pytest_addoption(parser):

@@ -507,10 +507,12 @@ def _related(note_files: list[str], asked: list[str]) -> bool:
 
 async def settings(db: Database, project_id: UUID) -> ProjectSettingsNow:
     async with db.connection() as conn:
-        row = await conn.fetchrow("SELECT decision_mode, history_days FROM projects WHERE id = $1", project_id)
+        row = await conn.fetchrow("SELECT decision_mode, history_days, restore_approval FROM projects WHERE id = $1",
+                                  project_id)
     if row is None:
         raise HTTPException(404, "This project doesn't exist any more.")
-    return ProjectSettingsNow(decision_mode=row["decision_mode"], history_days=row["history_days"])
+    return ProjectSettingsNow(decision_mode=row["decision_mode"], history_days=row["history_days"],
+                              restore_approval=row["restore_approval"])
 
 
 async def change_settings(db: Database, member: Member, body: ProjectSettings) -> ProjectSettingsNow:
@@ -525,8 +527,9 @@ async def change_settings(db: Database, member: Member, body: ProjectSettings) -
             raise HTTPException(403, "Only the project's owner can change its settings.")
         await tx.execute(
             """UPDATE projects SET decision_mode = coalesce($2, decision_mode),
-                                   history_days = coalesce($3, history_days) WHERE id = $1""",
-            member.project_id, body.decision_mode, body.history_days)
+                                   history_days = coalesce($3, history_days),
+                                   restore_approval = coalesce($4, restore_approval) WHERE id = $1""",
+            member.project_id, body.decision_mode, body.history_days, body.restore_approval)
     return await settings(db, member.project_id)
 
 

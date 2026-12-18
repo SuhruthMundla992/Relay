@@ -257,8 +257,8 @@ async def test_prompts_never_cross_projects(w, db):
 @real_db
 async def test_the_database_keeps_a_prompts_session_honest(w):
     with pytest.raises(Exception, match="check"):
-        await w.val("""INSERT INTO prompts (project_id, client_id, member_id, session_match, agent, sent_at)
-                       VALUES ($1, $2, $3, 'matched', 'Claude Code', now()) RETURNING id""",
+        await w.val("""INSERT INTO prompts (project_id, number, client_id, member_id, session_match, agent, sent_at)
+                       VALUES ($1, 1, $2, $3, 'matched', 'Claude Code', now()) RETURNING id""",
                     w.id, uuid.uuid4(), w.alex.id)
 
 
