@@ -30,7 +30,7 @@ from relay_cli.base_tracker import BaseTracker
 from relay_cli.loop_guard import LoopGuard
 from relay_cli.watcher import Changed, Gone, Watcher
 from relay_core.hashing import hash_bytes
-from relay_core.ignore import Decision, is_text
+from relay_core.ignore import Decision, is_personal, is_text
 from relay_core.merge import merge
 from relay_core.schemas import (
     Accepted,
@@ -180,6 +180,8 @@ class SyncEngine:
 
     def on_save(self, report: Changed | Gone) -> None:
         path = report.path
+        if is_personal(path):
+            return  # an agent's own settings: never sent, not even a delete
         if path in self._held:
             return  # stays local until the conflict is decided
         if isinstance(report, Changed):
@@ -224,6 +226,11 @@ class SyncEngine:
 
     async def publish(self, path: str) -> None:
         """Send what's on disk NOW for this path. Never raises Offline: it remembers the file instead."""
+        if is_personal(path):
+            self._pending.pop(path, None)
+            if self._unsent.pop(path, None) is not None:  # queued by an older Relay: never send it now
+                self._save_unsent()
+            return
         if path in self._held:
             return
         try:
@@ -331,7 +338,9 @@ class SyncEngine:
 
     async def on_incoming(self, event: ChangePublished) -> None:
         base = self._bases.get(event.path)
-        if base is not None and event.version <= base.version:
+        if is_personal(event.path):
+            pass  # a teammate's agent settings (from an older Relay that still sent them): never yours
+        elif base is not None and event.version <= base.version:
             pass  # already have it (e.g. our own change, pushed back to us)
         elif event.path in self._held:
             pass  # the conflict decides; ConflictResolved brings the result
@@ -470,6 +479,8 @@ class SyncEngine:
     async def startup(self) -> None:
         await self._guarded(self.check_held())  # 0. conflicts decided while you were away
         await self._guarded(self.catch_up())  # 1. teammates' changes while you were away
+        for path in [p for p in self._bases.paths() if is_personal(p)]:
+            self._bases.remove(path)  # synced by an older Relay: now personal, so forget it (the file stays)
         scan = self._bases.scan(self._watcher.snapshot())  # 2. your changes while the daemon was off
         for path in scan.new + scan.changed + scan.deleted:
             report = self._look(path)

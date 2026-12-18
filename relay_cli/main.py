@@ -166,7 +166,7 @@ def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cu
                                          n=2)
             for line in list(lines)[2:]:  # skip the ---/+++ header
                 typer.echo("  " + line)
-        typer.echo("\nThese files are in the project folder, so they sync to your teammates too.")
+        typer.echo("\nOnly your agent is connected: Relay doesn't sync these files to teammates.")
         if not yes and not typer.confirm("Make these changes?"):
             _fail("Nothing was changed.")
         for key in dict.fromkeys(agents):
@@ -206,7 +206,7 @@ def disconnect(agents: list[str] = typer.Argument(..., help="claude-code, codex,
         lines = difflib.unified_diff((change.before or "").splitlines(), change.after.splitlines(), lineterm="", n=2)
         for line in list(lines)[2:]:
             typer.echo("  " + line)
-    typer.echo("\nThese files are in the project folder, so teammates who use the same agent here are disconnected too.")
+    typer.echo("\nOnly your agent is disconnected: Relay doesn't sync these files to teammates.")
     if not yes and not typer.confirm("Make these changes?"):
         _fail("Nothing was changed.")
     for key in dict.fromkeys(agents):

@@ -170,6 +170,42 @@ async def test_secrets_are_never_published(world):
     assert len([n for n in alex.notes if ".env" in n]) == 1  # told once, not every save
 
 
+async def test_your_agents_settings_are_personal_and_never_published(world):
+    server, alex, _ = world
+    await alex.save(".mcp.json", b'{"mcpServers": {"relay": {}}}\n')
+    await alex.save(".claude/settings.json", b'{"hooks": {}}\n')
+    await alex.save("app.py", b"x = 1\n")
+    await alex.settle()
+    assert [c.path for c in server.publishes] == ["app.py"]
+
+
+async def test_a_teammates_agent_settings_from_an_older_relay_are_not_written(world):
+    import uuid
+
+    from relay_core.hashing import hash_bytes
+    from relay_core.schemas import PublishChange
+
+    server, _, sam = world
+    data = b'{"mcpServers": {"relay": {}}}\n'
+    await server.client("Old laptop").publish(PublishChange(  # an older Relay still sent them
+        request_id=uuid.uuid4(), path=".cursor/mcp.json", kind="write", base_version=None, content=data,
+        content_hash=hash_bytes(data)))
+    await sam.receive()
+    assert sam.read(".cursor/mcp.json") is None and sam.bases.get(".cursor/mcp.json") is None
+
+
+async def test_settings_synced_by_an_older_relay_are_forgotten_not_deleted_for_everyone(world):
+    server, alex, _ = world
+    (alex.root / ".mcp.json").write_bytes(b"{}\n")
+    alex.bases.set(".mcp.json", 1, b"{}\n")  # synced before connecting became personal
+    alex.restart()
+    await alex.engine.startup()
+    assert alex.bases.get(".mcp.json") is None and alex.read(".mcp.json") == b"{}\n"  # the file stays
+    await alex.delete(".mcp.json")
+    await alex.settle()
+    assert server.publishes == []  # deleting your own copy never deletes anyone else's
+
+
 async def test_conflict_markers_are_never_published(world):
     server, alex, _ = world
     await alex.save("app.py", b"<<<<<<< mine\na\n=======\nb\n>>>>>>> theirs\n")

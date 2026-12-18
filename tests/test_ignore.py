@@ -53,6 +53,20 @@ def test_env_files_are_secret(path):
     assert check(path) == Decision.SECRET
 
 
+@pytest.mark.parametrize("path", [".mcp.json", ".claude/settings.json", ".cursor/hooks.json", ".codex/config.toml",
+                                  ".gemini/settings.json", ".github/hooks/relay.json", ".\\.agents\\hooks.json",
+                                  ".MCP.json"])
+def test_coding_agents_settings_are_personal_and_never_sync(path):
+    rules = load_rules("!.mcp.json\n!.claude/settings.json\n")  # .relayignore can't make them sync
+    assert check(path, rules=rules) == Decision.IGNORE
+
+
+def test_only_the_agents_own_settings_files_are_personal():
+    assert check("docs/.mcp.json") == Decision.TEXT  # not where an agent reads it
+    assert check(".claude/agents/reviewer.md") == Decision.TEXT  # the team's shared agent prompts still sync
+    assert check(".github/workflows/tests.yml") == Decision.TEXT
+
+
 def test_relayignore_cannot_make_env_sync():
     assert check(".env", rules=load_rules("!.env\n")) == Decision.SECRET
 

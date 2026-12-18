@@ -992,7 +992,7 @@ function settingsHtml(p) {
         ${p.agents[a.key] ? `<span class="connected">✓ Connected</span>
                              <button class="btn small" data-act="disconnect" data-agent="${esc(a.key)}" data-name="${esc(a.name)}" data-file="${esc(a.file)}" ${p.folder_exists ? "" : "disabled"}>Disconnect</button>`
                           : `<button class="btn small" data-act="connect" data-agent="${esc(a.key)}" ${p.folder_exists ? "" : "disabled"}>Connect</button>`}</div>`).join("")}
-      <div class="hint">Connecting adds Relay's tools to that agent's settings in this folder; disconnecting takes them out. Those files sync, so it's the same for teammates who use that agent here.</div>
+      <div class="hint">Connecting adds Relay's tools to your agent's settings in this folder; disconnecting takes them out. It's just for you: Relay doesn't sync these settings, so each teammate connects their own agent.</div>
     </div>
     <div class="section">
       <h4>Folder</h4>
@@ -1224,7 +1224,7 @@ $("pBody").addEventListener("click", async (e) => {
   if (act === "restore-start") { vc.restoring = { version: Number(b.dataset.v), preview: null, why: "", copied: null }; return renderPanel(); }
   if (act === "restore-close") { vc.restoring = null; return renderPanel(); }
   if (act === "disconnect" && !confirm(`Disconnect ${b.dataset.name}? Relay's tools and hooks come out of ${b.dataset.file} `
-      + `in this folder. That file syncs, so teammates who use ${b.dataset.name} in this project are disconnected too.`)) return;
+      + `in this folder. Only yours: teammates' agents stay as they are.`)) return;
   if (act === "cancel-restore" && !confirm(`Cancel restore #${b.dataset.n}? Nothing has changed yet, and nothing will.`)) return;
   const restoreUrl = (n) => `/api/projects/${enc(p.id)}/restores/${n}`;
   b.disabled = true;

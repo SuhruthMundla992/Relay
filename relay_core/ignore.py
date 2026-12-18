@@ -43,6 +43,18 @@ DEFAULT_PATTERNS = [
 # Folders that never sync, whatever .relayignore says.
 ALWAYS_IGNORED_DIRS = {".relay", ".git"}
 
+# Each coding agent's settings files, where Relay adds itself when you connect your agent
+# (relay_cli/connect.py). They're personal: connecting your agent must never connect a
+# teammate's, so they never sync, in either direction, whatever .relayignore says.
+PERSONAL_FILES = frozenset({
+    ".mcp.json", ".claude/settings.json",               # Claude Code (Copilot reads .mcp.json too)
+    ".cursor/mcp.json", ".cursor/hooks.json",           # Cursor
+    ".codex/config.toml", ".codex/hooks.json",          # Codex
+    ".agents/mcp_config.json", ".agents/hooks.json",    # Antigravity
+    ".gemini/settings.json",                            # Gemini CLI
+    ".github/hooks/relay.json",                         # GitHub Copilot
+})
+
 # .env files with no real values in them: these sync like any other file.
 ENV_TEMPLATES = {".env.example", ".env.sample", ".env.template"}
 
@@ -82,6 +94,8 @@ def classify(rel_path: str, size: int, head: bytes, rules: Rules) -> Decision:
         return Decision.IGNORE
     if is_secret(parts[-1]):
         return Decision.SECRET
+    if is_personal(path):
+        return Decision.IGNORE
 
     # 2. The ignore list: defaults + .relayignore.
     if rules.ignore.match_file(path):
@@ -123,6 +137,11 @@ def is_secret(name: str) -> bool:
     if name in ENV_TEMPLATES:
         return False
     return name == ".env" or name.startswith(".env.")
+
+
+def is_personal(rel_path: str) -> bool:
+    """One of the coding agents' settings files (PERSONAL_FILES): never synced."""
+    return _normalize(rel_path).lower() in PERSONAL_FILES  # Windows doesn't care about case
 
 
 def _normalize(rel_path: str) -> str:
