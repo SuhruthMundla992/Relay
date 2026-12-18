@@ -60,6 +60,8 @@ TURN_MAX_AGE = 24 * 3600  # seconds: a turn file this old is a leftover (the age
 ENV_FILE_LIMIT = 256 * 1024  # bytes: .env files bigger than this aren't read
 PROMPT_MAX = 4000  # = schemas.PROMPT_MAX (a test checks); not imported, because Pydantic is slow to load
 REQUEST_TIMEOUT = 3.0  # seconds, for each request
+STARTUP_WAIT = 3.0  # seconds the prompt hook waits for a relay mcp that's starting (note_starting)
+STARTING_MAX = 15.0  # seconds a "starting" note counts; after that relay mcp is stuck or gave up
 PAYLOADS_KEPT = 50  # saved payloads kept, when saving is on (save_payload)
 REPLY_MAX = 1_000_000  # bytes of a reply read at most (a briefing is capped at 2000 characters)
 
@@ -391,7 +393,7 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
         if not text:
             return outcome
         client_id = uuid.uuid4()
-        session = find_session(root, agent)
+        session = find_session(root, agent, wait=STARTUP_WAIT)
         prompt = {"client_id": str(client_id), "agent": agent, "session_id": str(session) if session else None,
                   "text": text, "sent_at": datetime.now(timezone.utc).isoformat()}
         heard = hashlib.sha256(got.prompt.encode("utf-8")).hexdigest()  # to spot the same prompt again
@@ -526,18 +528,61 @@ def remove_session_note(root: Path) -> None:
     _state(root, _session_file(os.getpid())).unlink(missing_ok=True)
 
 
-def find_session(root: Path, agent: str, me: int | None = None) -> uuid.UUID | None:
+def note_starting(args: list[str]) -> None:
+    """`relay mcp`, first thing (from entry.py, before the slow imports): say a session is coming.
+
+    Starting a session takes a second or two (loading the MCP library, asking the server). A
+    prompt sent meanwhile, like one given on the agent's command line, would find no session
+    and get no briefing. With this note, the prompt hook knows to wait for it. Never raises."""
+    try:
+        folder, agent, rest = ".", "Claude Code", list(args)
+        while rest:
+            word = rest.pop(0)
+            if word in ("--folder", "-f", "--agent") and rest:
+                value = rest.pop(0)
+                folder, agent = (folder, value) if word == "--agent" else (value, agent)
+            elif word.startswith("--folder="):
+                folder = word.split("=", 1)[1]
+            elif word.startswith("--agent="):
+                agent = word.split("=", 1)[1]
+        root = find_project(Path(folder))
+        if root is not None:
+            _save(root, _session_file(os.getpid()), {"pid": os.getpid(), "agent": agent_name(agent),
+                                                     "agent_pid": agent_process(), "starting": time.time()})
+    except Exception:  # noqa: BLE001  (relay mcp must start whatever happens here)
+        pass
+
+
+def find_session(root: Path, agent: str, me: int | None = None, wait: float = 0.0) -> uuid.UUID | None:
     """The Relay session of the `relay mcp` started by the same agent process, or None.
 
     None when there's no such note, or two or more (an app running several conversations
     in one process): the server then guesses, and no link beats a wrong one.
-    """
-    from relay_cli.config import _pid_alive
 
+    wait: if that `relay mcp` is still starting (its "starting" note), wait up to this many
+    seconds for its session. Only then: with no `relay mcp` at all, there's no waiting."""
     mine = agent_process(me)
     if mine is None:
         return None
-    found = []
+    deadline = time.monotonic() + wait
+    while True:
+        found, starting = _session_notes(root, agent, mine)
+        if found or not starting or time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    if len(found) != 1:
+        return None
+    try:
+        return uuid.UUID(found[0])
+    except (TypeError, ValueError):
+        return None
+
+
+def _session_notes(root: Path, agent: str, mine: int) -> tuple[list, bool]:
+    """(the session ids of notes for this agent process, whether one of its relay mcp is still starting)."""
+    from relay_cli.config import _pid_alive
+
+    found, starting = [], False
     for file in (root / STATE_DIR).glob("mcp-*.json"):
         try:
             note = json.loads(file.read_text(encoding="utf-8"))
@@ -548,14 +593,13 @@ def find_session(root: Path, agent: str, me: int | None = None) -> uuid.UUID | N
         if not _pid_alive(note.get("pid", -1)):
             file.unlink(missing_ok=True)  # left by a relay mcp that crashed
             continue
-        if note.get("agent_pid") == mine and str(note.get("agent", "")).lower() == agent.lower():
-            found.append(note.get("session_id"))
-    if len(found) != 1:
-        return None
-    try:
-        return uuid.UUID(found[0])
-    except (TypeError, ValueError):
-        return None
+        if note.get("agent_pid") != mine or str(note.get("agent", "")).lower() != agent.lower():
+            continue
+        if note.get("session_id"):
+            found.append(note["session_id"])
+        elif isinstance(note.get("starting"), (int, float)) and time.time() - note["starting"] < STARTING_MAX:
+            starting = True  # an older one gave up or is stuck (server unreachable): don't keep waiting on it
+    return found, starting
 
 
 def agent_process(me: int | None = None, processes: Callable[[int], tuple[int, str] | None] | None = None
