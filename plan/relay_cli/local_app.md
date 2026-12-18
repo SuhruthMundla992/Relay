@@ -18,6 +18,10 @@ Relay without the terminal. `relay app` starts a small web server on **this comp
 | Keep mine / Take theirs | Decides a conflict on a paused file, like `relay resolve` |
 | Open | Opens the folder in File Explorer |
 | Remove from Relay | Stops syncing and forgets the project. The folder and its files stay |
+| Working now (in the project panel) | Shows the agents in the project: who, which agent, what it's doing, how long, and the files it holds with their task's plan (once per task). An agent not heard from lately is greyed. `GET /api/projects/{id}/team` asks the server's board with the project's key, only while the panel is open (every 5 s), so the page's 1.5 s refresh never reaches the server |
+| Connect my coding agent (New project and Join forms) | Ticked by default with Claude Code; the last choice is remembered. After the folder is linked, `connect.py` writes each chosen agent's MCP settings file. One that fails doesn't stop the project or the others; the "ready" box lists the results. When joining waits for the owner, the choice is kept in joins.json and applied once let in |
+| Coding agents (in the project panel) | Each agent, with ✓ Connected or a Connect button (`POST /api/projects/{id}/connect`) |
+| Board (in the project panel) | The project's notes, the same short list agents get from `recall`, grouped: Needs you (questions for you, decisions waiting for a person's OK, flagged notes), Open work, Decisions, Facts (confirmed or not), Recently. Click a note to open it in full (text, answer, source, flags, links). `GET /api/projects/{id}/notes` and `/notes/{number}`, asked with the Working now refresh. Read-only for now: acting on notes needs an agent session on the server |
 
 - **Every folder syncs in this one program**, each as its own asyncio task, the way `tests/test_integration.py` runs three folders. When Relay opens, every known project starts syncing.
 - **`~/.relay/folders.json`** lists the projects linked from the app (id, name, code, folder). The token still lives only in `login.json`.
