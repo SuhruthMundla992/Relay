@@ -30,6 +30,7 @@ lines, then the oldest relevant ones. It's framed as information, never instruct
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import re
 from dataclasses import dataclass
@@ -270,7 +271,9 @@ async def _relevant(conn, member: Member, session_id: UUID, files: list[str], ne
 
 async def _others(conn, member: Member, session_id: UUID) -> list[Item]:
     """One short line per teammate at work (prompt briefings only): their task, and the files
-    their agent changed in the last 2 hours, newest first. A teammate with neither is left out."""
+    their agent changed in the last 2 hours, newest first. A teammate with neither is left out.
+    With no task line set, the task they hold claims for is shown instead (an agent that took a
+    new task without set_task was shown as "no task set" in the Dec 18 test)."""
     items = []
     for r in await conn.fetch(
             """SELECT s.id, s.doing, s.agent, s.started_at, m.name,
@@ -278,19 +281,25 @@ async def _others(conn, member: Member, session_id: UUID) -> list[Item]:
                            SELECT l.to_file AS f, max(p.created_at) AS last
                            FROM prompt_links l JOIN prompts p ON p.id = l.prompt_id
                            WHERE p.session_id = s.id AND l.kind = 'edited' AND p.created_at > now() - $4::interval
-                           GROUP BY l.to_file) x) AS files
+                           GROUP BY l.to_file) x) AS files,
+                      (SELECT '#' || t.number || ' ' || t.title FROM claims c JOIN notes t ON t.id = c.task_id
+                       WHERE c.session_id = s.id AND c.released_at IS NULL
+                       ORDER BY c.claimed_at DESC LIMIT 1) AS held
                FROM sessions s JOIN members m ON m.id = s.member_id
                WHERE s.project_id = $1 AND s.id <> $2 AND s.ended_at IS NULL
                  AND s.last_seen > now() - $3::interval""",
             member.project_id, session_id, sessions.OFFLINE_AFTER, RECENT):
         files = list(r["files"] or [])
-        if not r["doing"] and not files:
+        doing = r["doing"] or r["held"] or ""
+        if not doing and not files:
             continue
-        line = f"{r['name']} ({r['agent']}): {r['doing'] or 'no task set'}"
+        line = f"{r['name']} ({r['agent']}): {doing or 'no task set'}"
         if files:
             more = len(files) - FILES_MAX
             line += "; changed " + ", ".join(files[:FILES_MAX]) + (f" and {more} more" if more > 0 else "")
-        key = f"session:{r['id']}:{_short(r['doing'], 60)}:{','.join(sorted(files))}"
+        # The changed files go in as a short fingerprint: briefing_seen keys are at most 200 characters.
+        changed = hashlib.sha1("\n".join(sorted(files)).encode()).hexdigest()[:12] if files else ""
+        key = f"session:{r['id']}:{_short(doing, 60)}:{changed}"
         items.append(Item(key, "other", line, r["started_at"]))
     return items
 

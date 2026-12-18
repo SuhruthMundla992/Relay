@@ -11,6 +11,8 @@ Every prompt is stored (plan/shared_context.md, "Prompts"), from any agent, thro
 | `POST /projects/{id}/prompts/{client_id}/finished` | The agent's turn ended: link the tasks and notes of the turn |
 | `GET` / `PATCH /projects/{id}/prompt-sharing` | Does this person share their prompts' text here? |
 
+The first edit of a file in a turn gets a note back: what the team knows about the file, and, when the agent's session hasn't claimed it, a reminder to claim it (and who holds it, if a teammate does). Added Dec 18, after an agent in the two-agent test edited a file without claiming it.
+
 Synced changes are linked as they arrive (`sync.py` calls `feed.link_change`): same person, turn open or ended under 30 seconds ago, a file the agent edited or its session claimed. Session matching and times: see `migrations/009_prompts.md`.
 
 ## What it is

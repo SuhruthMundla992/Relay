@@ -188,8 +188,9 @@ async def _finish(tx, member, session_id, agent, note, text, body) -> NoteAnswer
     await _link(tx, member.project_id, result_id, "result_of", note["id"])
     await tx.execute("UPDATE notes SET status = 'done', updated_at = now() WHERE id = $1", note["id"])
     freed = await claims.release_for_task(tx, note["id"])
+    cleared = await _clear_doing(tx, session_id)
     return NoteAnswer(number=note["number"], status="done", created=number,
-                      message=f"#{note['number']} is done. Its result is #{number}." + _freed(freed))
+                      message=f"#{note['number']} is done. Its result is #{number}." + _freed(freed) + cleared)
 
 
 async def _drop(tx, member, session_id, agent, note, text, body) -> NoteAnswer:
@@ -201,7 +202,21 @@ async def _drop(tx, member, session_id, agent, note, text, body) -> NoteAnswer:
     await tx.execute("UPDATE notes SET status = 'dropped', closed_reason = nullif($2, ''), updated_at = now() "
                      "WHERE id = $1", note["id"], _short(text, 500))
     freed = await claims.release_for_task(tx, note["id"])
-    return NoteAnswer(number=note["number"], status="dropped", message=f"Dropped #{note['number']}." + _freed(freed))
+    cleared = await _clear_doing(tx, session_id)
+    return NoteAnswer(number=note["number"], status="dropped",
+                      message=f"Dropped #{note['number']}." + _freed(freed) + cleared)
+
+
+async def _clear_doing(tx, session_id) -> str:
+    """When a task ends and the session holds no other claims, clear what the board says it's
+    doing, so teammates don't see finished work as current (seen in the Dec 18 test)."""
+    if session_id is None:
+        return ""
+    cleared = await tx.fetchval(
+        """UPDATE sessions SET doing = '' WHERE id = $1 AND doing <> ''
+             AND NOT EXISTS (SELECT 1 FROM claims WHERE session_id = $1 AND released_at IS NULL)
+           RETURNING 1""", session_id)
+    return " Your line on the board is cleared: set_task when you start on something new." if cleared else ""
 
 
 def _freed(files: list[str]) -> str:
