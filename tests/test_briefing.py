@@ -11,9 +11,10 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from test_database import World
 
-from relay_core.schemas import (STRUCTURE, ClaimRequest, FlagNote, PostNote, PromptEdited, PromptIn, PromptSharing,
-                                RespondToNote, SessionStart, SessionUpdate)
-from relay_server import briefing, claims, feed, notes, sessions
+from relay_core.schemas import (STRUCTURE, ClaimRequest, FlagNote, Moment, PostNote, PromptEdited, PromptIn,
+                                PromptSharing, RespondToNote, RestoreAnswer, RestoreRequest, RestoreScope, SessionStart,
+                                SessionUpdate)
+from relay_server import briefing, claims, feed, history, notes, sessions
 
 real_db = pytest.mark.real_db
 WHY = "Two agents writing at once keeps locking the SQLite file."
@@ -250,6 +251,38 @@ async def test_hidden_and_replaced_notes_arent_pushed(w):
     await notes.flag(w.db, w.sam, w.s, wrong, FlagNote(reason="it uses the HTTP API, see mail.py"))  # own: hidden
     _, told = await prompt(w, w.alex, w.a)
     assert f"Fact #{new}" in told and f"Fact #{old}," not in told and f"#{wrong}" not in told
+
+
+@real_db
+async def test_restores_waiting_for_this_person_and_ones_that_undid_their_work_are_shown(w):
+    await w.publish(w.alex, "a.py", b"one\n")
+    await w.publish(w.sam, "a.py", b"two\n", base=1)
+    asked = await history.ask(w.db, w.alex, RestoreRequest(scope=RestoreScope(files=["a.py"]),
+                                                           moment=Moment(version=1)), w.broadcast)
+    _, sam_told = await prompt(w, w.sam, w.s)
+    assert (f"Restore #{asked.number} waits for your person's OK: Alex asked to put files back to version 1, "
+            "undoing your work in a.py") in sam_told and "Don't answer for them" in sam_told
+    _, again = await prompt(w, w.sam, w.s)
+    assert "Restore #" not in again  # shown once
+    _, alex_told = await prompt(w, w.alex, w.a)
+    assert "waits for your person's OK" not in alex_told  # the asker doesn't vote
+
+    await history.answer(w.db, w.sam, asked.number, RestoreAnswer(approve=True), w.broadcast)
+    _, sam_after = await prompt(w, w.sam, w.s)
+    assert f"Restore #{asked.number} by Alex put a.py back" in sam_after and "undoing your work there" in sam_after
+    _, alex_after = await prompt(w, w.alex, w.a)
+    assert f"Your person's restore #{asked.number} (put files back to version 1) was approved and is done" in alex_after
+
+
+@real_db
+async def test_undoing_only_your_own_work_isnt_repeated_back(w):
+    await w.publish(w.alex, "a.py", b"one\n")
+    await w.publish(w.alex, "a.py", b"two\n", base=1)
+    await history.ask(w.db, w.alex, RestoreRequest(scope=RestoreScope(files=["a.py"]), moment=Moment(version=1)),
+                      w.broadcast)
+    for who, session in ((w.alex, w.a), (w.sam, w.s)):
+        _, told = await prompt(w, who, session)
+        assert "estore #" not in told
 
 
 # --- Over HTTP: get_briefing, for agents whose prompt hook can't add context ---

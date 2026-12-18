@@ -1,6 +1,6 @@
 # mcp_server.py
 
-**Status:** Milestones 1 and 2, and step 1 of the shared notes, written and tested (Dec 14–16, 2026; `tests/test_mcp_server.py`): `relay mcp`, with set_task, get_board, claim, release, post, respond, recall and flag. Step E (Dec 17): get_briefing, and a claim's answer shows what the team knows about the files.
+**Status:** Milestones 1 and 2, and step 1 of the shared notes, written and tested (Dec 14–16, 2026; `tests/test_mcp_server.py`): `relay mcp`, with set_task, get_board, claim, release, post, respond, recall and flag. Step E (Dec 17): get_briefing, and a claim's answer shows what the team knows about the files. Step 2 (Dec 18): file_history and restore (`tests/test_history_laptop.py`).
 
 ## What it is
 The tools coding agents can call. **MCP** (Model Context Protocol) is a standard way to give AI agents extra tools; any agent that supports it (Claude Code, Codex, Cursor) can use Relay's tools with no custom work for each one.
@@ -20,6 +20,8 @@ Claude Code finds it through `.mcp.json` in the project folder:
 | `claim(files, task)` / `release(files)` | Reserve files (or `project:structure`) for a task / give them back. The task's text is the plan (post the task first; `respond` "update" when the plan changes). All or nothing: a refusal says who has what and their plan, so the agent rethinks and claims again. Finishing or dropping the task releases its files. A granted claim also shows what the team knows about those files (`ClaimReply.context`), after "Claimed for #N: ..." | 2 (done; tasks since 007) |
 | `post` / `respond` / `recall` / `flag` | Shared notes: tasks, questions, ideas, decisions, results and facts. `recall` gives a short list, then notes in full. Facts need a `source` and show as unconfirmed until a teammate's agent `confirm`s them. See `plan/shared_context.md` | 3 (step 1 done) |
 | `get_briefing()` | What teammates did that matters to its work, not shown before (`GET .../sessions/{id}/briefing`). For agents whose prompt hook can't add context (Cursor, Copilot); Claude Code is briefed by its hook | step E (done) |
+| `file_history(path, moment)` | Look back, read-only: a file's versions (path only), the file as it was (path and a moment), or every file then (a moment only). A moment is `version`, `time`, `before_prompt` or `before_task`. See `relay_cli/history.py` | step 2 (done Dec 18) |
+| `restore(...)` | Ask to put old content back for everyone: `files` or `project=true` with a moment, or `prompt=N` / `task=N`. Without `ask` it's only a preview; the model shows it to its person and calls again with `ask=true` only when told. It never approves: people do (`relay restore approve`). `number=N` shows where a restore is at | step 2 (done Dec 18) |
 | `resolve_conflict(id, choice)` | Record the user's pick after asking them | later |
 
 **There is no `start_session` or `end_session` tool.** `relay mcp` starts the session itself at launch and ends it when the agent quits, so the model can't forget either one. `set_task` replaced `start_session(task)`.

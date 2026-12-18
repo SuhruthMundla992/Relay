@@ -425,7 +425,7 @@ async def test_an_agent_session_through_relay_mcp(server, tmp_path):  # noqa: F8
                 await session.initialize()
                 tools = {t.name for t in (await session.list_tools()).tools}
                 assert tools == {"set_task", "get_board", "get_briefing", "claim", "release", "post", "respond", "recall",
-                                 "flag"}
+                                 "flag", "file_history", "restore"}
 
                 # Started at launch, before any tool was called.
                 [mine] = (await api.board()).sessions

@@ -1,6 +1,6 @@
 # history.py
 
-**Status:** Server side written and tested (Dec 17, 2026; `tests/test_history.py`, migration 011). The laptop side (`relay mcp` tools, terminal commands, "open as a copy", restore requests in briefings) and the `relay app` cards come next. Plan: plan/shared_context.md, "File history, snapshots and restores". Git export (turning history into git commits) is still for later.
+**Status:** Server side written and tested (Dec 17, 2026; `tests/test_history.py`, migration 011). Laptop side written and tested (Dec 18, 2026; `plan/relay_cli/history.md`, `tests/test_history_laptop.py`): the `file_history` and `restore` tools, `relay history / copy / restore`, and restores in briefings. The `relay app` cards come next. Plan: plan/shared_context.md, "File history, snapshots and restores". Git export (turning history into git commits) is still for later.
 
 ## What it is
 Looking back at the project, and putting things back as they were, without ever losing anything.

@@ -13,11 +13,11 @@ from uuid import UUID
 
 import typer
 
-from relay_cli import config, popup
+from relay_cli import config, history, popup
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused, TooManyTries
 from relay_cli.daemon import NotLinked, link_folder, read_link, run_folder
 from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
-from relay_core.schemas import ProjectSettings, ResolveConflict
+from relay_core.schemas import ProjectSettings, ResolveConflict, RestoreAnswer, RestoreRequest, RestoreScope
 
 DEFAULT_SERVER = "http://127.0.0.1:8000"
 
@@ -27,6 +27,19 @@ app = typer.Typer(help="Relay: keep a project folder in sync with your team.", n
 FOLDER = typer.Option(Path("."), "--folder", "-f", help="The project folder (default: here).")
 SERVER = typer.Option(DEFAULT_SERVER, "--server", "-s", envvar="RELAY_SERVER", help="The Relay server's address.")
 NAME = typer.Option(..., "--name", "-n", help="Your name, as teammates will see it.")
+
+# A moment in the project's history: give one.
+VERSION = typer.Option(None, "--version", min=0, help="As of this project version.")
+TIME = typer.Option(None, "--time", help='As of this date and time, like "2026-12-17 15:00" (your time zone).')
+BEFORE_PROMPT = typer.Option(None, "--before-prompt", min=1, help="Just before this prompt (its number).")
+BEFORE_TASK = typer.Option(None, "--before-task", min=1, help="Just before this task was posted (its number).")
+DELETE_NEW = typer.Option(False, "--delete-new", help="Also delete files made since then (they're kept otherwise).")
+REASON = typer.Option("", "--reason", "-r", help="Why, for the people who approve.")
+YES = typer.Option(False, "--yes", "-y", help="Don't ask; send the request after showing the preview.")
+
+restore_app = typer.Typer(help="Put old content back for everyone, after the team approves. Starts with a preview.",
+                          no_args_is_help=True)
+app.add_typer(restore_app, name="restore")
 
 
 @app.command()
@@ -104,17 +117,28 @@ def settings(decisions: str = typer.Option(None, "--decisions",
                                                 "or strict (a person OKs all)."),
              history_days: int = typer.Option(None, "--history-days", min=1, max=3650,
                                               help="How many days of history agents see by default."),
+             restores: str = typer.Option(None, "--restores",
+                                          help="Who approves a restore that undoes someone else's work: everyone "
+                                               "(every other member), affected (the people whose work it undoes) "
+                                               "or owner."),
              folder: Path = FOLDER) -> None:
-    """Show or change how this project's agents share notes."""
+    """Show or change how this project's agents share notes, and who approves restores."""
     if decisions is not None and decisions not in ("free", "mixed", "strict"):
         _fail("Choose --decisions free, mixed or strict.")
+    if restores is not None and restores not in ("everyone", "affected", "owner"):
+        _fail("Choose --restores everyone, affected or owner.")
     link = _linked(folder)
-    now = _call(_settings(link, decisions, history_days))
+    now = _call(_settings(link, decisions, history_days, restores))
     explained = {"free": "agents settle every decision",
                  "mixed": "agents settle small decisions; a person OKs big ones",
                  "strict": "a person OKs every decision"}
+    approves = {"everyone": "every other member approves",
+                "affected": "the people whose work it would undo approve",
+                "owner": "the project's owner approves (everyone, if it has no owner)"}
     typer.echo(f"Decisions:  {now.decision_mode} ({explained[now.decision_mode]})")
     typer.echo(f"History:    agents see the last {now.history_days} days by default")
+    typer.echo(f"Restores:   {now.restore_approval} ({approves[now.restore_approval]}; undoing only your own "
+               "work needs nobody's OK)")
 
 
 @app.command()
@@ -167,6 +191,117 @@ def prompts(turn: str = typer.Argument(None, help="on or off. Leave it out to se
         typer.echo("Prompts: shared. Teammates' agents see what you ask your agent in this project.")
     else:
         typer.echo("Prompts: not shared. Teammates' agents see your task and the files you change, not what you ask.")
+
+
+@app.command("history")
+def file_history(path: str = typer.Argument(..., help="The file, from the project folder (like src/app.py)."),
+                 limit: int = typer.Option(30, "--limit", min=1, max=200, help="How many versions to show."),
+                 folder: Path = FOLDER) -> None:
+    """Show every version of a file: who changed it, when, and from which prompt. Changes nothing."""
+    link = _linked(folder)
+    found = _call(_with_api(link, lambda api: api.file_history(_project_path(folder, path), limit)))
+    typer.echo(history.describe_history(found))
+    typer.echo("See the project as it was with `relay copy --version N`.")
+
+
+@app.command("copy")
+def open_copy(version: int = VERSION, time: str = TIME, before_prompt: int = BEFORE_PROMPT,
+              before_task: int = BEFORE_TASK,
+              file: str = typer.Option(None, "--file", help="Copy only this file (default: the whole project)."),
+              to: Path = typer.Option(None, "--to", help="The folder to write it to (default: next to the project)."),
+              folder: Path = FOLDER) -> None:
+    """Open the project as it was at a moment, as a copy in a separate folder. Nothing in it syncs."""
+    link = _linked(folder)
+    when = _moment(version, time, before_prompt, before_task)
+    path = _project_path(folder, file) if file else None
+    try:
+        snap, written = _call(_with_api(link, lambda api: history.open_copy(api, folder, when, to, path)))
+    except history.CantCopy as e:
+        _fail(str(e))
+    count = len(snap.files)
+    typer.echo(f"Copied {count} file{'' if count == 1 else 's'} as of {snap.moment} (version {snap.at_version}) "
+               f"into:\n  {written}")
+    typer.echo("It's a separate folder: run or compare it freely, nothing there syncs. "
+               "To put old content back for everyone, use `relay restore`.")
+
+
+@restore_app.command("files")
+def restore_files(paths: list[str] = typer.Argument(..., help="The files, from the project folder."),
+                  version: int = VERSION, time: str = TIME, before_prompt: int = BEFORE_PROMPT,
+                  before_task: int = BEFORE_TASK, delete_new: bool = DELETE_NEW, reason: str = REASON,
+                  yes: bool = YES, folder: Path = FOLDER) -> None:
+    """Put some files back as they were at a moment."""
+    scope = RestoreScope(files=[_project_path(folder, p) for p in paths])
+    _ask_restore(folder, scope, _moment(version, time, before_prompt, before_task), delete_new, reason, yes)
+
+
+@restore_app.command("project")
+def restore_project(version: int = VERSION, time: str = TIME, before_prompt: int = BEFORE_PROMPT,
+                    before_task: int = BEFORE_TASK, delete_new: bool = DELETE_NEW, reason: str = REASON,
+                    yes: bool = YES, folder: Path = FOLDER) -> None:
+    """Put the whole project back as it was at a moment."""
+    scope = RestoreScope(project=True)
+    _ask_restore(folder, scope, _moment(version, time, before_prompt, before_task), delete_new, reason, yes)
+
+
+@restore_app.command("prompt")
+def restore_prompt(number: int = typer.Argument(..., min=1, help="The prompt's number."),
+                   delete_new: bool = DELETE_NEW, reason: str = REASON, yes: bool = YES,
+                   folder: Path = FOLDER) -> None:
+    """Undo everything one prompt changed (each file back to just before it)."""
+    _ask_restore(folder, RestoreScope(prompt=number), None, delete_new, reason, yes)
+
+
+@restore_app.command("task")
+def restore_task(number: int = typer.Argument(..., min=1, help="The task's number."),
+                 delete_new: bool = DELETE_NEW, reason: str = REASON, yes: bool = YES,
+                 folder: Path = FOLDER) -> None:
+    """Undo everything one task changed (each file back to just before it)."""
+    _ask_restore(folder, RestoreScope(task=number), None, delete_new, reason, yes)
+
+
+@restore_app.command("list")
+def restore_list(waiting: bool = typer.Option(False, "--waiting", help="Only the ones waiting for answers."),
+                 folder: Path = FOLDER) -> None:
+    """List this project's restores, waiting ones first."""
+    link = _linked(folder)
+    typer.echo(history.describe_restores(_call(_with_api(link, lambda api: api.restores(waiting)))))
+
+
+@restore_app.command("show")
+def restore_show(number: int = typer.Argument(..., min=1), folder: Path = FOLDER) -> None:
+    """Show one restore: what goes back, whose work it undoes, and who has answered."""
+    link = _linked(folder)
+    typer.echo(history.describe_restore(_call(_with_api(link, lambda api: api.restore(number)))))
+
+
+@restore_app.command("approve")
+def restore_approve(number: int = typer.Argument(..., min=1),
+                    for_others: bool = typer.Option(False, "--for-others",
+                                                    help="The owner only: approve for everyone who hasn't "
+                                                         "answered (when someone's away)."),
+                    folder: Path = FOLDER) -> None:
+    """Approve a teammate's restore."""
+    link = _linked(folder)
+    answer = RestoreAnswer(approve=True, for_others=for_others)
+    typer.echo(history.describe_restore(_call(_with_api(link, lambda api: api.answer_restore(number, answer)))))
+
+
+@restore_app.command("decline")
+def restore_decline(number: int = typer.Argument(..., min=1),
+                    reason: str = typer.Option(..., "--reason", "-r", help="Why, so they know what to do instead."),
+                    folder: Path = FOLDER) -> None:
+    """Decline a teammate's restore. One decline ends it."""
+    link = _linked(folder)
+    answer = RestoreAnswer(approve=False, reason=reason)
+    typer.echo(history.describe_restore(_call(_with_api(link, lambda api: api.answer_restore(number, answer)))))
+
+
+@restore_app.command("cancel")
+def restore_cancel(number: int = typer.Argument(..., min=1), folder: Path = FOLDER) -> None:
+    """Call off a restore you asked for (or, as the owner, anyone's) while it waits."""
+    link = _linked(folder)
+    typer.echo(history.describe_restore(_call(_with_api(link, lambda api: api.cancel_restore(number)))))
 
 
 @app.command()
@@ -228,16 +363,64 @@ async def _resolve(link, conflict_id, choice):
         return await api.resolve(conflict_id, ResolveConflict(choice=choice))
 
 
-async def _settings(link, decisions, history_days):
+async def _settings(link, decisions, history_days, restores=None):
     async with ApiClient(link.server_url, link.token, link.project_id) as api:
-        if decisions is None and history_days is None:
+        if decisions is None and history_days is None and restores is None:
             return await api.settings()
-        return await api.change_settings(ProjectSettings(decision_mode=decisions, history_days=history_days))
+        return await api.change_settings(ProjectSettings(decision_mode=decisions, history_days=history_days,
+                                                         restore_approval=restores))
+
+
+async def _with_api(link, use):
+    """Run use(api) with this folder's project client."""
+    async with ApiClient(link.server_url, link.token, link.project_id) as api:
+        return await use(api)
+
+
+def _moment(version, time, before_prompt, before_task, needed: bool = True):
+    try:
+        found = history.moment(version, time, before_prompt, before_task)
+    except history.BadMoment as e:
+        _fail(str(e))
+    if found is None and needed:
+        _fail("Say which moment: --version N, --time \"2026-12-17 15:00\", --before-prompt N or --before-task N.")
+    return found
 
 
 async def _prompt_sharing(link, share):
     async with ApiClient(link.server_url, link.token, link.project_id) as api:
         return await api.prompt_sharing() if share is None else await api.change_prompt_sharing(share)
+
+
+def _ask_restore(folder, scope, moment, delete_new, reason, yes):
+    """Show the preview; if anything would change, ask, then send the request."""
+    link = _linked(folder)
+
+    def request(preview):
+        return RestoreRequest(scope=scope, moment=moment, delete_new=delete_new, reason=reason, preview_only=preview)
+
+    preview = _call(_with_api(link, lambda api: api.ask_restore(request(True))))
+    typer.echo(history.describe_restore(preview))
+    if not any(f.action == "restore" for f in preview.files):
+        return
+    if not yes and not typer.confirm("\nAsk for this restore?"):
+        _fail("Nothing was asked for or changed.")
+    state = _call(_with_api(link, lambda api: api.ask_restore(request(False))))
+    typer.echo("")
+    typer.echo(history.describe_restore(state))
+
+
+def _project_path(folder: Path, path: str) -> str:
+    """A path as the project knows it: from the project folder, with "/"."""
+    path = path.strip().replace("\\", "/")
+    if Path(path).is_absolute():
+        try:
+            path = Path(path).resolve().relative_to(Path(folder).resolve()).as_posix()
+        except ValueError:
+            _fail(f"{path} isn't in the project folder.")
+    while path.startswith("./"):
+        path = path[2:]
+    return path
 
 
 def _call(work):

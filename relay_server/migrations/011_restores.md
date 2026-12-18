@@ -1,6 +1,6 @@
 # 011_restores.sql
 
-**Status:** Written and tested (Dec 17, 2026). **Not run on Supabase yet.** Run it after `010_briefings.sql`.
+**Status:** Written and tested (Dec 17, 2026). **Run on Supabase on Dec 17, 2026.** Run it after `010_briefings.sql`.
 
 ## What it adds
 1. **`prompts.number`:** each prompt gets a number in its project ("prompt #52"), so people and agents can name one ("undo prompt #52", "the project before prompt #52"). Existing prompts are numbered in the order they arrived. `feed.add` gives new ones the next number, one at a time per project.
