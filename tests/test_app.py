@@ -267,6 +267,85 @@ def test_working_now_shows_agents_their_tasks_and_files(server_url, tmp_path, mo
         c.post(f"/api/projects/{made['id']}/stop", json={})
 
 
+@pytest.mark.real_db
+def test_the_board_lists_notes_and_opens_one_in_full(server_url, tmp_path, monkeypatch):  # noqa: F811
+    import asyncio
+    from uuid import UUID
+
+    from relay_cli.api_client import ApiClient
+    from relay_core.schemas import PostNote
+
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    with client() as c:
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path)}).json()
+        empty = c.get(f"/api/projects/{made['id']}/notes").json()
+        assert empty["decisions"] == empty["open"] == empty["history"] == []
+        url, token = config.load_token(made["id"], home=tmp_path / "home")
+
+        async def agent_posts():
+            async with ApiClient(url, token, UUID(made["id"])) as api:
+                session = await api.start_session("Claude Code")
+                asked = await api.post_note(session.session_id, PostNote(
+                    kind="question", title="Which database for tests?", to="Alex"))
+                fact = await api.post_note(session.session_id, PostNote(
+                    kind="fact", title="Uploads stop at 10 MB", body="The server refuses bigger files.",
+                    source="relay_server/storage.py, MAX_UPLOAD", files=["relay_server/storage.py"]))
+                return asked.number, fact.number
+
+        asked, fact = asyncio.run(agent_posts())
+        listed = c.get(f"/api/projects/{made['id']}/notes").json()
+        [question] = [n for n in listed["open"] if n["number"] == asked]
+        assert question["for_me"] and question["to"] == "Alex" and question["status"] == "open"
+        [shown] = [n for n in listed["history"] if n["number"] == fact]
+        assert shown["kind"] == "fact" and shown["confirmed_by"] is None
+
+        full = c.get(f"/api/projects/{made['id']}/notes/{fact}").json()
+        assert full["source"] == "relay_server/storage.py, MAX_UPLOAD"
+        assert full["body"] == "The server refuses bigger files."
+        assert full["line"]["files"] == ["relay_server/storage.py"]
+        missing = c.get(f"/api/projects/{made['id']}/notes/999")
+        assert missing.status_code == 400 and "no note #999" in missing.json()["error"]
+        c.post(f"/api/projects/{made['id']}/stop", json={})
+
+
+@pytest.mark.real_db
+def test_making_a_project_can_connect_your_coding_agents(server_url, tmp_path, monkeypatch):  # noqa: F811
+    import json
+
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    with client() as c:
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path),
+                                             "agents": ["claude-code", "notepad"]})
+        assert made.status_code == 200, made.text
+        made = made.json()
+        # One agent that can't be connected doesn't stop the project or the others.
+        assert [(r["agent"], r["ok"]) for r in made["agents"]] == [("claude-code", True), ("notepad", False)]
+        folder = tmp_path / "demo"
+        assert json.loads((folder / ".mcp.json").read_text())["mcpServers"]["relay"]["args"][-1] == "Claude Code"
+        [shown] = c.get("/api/state").json()["projects"]
+        assert shown["agents"]["claude-code"] and not shown["agents"]["cursor"]
+
+        # Connecting another one later, from the project's panel.
+        later = c.post(f"/api/projects/{made['id']}/connect", json={"agent": "cursor"})
+        assert later.status_code == 200 and later.json()["name"] == "Cursor"
+        assert c.get("/api/state").json()["projects"][0]["agents"]["cursor"]
+        bad = c.post(f"/api/projects/{made['id']}/connect", json={"agent": "notepad"})
+        assert bad.status_code == 400 and "can't connect" in bad.json()["error"]
+        c.post(f"/api/projects/{made['id']}/stop", json={})
+
+
+def test_the_page_is_told_which_agents_can_be_connected():
+    with client() as c:
+        choices = c.get("/api/state").json()["agent_choices"]
+    assert [a["key"] for a in choices] == ["claude-code", "cursor", "codex", "antigravity"]
+
+
+def test_the_board_for_a_project_this_computer_doesnt_know_is_refused():
+    with client() as c:
+        r = c.get("/api/projects/00000000-0000-0000-0000-000000000000/notes")
+    assert r.status_code == 400 and "doesn't know" in r.json()["error"]
+
+
 def test_working_now_for_a_project_this_computer_doesnt_know_is_refused():
     with client() as c:
         r = c.get("/api/projects/00000000-0000-0000-0000-000000000000/team")
