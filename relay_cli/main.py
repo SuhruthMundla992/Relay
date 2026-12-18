@@ -180,6 +180,44 @@ def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cu
 
 
 @app.command()
+def disconnect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cursor, antigravity, gemini or copilot."),
+               folder: Path = FOLDER,
+               yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask; just make the changes.")) -> None:
+    """Disconnect a coding agent: take Relay's MCP server and its hooks out of the agent's settings here."""
+    import difflib
+
+    from relay_cli import connect as connecting
+
+    _linked(folder)
+    changes = []
+    for key in agents:
+        try:
+            changes += connecting.plan_disconnect(folder, key)
+        except connecting.CantConnect as e:
+            _fail(str(e))
+    if not changes:
+        typer.echo("Not connected. Nothing to change.")
+        return
+    for change in changes:
+        if change.after is None:
+            typer.echo(f"\n{change.file}: deleted (only Relay's settings were in it)")
+            continue
+        typer.echo(f"\n{change.file} (changed):")
+        lines = difflib.unified_diff((change.before or "").splitlines(), change.after.splitlines(), lineterm="", n=2)
+        for line in list(lines)[2:]:
+            typer.echo("  " + line)
+    typer.echo("\nThese files are in the project folder, so teammates who use the same agent here are disconnected too.")
+    if not yes and not typer.confirm("Make these changes?"):
+        _fail("Nothing was changed.")
+    for key in dict.fromkeys(agents):
+        try:
+            agent = connecting.disconnect(folder, key)
+        except connecting.CantConnect as e:
+            _fail(str(e))
+        typer.echo(f"{agent.name}: disconnected. Restart it to drop Relay's tools.")
+
+
+@app.command()
 def prompts(turn: str = typer.Argument(None, help="on or off. Leave it out to see which it is."),
             folder: Path = FOLDER) -> None:
     """Share your prompts' text with your team in this project, or not."""

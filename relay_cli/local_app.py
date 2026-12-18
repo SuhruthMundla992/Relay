@@ -36,12 +36,15 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from relay_cli import config, popup
+from pydantic import ValidationError
+
+from relay_cli import config, connect, history, popup
 from relay_cli.api_client import ApiClient, NotLoggedIn, Refused, TooManyTries
 from relay_cli.daemon import SETTINGS_FILE, link_folder, relay_home, run_folder
 from relay_cli.main import DEFAULT_SERVER
 from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
-from relay_core.schemas import ProjectJoined, ResolveConflict, SignInSetup
+from relay_core.schemas import (Moment, ProjectJoined, ProjectSettings, PromptSharing, Recall, ResolveConflict,
+                                RestoreAnswer, RestoreRequest, RestoreScope, SignInSetup)
 
 FOLDERS_FILE = "folders.json"  # in ~/.relay/: which folders this computer has linked
 ACCOUNT_FILE = "account.json"  # in ~/.relay/: who is signed in with Google, and the account's token
@@ -364,6 +367,7 @@ class NewProject(BaseModel):
     your_name: str = Field(max_length=60)
     location: str
     use_existing: bool = False  # True: `location` itself is the project folder
+    agents: list[str] = Field(default=[], max_length=10)  # coding agents to connect (connect.AGENTS keys)
 
 
 class JoinProject(BaseModel):
@@ -372,6 +376,7 @@ class JoinProject(BaseModel):
     location: str
     folder_name: str = ""
     use_existing: bool = False
+    agents: list[str] = Field(default=[], max_length=10)
 
 
 def _existing_folder(place: Path) -> Path:
@@ -385,9 +390,48 @@ def _existing_folder(place: Path) -> Path:
     return place
 
 
+class ConnectAgent(BaseModel):
+    agent: str = Field(max_length=40)
+
+
 class Decision(BaseModel):
     path: str
     choice: str
+
+
+class MomentIn(BaseModel):
+    """A moment, as the page sends it: one of these. A time without a zone is this computer's time."""
+
+    version: int | None = None
+    time: str | None = None  # "2026-12-17T15:00", from the page's date and time box
+    before_prompt: int | None = None
+    before_task: int | None = None
+
+    def moment(self) -> Moment | None:
+        try:
+            return history.moment(self.version, self.time, self.before_prompt, self.before_task)
+        except history.BadMoment as e:
+            raise Problem(str(e)) from None
+
+
+class CopyIn(MomentIn):
+    path: str = ""  # one file only; empty: the whole project
+
+
+class RestoreIn(MomentIn):
+    files: list[str] = Field(default=[], max_length=200)
+    prompt: int | None = None
+    task: int | None = None
+    project: bool = False
+    delete_new: bool = False
+    reason: str = ""
+    preview: bool = True  # True: only see what it would do
+
+
+class AnswerRestore(BaseModel):
+    approve: bool
+    reason: str = ""
+    for_others: bool = False
 
 
 async def _ask(work):
@@ -409,6 +453,20 @@ def _link(folder: Path, project_id: UUID, server: str, token: str) -> None:
         raise Problem(str(e)) from None
 
 
+def _connect_agents(folder: Path, keys: list[str]) -> list[dict]:
+    """Connect each chosen agent. A file that can't be changed doesn't stop the others, or the project."""
+    done = []
+    for key in dict.fromkeys(keys):
+        try:
+            agent = connect.connect(folder, key)
+            done.append({"agent": key, "name": agent.name, "ok": True, "message": agent.note})
+        except connect.CantConnect as e:
+            done.append({"agent": key, "name": key, "ok": False, "message": str(e)})
+        except OSError as e:
+            done.append({"agent": key, "name": key, "ok": False, "message": f"Couldn't write its settings: {e}"})
+    return done
+
+
 def _describe(entry: dict, s: Syncing | None) -> dict:
     folder = Path(entry["folder"])
     held = config.load(folder, HELD_FILE, {})
@@ -425,6 +483,7 @@ def _describe(entry: dict, s: Syncing | None) -> dict:
                    for path, h in sorted(held.items())],
         "unsent": sorted(unsent),
         "log": list(s.log)[::-1] if s else [],  # newest first
+        "agents": connect.connected(folder) if folder.exists() else {},
     }
 
 
@@ -447,8 +506,10 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
     folders = Folders(alert=lambda pid, title, text: show(title, text, _page(pid)))
     picking = asyncio.Lock()  # one folder chooser at a time
     sign_ins: dict[str, dict] = {}  # Google sign-ins started here, by their `state`
-    known: dict = {"me": None, "setup": {}}  # the latest GET /me, and each server's sign-in setup
+    known: dict = {"me": None, "setup": {}, "restores": {}}  # the latest GET /me, each server's sign-in setup,
+    #                                                          and restores waiting for your OK, by project
     seen_asking: set[str] = set()  # join requests already shown as a pop-up
+    seen_restores: set[str] = set()  # restores already shown as a pop-up ("project:number")
 
     def _page(project_id: str | None = None) -> str | None:
         if page_url is None:
@@ -492,7 +553,8 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
 
         return await _ask(call())
 
-    async def finish_join(url: str, joined: ProjectJoined, place: Path, wanted: str | None, use_existing: bool) -> dict:
+    async def finish_join(url: str, joined: ProjectJoined, place: Path, wanted: str | None, use_existing: bool,
+                          agents: list[str]) -> dict:
         """The owner said yes (or there was nobody to ask): make the folder, link it, and start syncing."""
         async def look():
             async with ApiClient(url, joined.device_token, joined.project_id) as api:
@@ -509,8 +571,9 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
             folder.mkdir(parents=True, exist_ok=True)
         _link(folder, joined.project_id, url, joined.device_token)
         _remember({"project_id": pid, "name": info.name, "code": info.code, "folder": str(folder)})
+        connected = _connect_agents(folder, agents)
         folders.start(pid)
-        return {"id": pid, "code": info.code, "folder": str(folder), "name": info.name}
+        return {"id": pid, "code": info.code, "folder": str(folder), "name": info.name, "agents": connected}
 
     async def check_account() -> None:
         """Who's asking to join your projects, and has an owner answered you? Pop-ups for both."""
@@ -554,10 +617,33 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
                     show("Your request to join was declined", f"The owner of the project with code {entry['code']} "
                          "said no. Ask them if that's a mistake.", _page())
 
+    async def check_restores() -> None:
+        """Restores waiting for your OK, in each project: a card on the page, and one pop-up each."""
+        for entry in known_projects():
+            pid = entry["project_id"]
+            login = config.load_token(pid, home=relay_home())
+            if login is None:
+                continue
+            try:
+                async with ApiClient(login[0], login[1], UUID(pid)) as api:
+                    found = await api.restores(waiting_only=True)
+            except (Offline, Refused, config.InsecureServer):
+                continue  # try again next time; a server too old to know restores refuses (404)
+            mine = [r for r in found.restores if r.for_you]
+            known["restores"][pid] = [{"number": r.number, "by": r.requested_by, "what": history.restore_what(r),
+                                       "reason": r.reason} for r in mine]
+            for r in mine:
+                key = f"{pid}:{r.number}"
+                if key not in seen_restores:
+                    seen_restores.add(key)
+                    show(f"{r.requested_by} asks to restore files in {entry['name']}",
+                         f"Restore #{r.number}: {history.restore_what(r)}. It waits for your OK. Open Relay to "
+                         "approve or decline.", _page(pid))
+
     async def _joined_later(url: str, entry: dict, joined: ProjectJoined) -> None:
         try:
             made = await finish_join(url, joined, Path(entry["location"]), entry["folder_name"] or None,
-                                     entry["use_existing"])
+                                     entry["use_existing"], entry.get("agents", []))
         except Problem as e:
             _update_join(entry["request_id"], status="problem", problem=str(e))
             return
@@ -567,10 +653,11 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
 
     async def watch_account() -> None:
         while True:
-            try:
-                await check_account()
-            except Exception:
-                logging.getLogger(__name__).exception("Checking the account failed")
+            for check in (check_account, check_restores):
+                try:
+                    await check()
+                except Exception:
+                    logging.getLogger(__name__).exception("%s failed", check.__name__)
             await asyncio.sleep(check_every)
 
     async def open_relay():
@@ -597,6 +684,7 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.folders = folders
     app.state.check_account = check_account  # for tests: check now instead of waiting
+    app.state.check_restores = check_restores
     app.state.exchange = supabase_access_token  # for tests: they swap in a pretend Supabase
 
     @app.middleware("http")
@@ -626,7 +714,9 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         return {
             "server": await server.describe(),
             "default_location": str(Path.home() / "Relay"),
-            "projects": [_describe(e, folders.syncing.get(e["project_id"])) for e in known_projects()],
+            "agent_choices": [{"key": a.key, "name": a.name, "file": a.file} for a in connect.AGENTS.values()],
+            "projects": [{**_describe(e, folders.syncing.get(e["project_id"])),
+                          "restores": known["restores"].get(e["project_id"], [])} for e in known_projects()],
             "google": None if found is None else found.google,  # None: the server can't be reached yet
             "account": {"email": account["email"], "name": account["name"]} if account else None,
             "asking": [a.model_dump(mode="json") for a in me.asking] if me else [],
@@ -767,8 +857,9 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         _link(folder, made.project_id, url, made.device_token)
         pid = str(made.project_id)
         _remember({"project_id": pid, "name": name, "code": made.code, "folder": str(folder)})
+        connected = _connect_agents(folder, body.agents)
         folders.start(pid)
-        return {"id": pid, "code": made.code, "folder": str(folder)}
+        return {"id": pid, "code": made.code, "folder": str(folder), "agents": connected}
 
     @app.post("/api/join")
     async def join(body: JoinProject):
@@ -789,15 +880,17 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
                     return await api.join(code, your_name)
 
             joined = await _ask(enter())
-            return {**await finish_join(url, joined, place, wanted, body.use_existing), "waiting": False}
+            return {**await finish_join(url, joined, place, wanted, body.use_existing, body.agents), "waiting": False}
 
         answer = await as_account(url, lambda api: api.ask_to_join(code, your_name))
         if answer.status == "joined":  # already a member (another laptop of yours)
-            return {**await finish_join(url, answer.joined, place, wanted, body.use_existing), "waiting": False}
+            return {**await finish_join(url, answer.joined, place, wanted, body.use_existing, body.agents),
+                    "waiting": False}
         others = [j for j in waiting_joins() if j["request_id"] != str(answer.request_id)]
         _save_joins([*others, {
             "request_id": str(answer.request_id), "server_url": url, "code": code.upper(), "your_name": your_name,
             "location": str(place), "folder_name": wanted or "", "use_existing": body.use_existing,
+            "agents": [a for a in dict.fromkeys(body.agents) if a in connect.AGENTS],  # connected once let in
             "asked_at": time.strftime("%Y-%m-%d %H:%M"), "status": "waiting", "problem": None,
         }])
         return {"waiting": True, "request_id": str(answer.request_id)}
@@ -820,6 +913,31 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
             raise Problem(f"{folder} is missing.")
         _open_in_file_manager(folder)
         return {"ok": True}
+
+    @app.post("/api/projects/{project_id}/connect")
+    async def connect_agent(project_id: str, body: ConnectAgent):
+        """Connect a coding agent to a project you're already in."""
+        folder = Path(_find(project_id)["folder"])
+        if not folder.exists():
+            raise Problem(f"{folder} is missing.")
+        [done] = _connect_agents(folder, [body.agent])
+        if not done["ok"]:
+            raise Problem(done["message"])
+        return done
+
+    @app.post("/api/projects/{project_id}/disconnect")
+    async def disconnect_agent(project_id: str, body: ConnectAgent):
+        """Take Relay's MCP server and hooks out of a coding agent's settings in this project's folder."""
+        folder = Path(_find(project_id)["folder"])
+        if not folder.exists():
+            raise Problem(f"{folder} is missing.")
+        try:
+            agent = connect.disconnect(folder, body.agent)
+        except connect.CantConnect as e:
+            raise Problem(str(e)) from None
+        except OSError as e:
+            raise Problem(f"Couldn't change its settings: {e}") from None
+        return {"agent": agent.key, "name": agent.name}
 
     @app.post("/api/projects/{project_id}/remove")
     async def remove(project_id: str):
@@ -853,6 +971,142 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         if s:
             s.note(f"You chose {decided.choice} for {body.path}.")
         return {"choice": decided.choice}
+
+    async def member_call(project_id: str, work):
+        """Ask the server something about one project, with this computer's key for it.
+
+        The panel's routes below are asked only while that project's panel is open,
+        so the page's frequent refresh stays on this computer.
+        """
+        _find(project_id)
+        login = config.load_token(project_id, home=relay_home())
+        if login is None:
+            raise Problem("This computer has no key for that project. Join it again.")
+
+        async def call():
+            async with ApiClient(login[0], login[1], UUID(project_id)) as api:
+                return await work(api)
+
+        return await _ask(call())
+
+    async def as_member(project_id: str, work):
+        """member_call, with the answer as JSON for the page."""
+        return (await member_call(project_id, work)).model_dump(mode="json")
+
+    @app.get("/api/projects/{project_id}/team")
+    async def team(project_id: str):
+        """Who's working in this project right now: agents, what they're doing, and the files they hold."""
+        return await as_member(project_id, lambda api: api.board())
+
+    @app.get("/api/projects/{project_id}/notes")
+    async def notes(project_id: str):
+        """The board: decisions, open work and recent history, the same short list agents get from recall."""
+        return await as_member(project_id, lambda api: api.note_list(Recall()))
+
+    @app.get("/api/projects/{project_id}/notes/{number}")
+    async def note(project_id: str, number: int):
+        """One note in full: its text, answer, source, results, flags."""
+        found = await as_member(project_id, lambda api: api.open_notes([number]))
+        if not found["notes"]:
+            raise Problem(f"There's no note #{number} in this project.")
+        return found["notes"][0]
+
+    # --- The ⋯ menu: Settings (yours), Version control, Owner settings ---
+
+    @app.get("/api/projects/{project_id}/settings")
+    async def project_settings(project_id: str):
+        """The project's settings, its owner, whether you may change them, its members, and your prompt sharing."""
+        async def look(api):
+            now, sharing, info = await api.settings(), await api.prompt_sharing(), await api.info()
+            return {**now.model_dump(mode="json"), "share_prompts": sharing.share,
+                    "members": [m.name for m in info.members], "version": info.version}
+
+        return await member_call(project_id, look)
+
+    @app.post("/api/projects/{project_id}/settings")
+    async def change_project_settings(project_id: str, body: ProjectSettings):
+        """Owner settings: the server refuses anyone else (anyone may, in a project with no owner)."""
+        return await as_member(project_id, lambda api: api.change_settings(body))
+
+    @app.post("/api/projects/{project_id}/prompts")
+    async def share_prompts(project_id: str, body: PromptSharing):
+        return await as_member(project_id, lambda api: api.change_prompt_sharing(body.share))
+
+    @app.get("/api/projects/{project_id}/files")
+    async def project_files(project_id: str):
+        """Every file's path now, for picking one."""
+        found = await member_call(project_id, lambda api: api.files())
+        return {"version": found.version, "paths": sorted(f.path for f in found.files)}
+
+    @app.get("/api/projects/{project_id}/history")
+    async def file_history(project_id: str, path: str):
+        return await as_member(project_id, lambda api: api.file_history(path.strip()))
+
+    @app.get("/api/projects/{project_id}/old")
+    async def old_version(project_id: str, path: str, version: int):
+        """One file's content as of a version, to read in the page."""
+        async def read(api):
+            snap = await api.snapshot(Moment(version=version), path)
+            if not snap.files:
+                raise Problem(f"{path} didn't exist at version {version}.")
+            [old] = snap.files
+            try:
+                data = await history.read_version(api, old)
+            except history.CantCopy as e:
+                raise Problem(str(e)) from None
+            return {"path": path, "version": old.version, "author": old.author, "text": history.as_text(data, 200_000)}
+
+        return await member_call(project_id, read)
+
+    @app.post("/api/projects/{project_id}/copy")
+    async def open_copy(project_id: str, body: CopyIn):
+        """Open a moment as a copy: a separate folder next to the project that never syncs. Then show it."""
+        folder = Path(_find(project_id)["folder"])
+        when = body.moment()
+        if when is None:
+            raise Problem("Choose the moment to copy.")
+        try:
+            snap, written = await member_call(
+                project_id, lambda api: history.open_copy(api, folder, when, path=body.path.strip() or None))
+        except history.CantCopy as e:
+            raise Problem(str(e)) from None
+        try:
+            _open_in_file_manager(written)
+        except OSError:
+            pass  # it's made either way; the page shows where
+        return {"folder": str(written), "files": len(snap.files), "moment": snap.moment, "at_version": snap.at_version}
+
+    @app.get("/api/projects/{project_id}/restores")
+    async def restores(project_id: str):
+        return await as_member(project_id, lambda api: api.restores())
+
+    @app.post("/api/projects/{project_id}/restores")
+    async def ask_restore(project_id: str, body: RestoreIn):
+        """A preview (body.preview), or the request itself."""
+        try:
+            scope = RestoreScope(files=[f.strip() for f in body.files if f.strip()], prompt=body.prompt,
+                                 task=body.task, project=body.project)
+        except ValidationError:
+            raise Problem("Choose what to restore: files, a prompt, a task or the whole project.") from None
+        request = RestoreRequest(scope=scope, moment=body.moment(), delete_new=body.delete_new,
+                                 reason=body.reason.strip()[:500], preview_only=body.preview)
+        found = await as_member(project_id, lambda api: api.ask_restore(request))
+        if not body.preview:
+            await check_restores()
+        return found
+
+    @app.post("/api/projects/{project_id}/restores/{number}/answer")
+    async def answer_restore(project_id: str, number: int, body: AnswerRestore):
+        answer = RestoreAnswer(approve=body.approve, reason=body.reason.strip()[:500], for_others=body.for_others)
+        found = await as_member(project_id, lambda api: api.answer_restore(number, answer))
+        await check_restores()
+        return found
+
+    @app.post("/api/projects/{project_id}/restores/{number}/cancel")
+    async def cancel_restore(project_id: str, number: int):
+        found = await as_member(project_id, lambda api: api.cancel_restore(number))
+        await check_restores()
+        return found
 
     return app
 

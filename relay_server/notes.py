@@ -505,14 +505,21 @@ def _related(note_files: list[str], asked: list[str]) -> bool:
 
 # --- Project settings: the decision mode and the history window ---
 
-async def settings(db: Database, project_id: UUID) -> ProjectSettingsNow:
+async def settings(db: Database, project_id: UUID, member: Member | None = None) -> ProjectSettingsNow:
+    """The settings, who owns the project, and whether `member` may change them."""
     async with db.connection() as conn:
-        row = await conn.fetchrow("SELECT decision_mode, history_days, restore_approval FROM projects WHERE id = $1",
-                                  project_id)
+        row = await conn.fetchrow(
+            """SELECT p.decision_mode, p.history_days, p.restore_approval, p.owner,
+                      (SELECT o.name FROM members o WHERE o.project_id = p.id AND o.account_id = p.owner
+                       ORDER BY o.joined_at LIMIT 1) AS owner_name,
+                      (SELECT m.account_id FROM members m WHERE m.id = $2) AS account
+               FROM projects p WHERE p.id = $1""", project_id, member.id if member else None)
     if row is None:
         raise HTTPException(404, "This project doesn't exist any more.")
     return ProjectSettingsNow(decision_mode=row["decision_mode"], history_days=row["history_days"],
-                              restore_approval=row["restore_approval"])
+                              restore_approval=row["restore_approval"],
+                              owner=row["owner_name"] if row["owner"] is not None else None,
+                              you_can_change=row["owner"] is None or row["owner"] == row["account"])
 
 
 async def change_settings(db: Database, member: Member, body: ProjectSettings) -> ProjectSettingsNow:
@@ -530,7 +537,7 @@ async def change_settings(db: Database, member: Member, body: ProjectSettings) -
                                    history_days = coalesce($3, history_days),
                                    restore_approval = coalesce($4, restore_approval) WHERE id = $1""",
             member.project_id, body.decision_mode, body.history_days, body.restore_approval)
-    return await settings(db, member.project_id)
+    return await settings(db, member.project_id, member)
 
 
 # --- Helpers ---
@@ -719,7 +726,7 @@ async def recall_route(project_id: UUID, body: Recall, request: Request,
 @router.get("/projects/{project_id}/settings")
 async def settings_route(project_id: UUID, request: Request,
                          member: Member = Depends(project_member)) -> ProjectSettingsNow:
-    return await settings(request.app.state.db, project_id)
+    return await settings(request.app.state.db, project_id, member)
 
 
 @router.patch("/projects/{project_id}/settings")

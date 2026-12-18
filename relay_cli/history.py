@@ -125,15 +125,20 @@ def describe_restores(found: RestoreList) -> str:
         return "No restores in this project yet."
     lines = []
     for r in found.restores:
-        what = (f"undo everything {r.moment.removeprefix('before ')} changed" if r.scope in ("prompt", "task")
-                else f"{SCOPES[r.scope].lower()} back to {r.moment}")
-        line = f"#{r.number} {r.status}: {r.requested_by} asked to {what}"
+        line = f"#{r.number} {r.status}: {r.requested_by} asked to {restore_what(r)}"
         if r.status == "waiting":
             line += f" (waiting for {_names([v.name for v in r.votes if v.approve is None])})"
         elif r.status_reason:
             line += f" ({r.status_reason})"
         lines.append(line)
     return "\n".join(lines)
+
+
+def restore_what(r: RestoreState) -> str:
+    """What a restore does, in a few words: "undo everything prompt #52 changed"."""
+    if r.scope in ("prompt", "task"):
+        return f"undo everything {r.moment.removeprefix('before ')} changed"
+    return f"{SCOPES[r.scope].lower()} back to {r.moment}"
 
 
 def _status(state: RestoreState) -> str:

@@ -86,7 +86,7 @@ AGENTS = {a.key: a for a in [
 class Change:
     file: str  # from the project folder, with "/"
     before: str | None  # None: a new file
-    after: str
+    after: str | None  # None: the file is deleted (disconnecting left nothing in it)
 
 
 def entry(agent: AgentSetup) -> dict:
@@ -131,6 +131,58 @@ def connect(folder: Path, key: str) -> AgentSetup:
         path = folder / change.file
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(change.after, "utf-8")
+    return AGENTS[key]
+
+
+def plan_disconnect(folder: Path, key: str) -> list[Change]:
+    """What disconnecting would change: Relay's server entry and this agent's Relay hooks come out,
+    everything else stays. The server entry stays while another connected agent reads the same
+    file (Claude Code and Copilot share .mcp.json). A file left with nothing in it is deleted.
+    Raises CantConnect."""
+    agent = AGENTS.get(key)
+    if agent is None:
+        raise CantConnect(f"Relay doesn't know \"{key}\".")
+    texts: dict[str, str | None] = {}
+
+    def current(name: str) -> str | None:
+        if name not in texts:
+            path = folder / name
+            texts[name] = path.read_text("utf-8") if path.exists() else None
+        return texts[name]
+
+    before = {name: current(name) for name in dict.fromkeys([agent.hooks_file, agent.file])}
+    if current(agent.hooks_file) is not None:
+        texts[agent.hooks_file] = _edit_json(current(agent.hooks_file), agent.hooks_file,
+                                             lambda s: _remove_hooks(s, agent),
+                                             f"Remove the hooks that run `{COMMAND} hook ... --agent {key}` from it.")
+    still_used = any(other.key != key and other.file == agent.file and hook_command(other, "prompt") in
+                     (current(other.hooks_file) or "") for other in AGENTS.values())
+    if current(agent.file) is not None and not still_used:
+        if agent.file.endswith(".toml"):
+            texts[agent.file] = _remove_toml(current(agent.file), agent)
+        else:
+            texts[agent.file] = _edit_json(current(agent.file), agent.file, _remove_server,
+                                           f"Remove the \"{SERVER_NAME}\" entry from its \"mcpServers\".")
+    changes = []
+    for name, was in before.items():
+        after = current(name)
+        if after is not None and was is not None and _same_settings(after, was, name):
+            continue  # nothing of Relay's was in it: don't even re-format someone's file
+        if after is not None and was is not None and _nothing_left(after, name):
+            after = None
+        if after != was:
+            changes.append(Change(name, was, after))
+    return changes
+
+
+def disconnect(folder: Path, key: str) -> AgentSetup:
+    """Take the relay server and Relay's hooks out of that agent's settings in `folder`. Safe to run again."""
+    for change in plan_disconnect(folder, key):
+        path = folder / change.file
+        if change.after is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(change.after, "utf-8")
     return AGENTS[key]
 
 
@@ -229,6 +281,98 @@ def _add_hooks(settings: dict, agent: AgentSetup) -> dict:
             kept.append({"matcher": matcher, "hooks": [handler]} if matcher else {"hooks": [handler]})
             listed[:] = kept
     return settings
+
+
+def _mine(handler, agent: AgentSetup) -> bool:
+    """One of this agent's Relay hooks (not another agent's)."""
+    ours = {hook_command(agent, event) for event in agent.events}
+    return isinstance(handler, dict) and any(str(handler.get(k, "")).strip() in ours
+                                             for k in ("command", "bash", "powershell"))
+
+
+def _remove_hooks(settings: dict, agent: AgentSetup) -> None:
+    """Take out this agent's Relay hooks; keep every other hook, and drop lists left empty."""
+    if agent.style == "antigravity":
+        settings.pop(HOOK_NAME, None)
+        return
+    events = settings.get("hooks")
+    if not isinstance(events, dict):
+        return
+    for name in list(events):
+        listed = events[name]
+        if not isinstance(listed, list):
+            continue
+        kept = []
+        for item in listed:
+            if _mine(item, agent):
+                continue  # Copilot and Cursor: handlers straight in the list
+            if isinstance(item, dict) and isinstance(item.get("hooks"), list):  # Claude Code's groups
+                rest = [h for h in item["hooks"] if not _mine(h, agent)]
+                if not rest:
+                    continue
+                item = {**item, "hooks": rest}
+            kept.append(item)
+        if kept:
+            events[name] = kept
+        else:
+            del events[name]
+    if not events:
+        del settings["hooks"]
+
+
+def _remove_server(settings: dict) -> None:
+    servers = settings.get("mcpServers")
+    if isinstance(servers, dict):
+        servers.pop(SERVER_NAME, None)
+        if not servers:
+            del settings["mcpServers"]
+
+
+def _remove_toml(text: str, agent: AgentSetup) -> str:
+    """The file without its [mcp_servers.relay] table (and any [mcp_servers.relay.*] under it)."""
+    lines = text.splitlines(keepends=True)
+    head = f"[mcp_servers.{SERVER_NAME}]"
+    kept, skipping = [], False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            skipping = stripped == head or stripped.startswith(f"[mcp_servers.{SERVER_NAME}.")
+        if not skipping:
+            kept.append(line)
+    result = "".join(kept).rstrip("\n") + ("\n" if kept else "")
+    try:
+        still = SERVER_NAME in tomllib.loads(result).get("mcp_servers", {})
+    except tomllib.TOMLDecodeError:
+        still = True
+    if still:
+        raise CantConnect(f"Relay couldn't take its server out of {agent.file}, so it wasn't changed. Remove the "
+                          f"\"{SERVER_NAME}\" server from it by hand.")
+    return result
+
+
+def _same_settings(a: str, b: str, name: str) -> bool:
+    if name.endswith(".toml"):
+        return a == b
+    try:
+        return json.loads(a) == json.loads(b)
+    except ValueError:
+        return False
+
+
+def _nothing_left(text: str, name: str) -> bool:
+    """A settings file with nothing in it but empty lists, empty tables and a version number."""
+    if name.endswith(".toml"):
+        return not text.strip()
+
+    def bare(value) -> bool:
+        if isinstance(value, dict):
+            return all(bare(v) for k, v in value.items() if k != "version")
+        return isinstance(value, list) and not value
+
+    try:
+        return bare(json.loads(text))
+    except ValueError:
+        return False
 
 
 def _mcp_toml(text: str | None, agent: AgentSetup) -> str:

@@ -174,10 +174,12 @@ async def test_undoing_someone_elses_work_waits_for_their_ok(w):
     assert (f.path, f.action, f.back_to, f.to_version, f.undoes) == ("app.py", "restore", "content", 1, ["Sam"])
     assert [(v.name, v.approve) for v in asked.votes] == [("Sam", None)] and "until Sam approve" in asked.message
     assert await w.live("app.py") == b"sams change"  # nothing yet
+    assert not asked.for_you and (await history.get(w.db, w.sam, 1)).for_you  # Sam's answer is the one waited for
+    assert [r.for_you for r in (await history.list_restores(w.db, w.sam, waiting_only=True)).restores] == [True]
     with pytest.raises(HTTPException, match="cancel it"):
         await answer(w, w.alex, 1)  # the asker doesn't vote
     done = await answer(w, w.sam, 1)
-    assert done.status == "applied" and await w.live("app.py") == b"one"
+    assert done.status == "applied" and not done.for_you and await w.live("app.py") == b"one"
     assert "approved by Sam" in (await history.file_history(w.db, w.alex, "app.py")).versions[0].summary
     with pytest.raises(HTTPException) as e:
         await answer(w, w.sam, 1)

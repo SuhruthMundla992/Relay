@@ -18,6 +18,10 @@ Relay without the terminal. `relay app` starts a small web server on **this comp
 | Keep mine / Take theirs | Decides a conflict on a paused file, like `relay resolve` |
 | Open | Opens the folder in File Explorer |
 | Remove from Relay | Stops syncing and forgets the project. The folder and its files stay |
+| Working now (in the project panel) | Shows the agents in the project: who, which agent, what it's doing, how long, and the files it holds with their task's plan (once per task). An agent not heard from lately is greyed. `GET /api/projects/{id}/team` asks the server's board with the project's key, only while the panel is open (every 5 s), so the page's 1.5 s refresh never reaches the server |
+| Connect my coding agent (New project and Join forms) | Ticked by default with Claude Code; the last choice is remembered. After the folder is linked, `connect.py` writes each chosen agent's MCP settings file. One that fails doesn't stop the project or the others; the "ready" box lists the results. When joining waits for the owner, the choice is kept in joins.json and applied once let in |
+| Coding agents (in the project panel) | Each agent, with ✓ Connected or a Connect button (`POST /api/projects/{id}/connect`) |
+| Board (in the project panel) | The project's notes, the same short list agents get from `recall`, grouped: Needs you (questions for you, decisions waiting for a person's OK, flagged notes), Open work, Decisions, Facts (confirmed or not), Recently. Click a note to open it in full (text, answer, source, flags, links). `GET /api/projects/{id}/notes` and `/notes/{number}`, asked with the Working now refresh. Read-only for now: acting on notes needs an agent session on the server |
 
 - **Every folder syncs in this one program**, each as its own asyncio task, the way `tests/test_integration.py` runs three folders. When Relay opens, every known project starts syncing.
 - **`~/.relay/folders.json`** lists the projects linked from the app (id, name, code, folder). The token still lives only in `login.json`.
@@ -58,3 +62,20 @@ When the server has Google sign-in on (`GET /sign-in` says so), New project and 
 
 ## Not built yet
 Server settings, sharing the server with other computers from the page (starting the Cloudflare tunnel), a combined version when resolving, `relay login` for the terminal commands.
+
+## The ⋮ menu in a project's panel (Dec 18, 2026)
+The panel's top right has a ⋮ menu (an orange dot on it when a restore waits for your OK):
+
+| Item | What's in it | Who sees it |
+| --- | --- | --- |
+| **Settings** | Syncing on or off; whether your prompts are shared; coding agents, each with Connect or Disconnect; the folder; Remove from Relay | Everyone |
+| **Version control** | Restores (approve, decline with a reason, cancel; the owner can approve for everyone who's away); file history: a dropdown of every file, its versions (View), and **Restore…** on an older version: **Restore for everyone** (preview, a "Why", then ask the team, or "Restore now" when it only undoes your own work) or **Open as a copy** (a folder next to the project that never syncs) | Everyone |
+| **Owner settings** | Who settles decisions, days of history agents see, who approves restores; members and the join code | The owner; everyone in a project with no owner (made without Google sign-in) |
+
+Undoing a whole prompt, task or the project is in the terminal (`relay restore prompt|task|project`) and the agents' `restore` tool, not on this page.
+
+A restore waiting for your OK also shows as a card at the bottom right and a pop-up on the screen, once each (`check_restores`, every few seconds with the account check). The card hides while you're in that project's Version control.
+
+The panel redraws every 1.5 s only when something changed, and never while you're typing in a box inside it (it used to take the cursor away mid-word). What you type is kept in the page's state.
+
+Routes: `GET/POST /api/projects/{id}/settings`, `POST .../prompts`, `GET .../files`, `GET .../history?path=`, `GET .../old?path=&version=`, `POST .../copy`, `GET/POST .../restores`, `POST .../restores/{n}/answer`, `POST .../restores/{n}/cancel`, `POST .../disconnect`. The server's settings now say who owns the project and whether you may change them (`owner`, `you_can_change`); a restore says whether it waits for your answer (`for_you`).

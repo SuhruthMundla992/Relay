@@ -514,6 +514,16 @@ async def test_only_the_owner_changes_settings_when_there_is_one(w):
     await refused(notes.change_settings(w.db, w.sam, ProjectSettings(decision_mode="free")), 403)
     assert (await notes.change_settings(w.db, w.alex, ProjectSettings(decision_mode="free"))).decision_mode == "free"
     assert (await notes.settings(w.db, w.id)).history_days == 7
+    # The settings say who owns it, and whether the member asking may change them (so the app shows owner settings).
+    as_alex, as_sam = await notes.settings(w.db, w.id, w.alex), await notes.settings(w.db, w.id, w.sam)
+    assert (as_alex.owner, as_alex.you_can_change) == ("Alex", True)
+    assert (as_sam.owner, as_sam.you_can_change) == ("Alex", False)
+
+
+@real_db
+async def test_with_no_owner_anyone_may_change_the_settings(w):
+    found = await notes.settings(w.db, w.id, w.sam)
+    assert found.owner is None and found.you_can_change
 
 
 # --- Over HTTP ---
@@ -543,5 +553,6 @@ async def test_notes_over_http(w, http):
     reply = await http.post(f"{base}/sessions/{w.a}/notes/1/flag", json={"reason": "short"}, headers=alex)
     assert reply.status_code == 422
     reply = await http.patch(f"{base}/settings", json={"decision_mode": "strict"}, headers=sam)
-    assert reply.json() == {"decision_mode": "strict", "history_days": 7, "restore_approval": "everyone"}
+    assert reply.json() == {"decision_mode": "strict", "history_days": 7, "restore_approval": "everyone", "owner": None,
+                            "you_can_change": True}
     assert (await http.post(f"{base}/notes/recall", json={})).status_code == 401

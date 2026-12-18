@@ -196,3 +196,93 @@ def test_the_plan_shows_each_file_before_and_after(tmp_path):
     assert set(changes) == {".mcp.json", ".claude/settings.json"}
     assert changes[".mcp.json"].before == "{}" and changes[".claude/settings.json"].before is None
     assert not (tmp_path / ".claude").exists()  # planning writes nothing
+
+
+# --- Disconnecting ---
+
+def files_of(folder):
+    """Every file under the folder, with its text."""
+    return {p.relative_to(folder).as_posix(): p.read_text() for p in folder.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("key", list(connect.AGENTS))
+def test_disconnecting_an_agent_relay_set_up_alone_leaves_no_trace(tmp_path, key):
+    connect.connect(tmp_path, key)
+    connect.disconnect(tmp_path, key)
+    assert files_of(tmp_path) == {}  # every file held only Relay's settings, so it's gone
+    assert not connect.connected(tmp_path)[key]
+
+
+def test_disconnecting_keeps_everything_else_in_the_files(tmp_path):
+    (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": {"github": {"command": "gh-mcp"}}, "other": 1}))
+    (tmp_path / ".claude").mkdir()
+    theirs = {"permissions": {"allow": ["Bash(npm test)"]},
+              "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}
+    (tmp_path / ".claude" / "settings.json").write_text(json.dumps(theirs))
+    connect.connect(tmp_path, "claude-code")
+    connect.disconnect(tmp_path, "claude-code")
+    assert read(tmp_path / ".mcp.json") == {"mcpServers": {"github": {"command": "gh-mcp"}}, "other": 1}
+    assert read(tmp_path / ".claude" / "settings.json") == theirs
+
+
+def test_only_that_agents_hooks_come_out(tmp_path):
+    # Codex and Claude Code use the same hook layout, in different files; Gemini keeps both in one.
+    connect.connect(tmp_path, "claude-code")
+    connect.connect(tmp_path, "gemini")
+    connect.disconnect(tmp_path, "gemini")
+    assert not (tmp_path / ".gemini" / "settings.json").exists()
+    assert connect.connected(tmp_path) == {**{k: False for k in connect.AGENTS}, "claude-code": True}
+
+
+def test_the_shared_mcp_file_keeps_relay_while_another_agent_uses_it(tmp_path):
+    connect.connect(tmp_path, "claude-code")
+    connect.connect(tmp_path, "copilot")  # both read .mcp.json
+    connect.disconnect(tmp_path, "claude-code")
+    assert "relay" in read(tmp_path / ".mcp.json")["mcpServers"]  # Copilot still needs it
+    assert not (tmp_path / ".claude" / "settings.json").exists()
+    assert connect.connected(tmp_path)["copilot"] and not connect.connected(tmp_path)["claude-code"]
+    connect.disconnect(tmp_path, "copilot")
+    assert files_of(tmp_path) == {}
+
+
+def test_codex_loses_only_its_relay_table(tmp_path):
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text('model = "o4"\n\n[mcp_servers.docs]\ncommand = "docs-mcp"\n')
+    connect.connect(tmp_path, "codex")
+    connect.disconnect(tmp_path, "codex")
+    left = tomllib.loads((tmp_path / ".codex" / "config.toml").read_text())
+    assert left == {"model": "o4", "mcp_servers": {"docs": {"command": "docs-mcp"}}}
+
+
+def test_codex_relay_table_written_inline_is_left_with_a_message(tmp_path):
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text('mcp_servers = { relay = { command = "relay" } }\n')
+    with pytest.raises(connect.CantConnect, match="by hand"):
+        connect.disconnect(tmp_path, "codex")
+    assert "relay" in (tmp_path / ".codex" / "config.toml").read_text()
+
+
+def test_disconnecting_what_isnt_connected_changes_nothing(tmp_path):
+    (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": {"github": {"command": "gh-mcp"}}}))
+    assert connect.plan_disconnect(tmp_path, "claude-code") == []
+    connect.disconnect(tmp_path, "claude-code")
+    assert read(tmp_path / ".mcp.json") == {"mcpServers": {"github": {"command": "gh-mcp"}}}
+    with pytest.raises(connect.CantConnect):
+        connect.disconnect(tmp_path, "notepad")
+
+
+def test_a_file_relay_cant_read_is_left_alone_when_disconnecting(tmp_path):
+    connect.connect(tmp_path, "claude-code")
+    (tmp_path / ".claude" / "settings.json").write_text("{ // a comment\n}")
+    with pytest.raises(connect.CantConnect, match="relay hook"):
+        connect.disconnect(tmp_path, "claude-code")
+    assert (tmp_path / ".claude" / "settings.json").read_text() == "{ // a comment\n}"
+    assert "relay" in read(tmp_path / ".mcp.json")["mcpServers"]  # nothing was changed at all
+
+
+def test_the_disconnect_plan_writes_nothing(tmp_path):
+    connect.connect(tmp_path, "cursor")
+    before = files_of(tmp_path)
+    changes = connect.plan_disconnect(tmp_path, "cursor")
+    assert {c.file for c in changes} == {".cursor/mcp.json", ".cursor/hooks.json"}
+    assert all(c.after is None for c in changes) and files_of(tmp_path) == before

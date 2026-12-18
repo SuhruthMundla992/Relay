@@ -33,3 +33,13 @@ Timeouts: the prompt hook 15 seconds (it waits for the briefing; Claude Code's d
 - None of the agents except Claude Code has been tried for real (step F).
 - Windsurf (now part of Devin): its hooks couldn't be found in the current docs.
 - GitHub Copilot CLI's own MCP file isn't documented; VS Code reads `.mcp.json`.
+
+## Disconnecting (Dec 18, 2026)
+`relay disconnect <agent>` (shows the changes and asks first; `--yes` skips) and the Disconnect buttons in the relay app's Settings.
+
+1. That agent's Relay hooks come out; every other hook (and other agents' Relay hooks) stays.
+2. Relay's `relay` server entry comes out, unless another connected agent reads the same file (Claude Code and Copilot share `.mcp.json`).
+3. A file left with nothing in it (only empty lists or a version number) is deleted; a file with nothing of Relay's in it isn't touched, not even re-formatted.
+4. Codex: the `[mcp_servers.relay]` table comes out of `.codex/config.toml`. One written another way (inline) is left alone, with a message to remove it by hand.
+
+The files are in the project folder and sync, so disconnecting also disconnects teammates who use that agent in this project. The page and the command both say so before changing anything.

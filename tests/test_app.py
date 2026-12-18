@@ -6,12 +6,13 @@ The page's buttons are pressed by sending what the page sends. The real-server c
 import socket
 import sys
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from test_commands import server_url  # noqa: F401  (a fixture: the real server in its own thread)
 
-from relay_cli import config, local_app
+from relay_cli import config, connect, local_app
 
 TOKEN = "test-secret"
 
@@ -234,6 +235,132 @@ def test_create_then_join_from_another_computer(server_url, tmp_path, monkeypatc
 
 
 @pytest.mark.real_db
+def test_working_now_shows_agents_their_tasks_and_files(server_url, tmp_path, monkeypatch):  # noqa: F811
+    import asyncio
+    from uuid import UUID
+
+    from relay_cli.api_client import ApiClient
+    from relay_core.schemas import PostNote
+
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    with client() as c:
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path)}).json()
+        nobody = c.get(f"/api/projects/{made['id']}/team")
+        assert nobody.status_code == 200 and nobody.json()["sessions"] == []
+
+        # An agent on this computer, using the project's key the way relay mcp does.
+        url, token = config.load_token(made["id"], home=tmp_path / "home")
+
+        async def agent_at_work():
+            async with ApiClient(url, token, UUID(made["id"])) as api:
+                session = await api.start_session("Claude Code", "Adding the login page")
+                task = await api.post_note(session.session_id, PostNote(
+                    kind="task", title="Login page", body="Add a login form that posts to /auth and shows errors."))
+                await api.claim(session.session_id, ["web/login.html"], task.number)
+                return task.number
+
+        number = asyncio.run(agent_at_work())
+        [agent] = c.get(f"/api/projects/{made['id']}/team").json()["sessions"]
+        assert agent["name"] == "Alex" and agent["agent"] == "Claude Code" and agent["online"]
+        assert agent["doing"] == "Adding the login page"
+        [held] = agent["claims"]
+        assert held["target"] == "web/login.html" and held["task"] == number and "login form" in held["intent"]
+        c.post(f"/api/projects/{made['id']}/stop", json={})
+
+
+@pytest.mark.real_db
+def test_the_board_lists_notes_and_opens_one_in_full(server_url, tmp_path, monkeypatch):  # noqa: F811
+    import asyncio
+    from uuid import UUID
+
+    from relay_cli.api_client import ApiClient
+    from relay_core.schemas import PostNote
+
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    with client() as c:
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path)}).json()
+        empty = c.get(f"/api/projects/{made['id']}/notes").json()
+        assert empty["decisions"] == empty["open"] == empty["history"] == []
+        url, token = config.load_token(made["id"], home=tmp_path / "home")
+
+        async def agent_posts():
+            async with ApiClient(url, token, UUID(made["id"])) as api:
+                session = await api.start_session("Claude Code")
+                asked = await api.post_note(session.session_id, PostNote(
+                    kind="question", title="Which database for tests?", to="Alex"))
+                fact = await api.post_note(session.session_id, PostNote(
+                    kind="fact", title="Uploads stop at 10 MB", body="The server refuses bigger files.",
+                    source="relay_server/storage.py, MAX_UPLOAD", files=["relay_server/storage.py"]))
+                return asked.number, fact.number
+
+        asked, fact = asyncio.run(agent_posts())
+        listed = c.get(f"/api/projects/{made['id']}/notes").json()
+        [question] = [n for n in listed["open"] if n["number"] == asked]
+        assert question["for_me"] and question["to"] == "Alex" and question["status"] == "open"
+        [shown] = [n for n in listed["history"] if n["number"] == fact]
+        assert shown["kind"] == "fact" and shown["confirmed_by"] is None
+
+        full = c.get(f"/api/projects/{made['id']}/notes/{fact}").json()
+        assert full["source"] == "relay_server/storage.py, MAX_UPLOAD"
+        assert full["body"] == "The server refuses bigger files."
+        assert full["line"]["files"] == ["relay_server/storage.py"]
+        missing = c.get(f"/api/projects/{made['id']}/notes/999")
+        assert missing.status_code == 400 and "no note #999" in missing.json()["error"]
+        c.post(f"/api/projects/{made['id']}/stop", json={})
+
+
+@pytest.mark.real_db
+def test_making_a_project_can_connect_your_coding_agents(server_url, tmp_path, monkeypatch):  # noqa: F811
+    import json
+
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    with client() as c:
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path),
+                                             "agents": ["claude-code", "notepad"]})
+        assert made.status_code == 200, made.text
+        made = made.json()
+        # One agent that can't be connected doesn't stop the project or the others.
+        assert [(r["agent"], r["ok"]) for r in made["agents"]] == [("claude-code", True), ("notepad", False)]
+        folder = tmp_path / "demo"
+        assert json.loads((folder / ".mcp.json").read_text())["mcpServers"]["relay"]["args"][-1] == "Claude Code"
+        [shown] = c.get("/api/state").json()["projects"]
+        assert shown["agents"]["claude-code"] and not shown["agents"]["cursor"]
+
+        # Connecting another one later, from the project's panel.
+        later = c.post(f"/api/projects/{made['id']}/connect", json={"agent": "cursor"})
+        assert later.status_code == 200 and later.json()["name"] == "Cursor"
+        assert c.get("/api/state").json()["projects"][0]["agents"]["cursor"]
+        bad = c.post(f"/api/projects/{made['id']}/connect", json={"agent": "notepad"})
+        assert bad.status_code == 400 and "can't connect" in bad.json()["error"]
+        c.post(f"/api/projects/{made['id']}/stop", json={})
+
+
+def test_the_page_is_told_which_agents_can_be_connected():
+    with client() as c:
+        choices = c.get("/api/state").json()["agent_choices"]
+    assert [a["key"] for a in choices] == list(connect.AGENTS)  # step D's list: claude-code, codex, gemini, ...
+    assert {"claude-code", "cursor", "codex", "antigravity"} <= {a["key"] for a in choices}
+
+
+def test_the_board_for_a_project_this_computer_doesnt_know_is_refused():
+    with client() as c:
+        r = c.get("/api/projects/00000000-0000-0000-0000-000000000000/notes")
+    assert r.status_code == 400 and "doesn't know" in r.json()["error"]
+
+
+def test_working_now_for_a_project_this_computer_doesnt_know_is_refused():
+    with client() as c:
+        r = c.get("/api/projects/00000000-0000-0000-0000-000000000000/team")
+    assert r.status_code == 400 and "doesn't know" in r.json()["error"]
+
+
+def test_working_now_needs_the_secret():
+    with client() as c:
+        r = c.get("/api/projects/00000000-0000-0000-0000-000000000000/team", headers={"X-Relay-Token": ""})
+    assert r.status_code == 403
+
+
+@pytest.mark.real_db
 def test_a_folder_you_already_have_becomes_the_project(server_url, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setenv("RELAY_SERVER", server_url)
     mine = tmp_path / "Somewhere" / "my code"
@@ -437,3 +564,118 @@ def test_signing_in_needs_a_server_with_google():
 def _run(c, work):
     """Run a coroutine on the app's own event loop (where its syncing tasks live)."""
     return c.portal.call(lambda: work)
+
+
+# --- The ⋮ menu: Settings, Owner settings, Version control ---
+
+def test_disconnecting_a_coding_agent_from_settings(tmp_path):
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    config.save(tmp_path / "home", local_app.FOLDERS_FILE, {"projects": [
+        {"project_id": "p1", "name": "shop", "code": "ABC123", "folder": str(folder)}]})
+    connect.connect(folder, "claude-code")
+    with client() as c:
+        assert c.get("/api/state").json()["projects"][0]["agents"]["claude-code"]
+        done = c.post("/api/projects/p1/disconnect", json={"agent": "claude-code"})
+        assert done.status_code == 200 and done.json() == {"agent": "claude-code", "name": "Claude Code"}
+        assert not c.get("/api/state").json()["projects"][0]["agents"]["claude-code"]
+        assert not (folder / ".mcp.json").exists()
+        bad = c.post("/api/projects/p1/disconnect", json={"agent": "notepad"})
+        assert bad.status_code == 400 and "doesn't know" in bad.json()["error"]
+        assert c.post("/api/projects/nope/disconnect", json={"agent": "cursor"}).status_code == 400
+
+@pytest.mark.real_db
+def test_settings_and_owner_settings(server_url, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    with client() as c:
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path)}).json()
+        base = f"/api/projects/{made['id']}"
+        now = c.get(f"{base}/settings").json()
+        # Made with a plain code: no owner, so anyone may change these (the menu shows Owner settings to all).
+        assert now["owner"] is None and now["you_can_change"] and now["members"] == ["Alex"]
+        assert now["share_prompts"] and now["restore_approval"] == "everyone" and now["history_days"] == 7
+
+        changed = c.post(f"{base}/settings", json={"restore_approval": "affected", "history_days": 14}).json()
+        assert changed["restore_approval"] == "affected" and changed["history_days"] == 14
+        assert c.post(f"{base}/settings", json={"decision_mode": "anything"}).status_code == 422
+
+        assert c.post(f"{base}/prompts", json={"share": False}).json() == {"share": False}
+        assert c.get(f"{base}/settings").json()["share_prompts"] is False
+        c.post(f"{base}/stop", json={})
+
+
+@pytest.mark.real_db
+def test_version_control_history_copies_and_restores(server_url, tmp_path, monkeypatch):  # noqa: F811
+    import asyncio
+    import uuid as uuidlib
+    from uuid import UUID
+
+    from relay_cli.api_client import ApiClient
+    from relay_core.hashing import hash_bytes
+    from relay_core.schemas import Moment, PublishChange, RestoreRequest, RestoreScope
+
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    opened = []
+    monkeypatch.setattr(local_app, "_open_in_file_manager", opened.append)
+    popups = []
+    with client(popups=popups) as c:
+        made = c.post("/api/projects", json={"name": "shop", "your_name": "Alex", "location": str(tmp_path)}).json()
+        base, pid = f"/api/projects/{made['id']}", UUID(made["id"])
+        c.post(f"{base}/stop", json={})  # this test writes through the server, not the folder
+        url, alex_token = config.load_token(made["id"], home=tmp_path / "home")
+
+        def write(data, base_version):
+            return PublishChange(request_id=uuidlib.uuid4(), path="app.py", kind="write", base_version=base_version,
+                                 content=data, content_hash=hash_bytes(data))
+
+        async def history_happens():
+            async with ApiClient(url) as anyone:
+                sam = await anyone.join(made["code"], "Sam")
+            async with ApiClient(url, alex_token, pid) as alex, ApiClient(url, sam.device_token, pid) as as_sam:
+                await alex.publish(write(b"one\n", None))      # v1, Alex
+                await as_sam.publish(write(b"two\n", 1))       # v2, Sam
+                await alex.publish(write(b"three\n", 2))       # v3, Alex
+                # Sam asks to go back to version 2: it undoes Alex's work, so it waits for Alex.
+                await as_sam.ask_restore(RestoreRequest(scope=RestoreScope(files=["app.py"]), moment=Moment(version=2),
+                                                        reason="three broke checkout"))
+            return sam.device_token
+
+        sam_token = asyncio.run(history_happens())
+
+        assert c.get(f"{base}/files").json() == {"version": 3, "paths": ["app.py"]}
+        versions = c.get(f"{base}/history", params={"path": "app.py"}).json()["versions"]
+        assert [(v["version"], v["author"]) for v in versions] == [(3, "Alex"), (2, "Sam"), (1, "Alex")]
+        old = c.get(f"{base}/old", params={"path": "app.py", "version": 1}).json()
+        assert old["text"] == "one\n" and old["author"] == "Alex"
+
+        # Open as a copy: next to the project, never inside it, and shown in the file manager.
+        copied = c.post(f"{base}/copy", json={"version": 1}).json()
+        folder = Path(copied["folder"])
+        assert (folder / "app.py").read_bytes() == b"one\n" and opened == [folder]
+        assert not folder.is_relative_to(Path(made["folder"]))
+        assert "Choose the moment" in c.post(f"{base}/copy", json={}).json()["error"]
+
+        # Sam's restore waits for Alex: a card and one pop-up.
+        _run(c, c.app.state.check_restores())
+        [project] = c.get("/api/state").json()["projects"]
+        [waiting] = project["restores"]
+        assert waiting["number"] == 1 and waiting["by"] == "Sam" and "back to version 2" in waiting["what"]
+        assert len(popups) == 1 and "Sam asks to restore" in popups[0][0]
+        _run(c, c.app.state.check_restores())
+        assert len(popups) == 1  # once per restore
+        [listed] = c.get(f"{base}/restores").json()["restores"]
+        assert listed["for_you"] and listed["reason"] == "three broke checkout"
+
+        done = c.post(f"{base}/restores/1/answer", json={"approve": True}).json()
+        assert done["status"] == "applied"
+        assert c.get("/api/state").json()["projects"][0]["restores"] == []  # checked again after answering
+
+        # Alex's own request: a preview first, stored only when asked; then called off.
+        preview = c.post(f"{base}/restores", json={"files": ["app.py"], "version": 1, "preview": True}).json()
+        assert preview["status"] == "preview" and preview["number"] is None and preview["files"][0]["undoes"] == ["Sam"]
+        asked = c.post(f"{base}/restores", json={"files": ["app.py"], "version": 1, "preview": False,
+                                                 "reason": "back to the start"}).json()
+        assert asked["status"] == "waiting" and asked["number"] == 2
+        assert c.post(f"{base}/restores/2/cancel", json={}).json()["status"] == "cancelled"
+        assert "Choose what to restore" in c.post(f"{base}/restores", json={"version": 1}).json()["error"]
+        assert sam_token  # Sam's laptop is separate: its key never touched this computer's login.json
