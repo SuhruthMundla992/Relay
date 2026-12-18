@@ -588,6 +588,58 @@ def test_finding_the_session(tmp_path, monkeypatch):
     assert hooks.find_session(root, "Claude Code", me=50) is None
 
 
+def test_the_prompt_hook_waits_for_a_relay_mcp_that_is_starting(tmp_path, monkeypatch):
+    root = project(tmp_path)
+    monkeypatch.setattr(hooks, "process_info", TREE.get)
+    monkeypatch.setattr("relay_cli.config._pid_alive", lambda pid: pid != 666)
+    session = uuid.uuid4()
+    starting = {"pid": 60, "agent": "Claude Code", "agent_pid": 20, "starting": time.time()}
+    hooks._save(root, "mcp-60.json", starting)
+
+    def started():  # relay mcp gets its session a moment later
+        time.sleep(0.4)
+        hooks._save(root, "mcp-60.json", {**starting, "session_id": str(session)})
+
+    threading.Thread(target=started).start()
+    began = time.monotonic()
+    assert hooks.find_session(root, "Claude Code", me=50, wait=3) == session
+    assert 0.3 < time.monotonic() - began < 2
+
+
+def test_no_waiting_without_a_relay_mcp_starting_for_this_window(tmp_path, monkeypatch):
+    root = project(tmp_path)
+    monkeypatch.setattr(hooks, "process_info", TREE.get)
+    monkeypatch.setattr("relay_cli.config._pid_alive", lambda pid: pid != 666)
+
+    def took(**note):
+        hooks._save(root, "mcp-60.json", {"pid": 60, "agent": "Claude Code", "agent_pid": 20,
+                                          "starting": time.time(), **note})
+        began = time.monotonic()
+        assert hooks.find_session(root, "Claude Code", me=50, wait=3) is None
+        return time.monotonic() - began
+
+    assert took(starting=time.time() - hooks.STARTING_MAX - 1) < 0.5  # stuck or gave up: not waited on
+    assert took(agent_pid=21) < 0.5  # another window's relay mcp
+    assert took(agent="Cursor") < 0.5  # another agent's
+    assert took(pid=666) < 0.5 and not (root / ".relay" / "mcp-666.json").exists()  # it crashed
+    (root / ".relay" / "mcp-60.json").unlink(missing_ok=True)
+    began = time.monotonic()
+    assert hooks.find_session(root, "Claude Code", me=50, wait=3) is None  # no relay mcp at all
+    assert time.monotonic() - began < 0.5
+    assert 2.5 < took() < 4  # one that never finishes starting: waited on, but only so long
+
+
+def test_relay_mcp_says_it_is_starting_before_anything_slow(tmp_path, monkeypatch):
+    root = project(tmp_path)
+    monkeypatch.setattr(hooks, "agent_process", lambda *a, **k: 20)
+    hooks.note_starting(["--folder", str(root), "--agent", "Codex"])
+    note = json.loads((root / ".relay" / f"mcp-{os.getpid()}.json").read_text())
+    assert note["agent"] == "Codex" and note["agent_pid"] == 20 and "session_id" not in note
+    assert time.time() - note["starting"] < 5
+    hooks.note_starting(["--folder=" + str(tmp_path / "not-a-project")])  # not linked: nothing, no error
+    hooks.note_starting(["--folder"])  # odd arguments: no error
+
+
 def test_relay_mcp_leaves_and_removes_its_note(tmp_path):
     from test_mcp_server import FakeApi
 
