@@ -11,12 +11,20 @@ No score. Each thing a teammate did is sorted by fixed rules:
 - relevant: anything about the agent's files (claimed, recently edited, or named in the
   prompt): teammates' claims and recent prompts there, and notes about them however old
   (a result from weeks ago still matters when you're about to change that file);
-- other (prompt briefings only): one short line per teammate working elsewhere.
+- other (prompt briefings only): one short line per teammate at work, saying what they're
+  doing and which files they changed in the last 2 hours;
+- new (prompt briefings only): every other note teammates posted or changed within the
+  project's history window (7 days by default), whatever files it's about.
+The last two were the user's choice (Dec 18): each prompt brings everything new in the
+shared context, not only what touches the agent's files, and moving to a file (a claim or
+the first edit of it in a turn) brings what's known about that file.
 
-Nothing always or relevant: the briefing is empty, and the agent sees nothing. Each
-thing is shown once per session (briefing_seen); a note that changes counts as new.
-The text is capped (about 500 tokens); "other" lines go first, then the oldest relevant
-ones. It's framed as information, never instructions: teammates' words are quoted.
+Nothing new in any group: the briefing is empty, and the agent sees nothing. Each thing
+is shown once per session (briefing_seen); a note that changes counts as new, and so
+does a teammate's line when their task or their changed files change.
+The text is capped (about 750 tokens; raised from 500 on Dec 18, since each prompt now brings everything new). When it's full, what's cut is said in one line
+with how to get it (recall), and comes next time: new notes are cut first, then teammates'
+lines, then the oldest relevant ones. It's framed as information, never instructions: teammates' words are quoted.
 """
 
 from __future__ import annotations
@@ -31,9 +39,10 @@ from relay_core.schemas import STRUCTURE
 from relay_server import claims, notes, sessions
 from relay_server.auth import Member
 
-CAP = 2000  # characters, about 500 tokens (a token is roughly 4 characters)
+CAP = 3000  # characters, about 750 tokens (a token is roughly 4 characters)
 QUOTE = 150  # characters of a teammate's prompt
 LINE = 240  # characters of any one line
+FILES_MAX = 4  # changed files named on a teammate's line; the rest are counted
 DECISIONS_MAX = 8  # decisions per briefing; the rest come next time (or by recall)
 RECENT = timedelta(hours=2)  # teammates' prompts, and the agent's own edits, that still count as current
 NOTE_KINDS = ("task", "question", "idea", "fact", "result")  # decisions are "always"
@@ -56,6 +65,7 @@ async def for_prompt(conn, member: Member, session_id: UUID, prompt: str | None)
     items = await _always(conn, member, session_id)
     items += await _relevant(conn, member, session_id, files)
     items += await _others(conn, member, session_id)
+    items += await _new(conn, member, session_id)
     now = datetime.now(timezone.utc)
     head = f"[Relay {now:%H:%M} UTC] {FRAME}"
     foot = "Details: get_board() and recall(). Newer briefings replace older ones."
@@ -209,15 +219,56 @@ async def _relevant(conn, member: Member, session_id: UUID, files: list[str], ne
 
 
 async def _others(conn, member: Member, session_id: UUID) -> list[Item]:
-    """One short line per teammate working elsewhere (prompt briefings only)."""
+    """One short line per teammate at work (prompt briefings only): their task, and the files
+    their agent changed in the last 2 hours, newest first. A teammate with neither is left out."""
     items = []
     for r in await conn.fetch(
-            """SELECT s.id, s.doing, s.agent, s.started_at, m.name FROM sessions s JOIN members m ON m.id = s.member_id
+            """SELECT s.id, s.doing, s.agent, s.started_at, m.name,
+                      (SELECT array_agg(f ORDER BY last DESC) FROM (
+                           SELECT l.to_file AS f, max(p.created_at) AS last
+                           FROM prompt_links l JOIN prompts p ON p.id = l.prompt_id
+                           WHERE p.session_id = s.id AND l.kind = 'edited' AND p.created_at > now() - $4::interval
+                           GROUP BY l.to_file) x) AS files
+               FROM sessions s JOIN members m ON m.id = s.member_id
                WHERE s.project_id = $1 AND s.id <> $2 AND s.ended_at IS NULL
-                 AND s.last_seen > now() - $3::interval AND s.doing <> ''""",
-            member.project_id, session_id, sessions.OFFLINE_AFTER):
-        items.append(Item(f"session:{r['id']}:{_short(r['doing'], 60)}", "other",
-                          f"{r['name']} ({r['agent']}): {r['doing']}", r["started_at"]))
+                 AND s.last_seen > now() - $3::interval""",
+            member.project_id, session_id, sessions.OFFLINE_AFTER, RECENT):
+        files = list(r["files"] or [])
+        if not r["doing"] and not files:
+            continue
+        line = f"{r['name']} ({r['agent']}): {r['doing'] or 'no task set'}"
+        if files:
+            more = len(files) - FILES_MAX
+            line += "; changed " + ", ".join(files[:FILES_MAX]) + (f" and {more} more" if more > 0 else "")
+        key = f"session:{r['id']}:{_short(r['doing'], 60)}:{','.join(sorted(files))}"
+        items.append(Item(key, "other", line, r["started_at"]))
+    return items
+
+
+async def _new(conn, member: Member, session_id: UUID) -> list[Item]:
+    """Every other note teammates posted or changed within the project's history window
+    (prompt briefings only). Decisions are "always". The key differs from the note's own, so
+    a note seen here is still shown when the agent moves to its file; a note that's already
+    "relevant" (seen or not) isn't repeated here."""
+    items = []
+    for r in await conn.fetch(
+            f"""SELECT n.id, n.number, n.kind, n.status, n.title, n.updated_at, n.source, a.name AS author,
+                       cm.name AS confirmed, t.name AS taken,
+                       (SELECT array_agg(l.to_file) FROM note_links l WHERE l.note_id = n.id AND l.kind = 'about')
+                         AS files
+                FROM notes n JOIN members a ON a.id = n.author JOIN projects pr ON pr.id = n.project_id
+                LEFT JOIN members cm ON cm.id = n.confirmed_by LEFT JOIN members t ON t.id = n.taken_by
+                WHERE n.project_id = $1 AND n.kind = ANY($2::text[]) AND n.hidden_at IS NULL
+                  AND n.replaced_by IS NULL AND n.status NOT IN {notes.TIDIED} AND n.status <> 'rejected'
+                  AND n.session_id IS DISTINCT FROM $3
+                  AND n.updated_at > now() - make_interval(days => pr.history_days)
+                ORDER BY n.updated_at DESC""", member.project_id, list(NOTE_KINDS), session_id):
+        line = _note_line(r)
+        files = list(r["files"] or [])
+        if files:
+            more = len(files) - FILES_MAX
+            line += " (about " + ", ".join(files[:FILES_MAX]) + (f" and {more} more" if more > 0 else "") + ")"
+        items.append(Item("new:" + _note_key(r), "new", line, r["updated_at"]))
     return items
 
 
@@ -227,16 +278,18 @@ async def _render(conn, session_id: UUID, items: list[Item], head: str, foot: st
     seen = {r["item"] for r in await conn.fetch(
         "SELECT item FROM briefing_seen WHERE session_id = $1 AND item = ANY($2::text[])",
         session_id, [i.key for i in items])}
+    detailed = {"new:" + i.key for i in items if i.group == "relevant"}
     fresh, keys = [], set()
     for item in items:
-        if item.key not in seen and item.key not in keys:
+        if item.key not in seen and item.key not in keys and item.key not in detailed:
             fresh.append(item)
             keys.add(item.key)
     always = sorted((i for i in fresh if i.group == "always"), key=lambda i: i.when, reverse=True)
     relevant = sorted((i for i in fresh if i.group == "relevant"), key=lambda i: i.when, reverse=True)
     other = [i for i in fresh if i.group == "other"]
-    if not always and not relevant:
-        return ""  # nothing that matters: silence, and nothing is marked seen
+    new = sorted((i for i in fresh if i.group == "new"), key=lambda i: i.when, reverse=True)
+    if not (always or relevant or other or new):
+        return ""  # nothing new: silence, and nothing is marked seen
 
     decisions = [i for i in always if i.key.startswith("note:") and i.line.startswith("Decision")]
     later = decisions[DECISIONS_MAX:]  # not shown, so not seen: they come next time
@@ -245,20 +298,22 @@ async def _render(conn, session_id: UUID, items: list[Item], head: str, foot: st
     if later:
         lines.append(f"- {len(later)} more decisions: recall(kinds=[\"decision\"]).")
     size = sum(len(x) + 1 for x in lines) + len(foot)
-    left_out = 0
-    for item in relevant + other:  # relevant first, newest first; "other" is cut before any relevant line
-        if item.group == "other" and left_out:
-            break  # relevant lines didn't all fit: no room for other work
+    left_out = {"relevant": 0, "other": 0, "new": 0}
+    for item in relevant + other + new:  # in order of importance: the first to not fit are the last ones
         line = "- " + _short(item.line, LINE)
-        if size + len(line) + 1 > CAP - 80:  # room left for the "N more" line
-            left_out += item.group == "relevant"
+        if any(left_out.values()) or size + len(line) + 1 > CAP - 160:  # room for the "N more" lines
+            left_out[item.group] += 1
             continue
         lines.append(line)
         shown.append(item)
         size += len(line) + 1
-    if left_out:
+    if left_out["relevant"]:
         about = ", ".join(files[:3]) or "these files"
-        lines.append(f"- {left_out} more about {about}: recall(files=[...]).")
+        lines.append(f"- {left_out['relevant']} more about {about}: recall(files=[...]).")
+    if left_out["other"]:
+        lines.append(f"- {left_out['other']} more teammates at work: get_board().")
+    if left_out["new"]:
+        lines.append(f"- {left_out['new']} more new notes: recall().")
     if foot:
         lines.append(foot)
     await conn.execute(

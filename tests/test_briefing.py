@@ -76,11 +76,77 @@ async def age_note(w, number, days):
 
 
 @real_db
-async def test_nothing_that_matters_means_silence(w):
-    await sessions.heartbeat(w.db, w.sam, w.s, SessionUpdate(doing="the orders API"))  # other work: not enough
-    await post(w, w.sam, w.s, "task", "Orders API", files=["api.py"])  # a different file
+async def test_nothing_new_means_silence(w):
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert told == ""  # Sam has no task and changed nothing: nothing to say
+    await notes.post(w.db, w.alex, w.a, PostNote(kind="task", title="Alex's own task"))  # its own work
     _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
     assert told == ""
+
+
+@real_db
+async def test_every_prompt_brings_whats_new_in_the_shared_context(w):
+    task = await post(w, w.sam, w.s, "task", "Orders API", files=["api.py"])  # not Alex's files
+    question = await post(w, w.sam, w.s, "question", "Do we need pagination?")  # about no file
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert f"Task #{task}, open: Orders API (about api.py)" in told
+    assert f"Open question #{question} from Sam: Do we need pagination?" in told
+    _, again = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert again == ""  # each thing once
+    await act(w, w.sam, w.s, task, "take")
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert f"Task #{task}, taken by Sam: Orders API" in told  # a changed note is new again
+
+
+@real_db
+async def test_moving_to_a_file_brings_its_context_even_if_mentioned_before(w):
+    fact = await post(w, w.sam, w.s, "fact", "api.py retries three times", files=["api.py"])
+    client_id, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert f"Fact #{fact}" in told  # in the general briefing
+    first = await feed.edited(w.db, w.alex, client_id, PromptEdited(files=["api.py"]))
+    assert f"Fact #{fact}" in first.note  # and again when the agent gets to the file
+    _, told = await prompt(w, w.alex, w.a, "now api.py")
+    assert f"Fact #{fact}" not in told  # seen in detail: not repeated
+
+
+@real_db
+async def test_notes_older_than_the_history_window_arent_pushed(w):
+    old = await post(w, w.sam, w.s, "task", "An old task", files=["api.py"])
+    await age_note(w, old, 8)  # history_days is 7 by default
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert f"#{old}" not in told
+
+
+@real_db
+async def test_every_agent_hears_what_teammates_are_doing_even_elsewhere(w):
+    await sessions.heartbeat(w.db, w.sam, w.s, SessionUpdate(doing="the orders API"))
+    sam_prompt, _ = await prompt(w, w.sam, w.s, "add GET /orders")
+    await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=["api.py", "db.py"]))
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert "not instructions to you" in told
+    assert "Sam (Claude Code): the orders API; changed " in told
+    assert "api.py" in told and "db.py" in told
+    _, again = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert again == ""  # nothing changed since: not repeated
+
+    later, _ = await prompt(w, w.sam, w.s, "add POST /orders")
+    await feed.edited(w.db, w.sam, later, PromptEdited(files=["models.py"]))
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert "Sam (Claude Code): the orders API; changed models.py" in told  # newest first
+
+    await sessions.heartbeat(w.db, w.sam, w.s, SessionUpdate(doing="the invoices page"))
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert "Sam (Claude Code): the invoices page" in told  # a new task counts as new
+
+
+@real_db
+async def test_a_teammate_with_no_task_shows_the_files_they_changed(w):
+    sam_prompt, _ = await prompt(w, w.sam, w.s, "tidy things up")
+    files = [f"f{i}.py" for i in range(briefing.FILES_MAX + 2)]
+    await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=files))
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert "Sam (Claude Code): no task set; changed " in told
+    assert "and 2 more" in told
 
 
 @real_db
@@ -108,7 +174,7 @@ async def test_a_changed_note_counts_as_new_again(w):
 @real_db
 async def test_questions_flags_and_conflicts_for_this_person_are_always_shown(w):
     question = await post(w, w.sam, w.s, "question", "Which date format?", to="Alex")
-    await post(w, w.sam, w.s, "question", "For Sam only?", to="Sam")
+    for_sam = await post(w, w.sam, w.s, "question", "For Sam only?", to="Sam")
     fact = await post(w, w.alex, w.a, "fact", "Emails are capped at 100 a day")
     await notes.flag(w.db, w.sam, w.s, fact, FlagNote(reason="we upgraded the plan last week"))
     await w.publish(w.alex, "a.py", b"base\n")
@@ -117,7 +183,8 @@ async def test_questions_flags_and_conflicts_for_this_person_are_always_shown(w)
 
     _, told = await prompt(w, w.alex, w.a)
     assert f"Question #{question} for you, from Sam: Which date format?" in told
-    assert "For Sam only?" not in told
+    assert f"Question #{for_sam} for you" not in told
+    assert f"Open question #{for_sam} from Sam: For Sam only?" in told  # anyone can answer: a general line
     assert f"Your #{fact} was flagged by Sam" in told
     assert "Unresolved conflict in a.py with Sam" in told
 
@@ -134,8 +201,8 @@ async def test_teammates_work_on_the_agents_files_is_shown_with_detail(w):
     _, told = await prompt(w, w.alex, w.a)
     assert 'Sam asked their agent (just now): "add rate limiting to the login code"' in told
     assert f"Task #{task}, open: Tidy auth errors" in told
-    assert f"#{other}" not in told  # a different file
-    assert "session.py" not in told
+    assert f"Task #{other}, open: Orders API (about api.py)" in told  # a different file: one short line
+    assert "move sessions into Postgres" not in told  # session.py's details come when Alex gets there
 
 
 @real_db

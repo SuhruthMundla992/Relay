@@ -215,7 +215,12 @@ If the server can't be reached, the hook prints nothing and exits at once (the a
    - **the first edit of each file in a turn** gets the same kind of note through the "after edit" hook (Claude Code, Codex, Gemini CLI, Copilot). Can't be skipped, but the model reads it just after that first edit, so it can fix things straight away. Later edits of the same file in that turn get nothing.
    - Kept in reserve: refusing the first edit of a file, with the note as the reason, for a true "before". Costs one repeated edit, so only if testing shows agents often get that first edit wrong.
 
-**Change to the briefing:** it doesn't only carry what's *new*. It also includes **older context that matters for this prompt** (for the agent's claimed and recently edited files, and files the prompt names): a teammate's result from weeks ago is shown if it's about those files. Each item is shown once per session, so it isn't repeated.
+**Changed Dec 18 (the user's choice): each prompt brings everything new in the shared context, then each file brings its own.** The user's point: agents touch many files, so a prompt briefing filtered to the files the agent is *about* to work on misses most of what's going on. So:
+1. **On each prompt:** everything new since this agent's last briefing, whatever files it's about: teammates' notes (tasks, questions, ideas, facts, results) from the project's history window (7 days by default), one short line each, and one line per teammate at work saying what they're doing and which files they changed in the last 2 hours. Nothing new: nothing printed.
+2. **When it moves to a file** (claims it, or edits it for the first time in a turn): everything known about that file, in detail, even if a note about it was already a one-line mention in the general briefing.
+3. The cap is about 750 tokens (raised from 500 at the user's request). When it's hit, new notes are cut first, then teammates' lines, then file details; a line says how many were left out and how to get them, and they come next time.
+
+**Also in the briefing:** it doesn't only carry what's *new*. It also includes **older context that matters for this prompt** (for the agent's claimed and recently edited files, and files the prompt names): a teammate's result from weeks ago is shown if it's about those files. Each item is shown once per session, so it isn't repeated.
 
 **Limits:** Relay can put the context in front of the model, not make it act on it. And without notes on the same files, related work in *different* files (login.py and auth.py) only shows as a one-line mention until topics and search by meaning exist (steps 3 and 7).
 
