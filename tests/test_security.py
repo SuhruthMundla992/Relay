@@ -5,11 +5,15 @@ The database tests run with: pytest --db
 """
 
 import secrets
+import uuid
 
 import asyncpg
 import pytest
+from fastapi.routing import APIRoute, APIWebSocketRoute
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
+from relay_server import hub
 from relay_server import main as server_main
 from relay_server.config import Settings
 
@@ -31,6 +35,37 @@ def test_the_role_setting_takes_only_a_plain_name():
     for bad in ("relay_app; DROP TABLE x", "Relay", "a b"):
         with pytest.raises(ValueError):
             Settings(_env_file=None, DATABASE_URL=good, RELAY_DB_ROLE=bad)
+
+
+def test_dev_mode_only_runs_on_this_computer():
+    """Dev mode lets anyone with a project code join without an account: never on a hosted server."""
+    good = "postgresql://u:p@localhost:5432/db"
+    for here in ("127.0.0.1", "localhost", "::1"):
+        assert Settings(_env_file=None, DATABASE_URL=good, RELAY_DEV_MODE=True, RELAY_HOST=here).dev_mode
+    with pytest.raises(ValueError, match="dev mode"):
+        Settings(_env_file=None, DATABASE_URL=good, RELAY_DEV_MODE=True, RELAY_HOST="0.0.0.0")
+    hosted = Settings(_env_file=None, DATABASE_URL=good, RELAY_DEV_MODE=False, RELAY_HOST="0.0.0.0")
+    assert hosted.host == "0.0.0.0" and not hosted.dev_mode
+
+
+# Routes that aren't about one project, each checked by hand: a new one must be added here on purpose.
+NOT_ABOUT_ONE_PROJECT = {
+    "/health",                                  # says nothing about any project
+    "/projects", "/join",                       # dev mode only (refused on a hosted server)
+    "/sign-in", "/sign-out", "/me",             # the signed-in account itself
+    "/account/projects", "/account/join",       # need a signed-in account
+    "/account/join/{request_id}",               # only the account that asked (WHERE account_id)
+    "/account/requests/{request_id}",           # only the project's owner
+}
+# Something to put in each part of a route's address. The project is filled in separately.
+PLACEHOLDERS = {"session_id": str(uuid.uuid4()), "conflict_id": str(uuid.uuid4()), "client_id": str(uuid.uuid4()),
+                "number": "1", "content_hash": "0" * 64}
+
+
+def _every_route(routes):
+    for route in routes:
+        inner = getattr(route, "original_router", None)
+        yield from (_every_route(inner.routes) if inner is not None else [route])
 
 
 # --- With a database ---
@@ -106,3 +141,50 @@ def test_a_real_server_refuses_to_log_in_as_the_admin(db_url, db_schema, monkeyp
     as_app = Settings(_env_file=None, DATABASE_URL=db_url, RELAY_DEV_MODE=False, RELAY_DB_ROLE="relay_app")
     with TestClient(server_main.create_app(as_app, schema=db_schema)) as client:
         assert client.get("/health").json() == {"ok": True}
+
+
+@real_db
+def test_no_route_lets_one_project_see_into_another(db_url, db_schema):
+    """Calls every route of project A with project B's laptop key, with a made-up key and with none.
+    Each must be refused before it does anything. New routes are covered without changing this test."""
+    app = server_main.create_app(Settings(_env_file=None, DATABASE_URL=db_url, RELAY_DEV_MODE=True), schema=db_schema)
+    with TestClient(app) as client:
+        a = client.post("/projects", json={"name": "secret", "your_name": "Alex"}).json()
+        b = client.post("/projects", json={"name": "other", "your_name": "Sam"}).json()
+        target = a["project_id"]
+        keys = {"B's key": (f"Bearer {b['device_token']}", 403), "a made-up key": ("Bearer not-a-real-key", 401),
+                "no key": (None, 401)}
+
+        tried = 0
+        for route in _every_route(app.routes):
+            if isinstance(route, APIWebSocketRoute):
+                continue
+            if not isinstance(route, APIRoute):
+                continue
+            if "{project_id}" not in route.path:
+                assert route.path in NOT_ABOUT_ONE_PROJECT, f"new route {route.path}: check who may use it"
+                continue
+            path = route.path.replace("{project_id}", target)
+            for name, value in PLACEHOLDERS.items():
+                path = path.replace("{" + name + "}", value)
+            assert "{" not in path, f"add a placeholder for {path}"
+            for method in route.methods:
+                for who, (header, refused) in keys.items():
+                    headers = {"Authorization": header} if header else {}
+                    reply = client.request(method, path, json={}, headers=headers)
+                    assert reply.status_code == refused, f"{method} {route.path} with {who}: {reply.status_code}"
+                    assert "secret" not in reply.text
+                tried += 1
+        assert tried >= 32  # so this test can't pass by finding nothing
+
+        # The live connection: B's key is turned away from A's updates.
+        for header, code in ((f"Bearer {b['device_token']}", hub.NOT_A_MEMBER),
+                             ("Bearer not-a-real-key", hub.UNKNOWN_TOKEN)):
+            with pytest.raises(WebSocketDisconnect) as refused:
+                with client.websocket_connect(f"/ws/projects/{target}", headers={"Authorization": header}) as ws:
+                    ws.receive_text()
+            assert refused.value.code == code
+
+        # A's own key still works, so the refusals above weren't for some other reason.
+        mine = {"Authorization": f"Bearer {a['device_token']}"}
+        assert client.get(f"/projects/{target}", headers=mine).status_code == 200

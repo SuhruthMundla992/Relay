@@ -4,11 +4,12 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ENV_FILE = Path(__file__).parent.parent / ".env"  # found wherever the server is started from
 ENCRYPTED = ("require", "verify-ca", "verify-full")
+THIS_COMPUTER = ("127.0.0.1", "localhost", "::1")
 
 
 class Settings(BaseSettings):
@@ -22,6 +23,8 @@ class Settings(BaseSettings):
     # runs with exactly the rights a real server has. A real server logs in as relay_app and leaves it unset.
     database_role: str | None = Field(None, validation_alias="RELAY_DB_ROLE")
     dev_mode: bool = Field(False, validation_alias="RELAY_DEV_MODE")  # joining with project codes
+    # Where the server listens. The default is this computer only; a hosted server sets 0.0.0.0.
+    host: str = Field("127.0.0.1", validation_alias="RELAY_HOST")
     # Google sign-in goes through Supabase Auth. Both empty: sign-in is off.
     # The anon key is public by design (it ships in every Supabase web page); it is not the service key.
     supabase_url: str | None = Field(None, validation_alias="SUPABASE_URL")
@@ -30,6 +33,15 @@ class Settings(BaseSettings):
     @property
     def google_sign_in(self) -> bool:
         return bool(self.supabase_url and self.supabase_anon_key)
+
+    @model_validator(mode="after")
+    def _dev_mode_only_on_this_computer(self) -> "Settings":
+        # Dev mode lets anyone with a project code join without an account: never on a server others can reach.
+        if self.dev_mode and self.host.strip() not in THIS_COMPUTER:
+            raise ValueError(f"RELAY_DEV_MODE is on but RELAY_HOST is {self.host}: dev mode lets anyone with a "
+                             "project code join without signing in, so it only runs on this computer "
+                             "(RELAY_HOST=127.0.0.1). Turn dev mode off to listen beyond this computer.")
+        return self
 
     @field_validator("database_role")
     @classmethod

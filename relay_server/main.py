@@ -21,7 +21,7 @@ from relay_server.db import Database
 
 log = logging.getLogger(__name__)
 
-HOST = "127.0.0.1"  # this computer only: everyone else comes in through the encrypted tunnel
+HOST = "127.0.0.1"  # the default (RELAY_HOST): this computer only
 PORT = 8000
 SCHEMA = "relay"
 
@@ -36,6 +36,9 @@ def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAP
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await app.state.db.connect()  # the database must be reachable before anyone is let in
+        if settings.dev_mode:
+            log.warning("Dev mode is on: anyone who can reach this server and knows a project code can join "
+                        "without signing in. Never put it behind a tunnel or host it.")
         if not settings.dev_mode:
             powers = await app.state.db.admin_powers()
             if powers:  # a real server logs in as relay_app (migration 012), never as the admin
@@ -84,7 +87,8 @@ def run() -> None:
     import uvicorn
 
     logging.basicConfig(level=logging.INFO)
-    uvicorn.run(create_app(), host=HOST, port=PORT, proxy_headers=False)
+    settings = Settings()
+    uvicorn.run(create_app(settings), host=settings.host, port=PORT, proxy_headers=False)
 
 
 if __name__ == "__main__":
