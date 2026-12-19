@@ -26,12 +26,24 @@ PORT = 8000
 SCHEMA = "relay"
 
 
+class AdminLogin(RuntimeError):
+    """The server was given the database admin's login outside testing. It won't start."""
+
+
 def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAPI:
     settings = settings or Settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await app.state.db.connect()  # the database must be reachable before anyone is let in
+        if not settings.dev_mode:
+            powers = await app.state.db.admin_powers()
+            if powers:  # a real server logs in as relay_app (migration 012), never as the admin
+                await app.state.db.close()
+                raise AdminLogin(
+                    "DATABASE_URL logs in as an admin (it " + ", ".join(powers) + "). Use the relay_app login "
+                    "from migration 012 (see relay_server/migrations/012_security.md); only testing "
+                    "(RELAY_DEV_MODE=1) may use the admin.")
         try:
             yield
         finally:
@@ -43,7 +55,7 @@ def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAP
     app = FastAPI(title="Relay", lifespan=lifespan, docs_url=docs, redoc_url=None,
                   openapi_url="/openapi.json" if docs else None)
     app.state.settings = settings
-    app.state.db = Database(settings.database_url.get_secret_value(), schema=schema)
+    app.state.db = Database(settings.database_url.get_secret_value(), schema=schema, role=settings.database_role)
     app.state.hub = hub.Hub()
     # Who a Google sign-in belongs to. Tests swap in their own, so they never call Supabase.
     app.state.check_sign_in = partial(accounts.supabase_user, settings)

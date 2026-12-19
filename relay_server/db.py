@@ -29,11 +29,13 @@ class Database:
         await db.close()                        # once, when the server stops
     """
 
-    def __init__(self, url: str, *, schema: str | None = None) -> None:
+    def __init__(self, url: str, *, schema: str | None = None, role: str | None = None) -> None:
         self.url = url
         # If set, unqualified table names (`projects`) resolve to this schema.
         # Tests use it to get a fresh, throwaway schema per run.
         self.schema = schema
+        # If set, every connection acts as this login (SET ROLE): tests run the server as relay_app.
+        self.role = role
         self._pool: asyncpg.Pool | None = None
 
     async def connect(self) -> None:
@@ -47,6 +49,21 @@ class Database:
             command_timeout=QUERY_TIMEOUT,
             setup=self._setup_connection,
         )
+
+    async def admin_powers(self) -> list[str]:
+        """What the login can do that the server never needs: empty for relay_app (migration 012).
+
+        The admin login (postgres) can skip row-level security, make logins and read every
+        schema, so a server broken into while logged in as it would hand over the whole database.
+        """
+        async with self.connection() as conn:
+            row = await conn.fetchrow(
+                """SELECT rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication
+                   FROM pg_roles WHERE rolname = current_user""")
+        names = {"rolsuper": "superuser", "rolbypassrls": "skips row-level security",
+                 "rolcreaterole": "makes logins", "rolcreatedb": "makes databases",
+                 "rolreplication": "copies the whole database"}
+        return [text for key, text in names.items() if row[key]]
 
     async def close(self) -> None:
         """Close every pooled connection cleanly."""
@@ -73,6 +90,8 @@ class Database:
 
     async def _setup_connection(self, conn: asyncpg.Connection) -> None:
         """Runs every time a connection is borrowed, because returning one resets its settings."""
+        if self.role is not None:
+            await conn.execute("SELECT set_config('role', $1, false)", self.role)  # the same as SET ROLE
         if self.schema is not None:
             # A $1 placeholder, never string formatting, even for a schema name.
             await conn.execute("SELECT set_config('search_path', $1, false)", self.schema)

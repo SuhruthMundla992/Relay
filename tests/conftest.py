@@ -20,7 +20,8 @@ SCHEMA_MENTIONS = {"001_initial.sql": 3, "002_accounts.sql": 1, "003_sessions.sq
                    "008_fact_sources.sql": 1,
                    "009_prompts.sql": 1,
                    "010_briefings.sql": 1,
-                   "011_restores.sql": 1}
+                   "011_restores.sql": 1,
+                   "012_security.sql": 6}
 
 
 def pytest_addoption(parser):
@@ -90,6 +91,14 @@ async def db(db_url, db_schema):
     await database.connect()
     yield database
     await database.close()
+
+
+@pytest.fixture(autouse=True)
+def server_runs_as_relay_app(monkeypatch):
+    """Every server a test starts acts as relay_app (migration 012), like a real one: a missing
+    permission fails the test instead of only failing in production. The tests' own setup and
+    checks (the `db` fixture) still use the admin login."""
+    monkeypatch.setenv("RELAY_DB_ROLE", "relay_app")
 
 
 @pytest.fixture(autouse=True)

@@ -1,5 +1,6 @@
 """Server settings from environment variables. See plan/relay_server/config.md."""
 
+import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -17,6 +18,9 @@ class Settings(BaseSettings):
         env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True)
 
     database_url: SecretStr = Field(validation_alias="DATABASE_URL")
+    # Act as this database login after connecting (SET ROLE). Tests use "relay_app", so the server's code
+    # runs with exactly the rights a real server has. A real server logs in as relay_app and leaves it unset.
+    database_role: str | None = Field(None, validation_alias="RELAY_DB_ROLE")
     dev_mode: bool = Field(False, validation_alias="RELAY_DEV_MODE")  # joining with project codes
     # Google sign-in goes through Supabase Auth. Both empty: sign-in is off.
     # The anon key is public by design (it ships in every Supabase web page); it is not the service key.
@@ -26,6 +30,14 @@ class Settings(BaseSettings):
     @property
     def google_sign_in(self) -> bool:
         return bool(self.supabase_url and self.supabase_anon_key)
+
+    @field_validator("database_role")
+    @classmethod
+    def _plain_role_name(cls, value: str | None) -> str | None:
+        value = (value or "").strip() or None
+        if value is not None and not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", value):
+            raise ValueError("RELAY_DB_ROLE must be a plain login name, like relay_app")
+        return value
 
     @field_validator("supabase_url", "supabase_anon_key")
     @classmethod

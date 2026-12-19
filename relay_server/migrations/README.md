@@ -23,3 +23,4 @@ A **migration** is a numbered SQL script that changes the database's structure: 
 | `009_prompts.sql` | Every prompt a person sends their agent, and what it led to (files, changes, tasks, notes); per-person prompt sharing. See `009_prompts.md`. |
 | `010_briefings.sql` | What each agent session has already been shown in briefings, so nothing is shown twice. See `010_briefings.md`. |
 | `011_restores.sql` | Prompt numbers, the project's restore-approval setting, and restore requests with their files and approvals. See `011_restores.md`. |
+| `012_security.sql` | `relay_app`, a login just for the server (reads and writes Relay's rows, nothing else), and row-level security on every table. See `012_security.md`. |
