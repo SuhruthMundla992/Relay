@@ -49,6 +49,7 @@ JOINS_FILE = "joins.json"  # in ~/.relay/: requests to join that the owner hasn'
 SIGN_IN_WAIT = account.SIGN_IN_WAIT  # seconds a Google sign-in may take before it has to start again
 CHECK_ACCOUNT_EVERY = 4.0  # seconds between asking the server about join requests
 PAGE = Path(__file__).with_name("app_page") / "index.html"
+ADMIN_PAGE = Path(__file__).with_name("app_page") / "admin.html"  # the operator's dev page
 LOG_LINES = 50  # activity lines kept per project
 SERVER_COMMAND = [sys.executable, "-m", "relay_server.main"]  # what `relay-server` runs
 SERVER_PORT = 8000  # relay_server.main always listens on 127.0.0.1:8000
@@ -685,6 +686,31 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
     @app.get("/")
     async def page():
         return FileResponse(PAGE, headers={"Cache-Control": "no-store"})
+
+    @app.get("/admin")
+    async def admin_page():
+        return FileResponse(ADMIN_PAGE, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/admin")
+    async def admin_stats():
+        """The operator's dev page, from the server, with this computer's account. Others get a plain no."""
+        url = server.url
+        account = account_for(url)
+
+        async def call():
+            async with ApiClient(url, account["account_token"]) as api:
+                try:
+                    return await api.admin_stats()
+                except NotLoggedIn:
+                    _forget_account()
+                    known["me"] = None
+                    raise Problem("You've been signed out. Sign in with Google again.") from None
+                except Refused as e:
+                    if e.status == 404:
+                        raise Problem("This page is only for Relay's operator.") from None
+                    raise
+
+        return (await _ask(call())).model_dump(mode="json")
 
     @app.get("/api/state")
     async def state():

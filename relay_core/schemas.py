@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
@@ -753,3 +753,17 @@ class RestoreAnswer(Message):
 
 publish_result = TypeAdapter(PublishResult)
 server_event = TypeAdapter(ServerEvent)
+
+
+class AdminStats(Message):
+    """GET /admin/stats: the operator's dev page. Counts, names and times only: no contents, paths or prompts."""
+
+    server: dict[str, Any]  # started, uptime_seconds, laptops_connected
+    totals: dict[str, int]
+    storage_limit_bytes: int
+    syncs_by_hour: list[dict[str, Any]]  # the last 24 hours, oldest first: {hour, syncs}
+    biggest_tables: list[dict[str, Any]]  # {name, bytes}
+    projects: list[dict[str, Any]]
+    recent: list[dict[str, Any]]  # {at, what, who, project}
+    requests: list[dict[str, Any]]  # {route, count, errors, typical_ms, slow_ms}, busiest first
+    errors: list[dict[str, Any]]  # the latest failed requests: {route, status, at}

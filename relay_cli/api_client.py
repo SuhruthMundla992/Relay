@@ -19,6 +19,7 @@ import httpx
 from relay_cli.config import check_server_url
 from relay_cli.sync_engine import Offline
 from relay_core.schemas import (
+    AdminStats,
     Board,
     Briefing,
     FlagNote,
@@ -148,6 +149,10 @@ class ApiClient:
 
     async def join_status(self, request_id: UUID) -> JoinAnswer:
         return JoinAnswer.model_validate_json(await self._send("GET", f"/account/join/{request_id}"))
+
+    async def admin_stats(self) -> AdminStats:
+        """The operator's dev page. Anyone else gets 404 (Refused)."""
+        return AdminStats.model_validate_json(await self._send("GET", "/admin/stats"))
 
     async def decide_request(self, request_id: UUID, approve: bool) -> RequestDecided:
         reply = await self._send("POST", f"/account/requests/{request_id}", DecideRequest(approve=approve))

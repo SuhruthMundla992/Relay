@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay · Dev page</title>
+<style>
+  :root {
+    --ink: #1f2328; --muted: #5f6670; --line: #e3e6ea; --band: #f3f5f8; --paper: #fff;
+    --accent: #2f5bea; --accent-soft: #e8eefe; --ok: #1e8e4e; --warn: #b26a00; --bad: #c62828;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; color: var(--ink); background: var(--band); }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 24px; background: var(--paper); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 18px; font-weight: 500; margin: 0; }
+  header .updated { margin-left: auto; color: var(--muted); font-size: 12px; }
+  header a { color: var(--accent); text-decoration: none; font-size: 13px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px 24px 48px; }
+  .message { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 28px; text-align: center; color: var(--muted); }
+  h2 { font-size: 14px; font-weight: 600; margin: 26px 0 10px; }
+  .note { color: var(--muted); font-size: 12px; margin: -6px 0 10px; }
+
+  /* Stat tiles */
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
+  .tile { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
+  .tile .label { color: var(--muted); font-size: 12px; }
+  .tile .value { font-size: 26px; font-weight: 600; line-height: 1.2; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .tile .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .tiles.small .value { font-size: 18px; }
+  .meter { height: 6px; background: var(--band); border-radius: 3px; margin-top: 8px; overflow: hidden; }
+  .meter span { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+  .meter.warn span { background: var(--warn); } .meter.bad span { background: var(--bad); }
+
+  /* Syncs per hour */
+  .card { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+  .chart { position: relative; height: 160px; display: flex; align-items: flex-end; gap: 2px; padding-bottom: 20px; border-bottom: 1px solid var(--line); }
+  .chart .slot { flex: 1; height: 100%; display: flex; align-items: flex-end; position: relative; cursor: default; }
+  .chart .bar { width: 100%; max-width: 22px; margin: 0 auto; background: var(--accent); border-radius: 4px 4px 0 0; min-height: 0; }
+  .chart .slot:hover .bar { filter: brightness(1.15); }
+  .chart .slot .tick { position: absolute; bottom: -20px; left: 50%; transform: translateX(-50%); font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .chart .max { position: absolute; top: 0; left: 0; font-size: 11px; color: var(--muted); }
+  .tip { position: fixed; pointer-events: none; background: var(--ink); color: #fff; font-size: 12px; padding: 6px 9px; border-radius: 6px; display: none; z-index: 10; white-space: nowrap; }
+  details { margin-top: 10px; font-size: 13px; } summary { cursor: pointer; color: var(--accent); }
+
+  /* Tables */
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 860px) { .cols { grid-template-columns: 1fr; } }
+  table { width: 100%; border-collapse: collapse; background: var(--paper); font-size: 13px; }
+  .card table { background: none; }
+  th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--band); vertical-align: top; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.mono { font-family: Consolas, "SF Mono", monospace; font-size: 12px; word-break: break-all; }
+  .empty { color: var(--muted); padding: 10px 8px; }
+  .bad-text { color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Relay · Dev page</h1>
+  <a href="/">Back to Relay</a>
+  <span class="updated" id="updated"></span>
+</header>
+<main id="main">
+  <div class="message">Loading…</div>
+</main>
+<div class="tip" id="tip"></div>
+
+<script>
+"use strict";
+// Same address as the Relay page, so the secret from `relay app`'s link is already kept here.
+const TOKEN = localStorage.getItem("relayToken") || "";
+const REFRESH = 10000; // ms
+const $ = (id) => document.getElementById(id);
+const esc = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = (n) => Number(n ?? 0).toLocaleString();
+
+function size(bytes) {
+  const units = ["B", "KB", "MB", "GB"]; let n = Number(bytes || 0), i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${n < 10 && i ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+}
+function ago(when) {
+  if (!when) return "never";
+  const s = Math.max(0, (Date.now() - new Date(when).getTime()) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} d ago`;
+}
+function duration(seconds) {
+  const h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60);
+  return h ? `${h} h ${m} min` : `${m} min`;
+}
+const hourLabel = (when) => new Date(when).toLocaleTimeString([], { hour: "numeric" });
+
+function tile(label, value, sub = "") {
+  return `<div class="tile"><div class="label">${esc(label)}</div><div class="value">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
+}
+
+function table(headers, rows, empty) {
+  if (!rows.length) return `<div class="empty">${esc(empty)}</div>`;
+  const head = headers.map(([t, cls]) => `<th class="${cls || ""}">${esc(t)}</th>`).join("");
+  return `<table><thead><tr>${head}</tr></thead><tbody>${rows.map((r) => `<tr>${r.join("")}</tr>`).join("")}</tbody></table>`;
+}
+const td = (text, cls = "") => `<td class="${cls}">${text}</td>`;
+
+function chart(hours) {
+  const top = Math.max(1, ...hours.map((h) => h.syncs));
+  const slots = hours.map((h, i) => {
+    const pct = (h.syncs / top) * 100;
+    const tick = i % 4 === 0 || i === hours.length - 1 ? `<span class="tick">${esc(hourLabel(h.hour))}</span>` : "";
+    return `<div class="slot" data-tip="${esc(hourLabel(h.hour))}: ${num(h.syncs)} sync${h.syncs === 1 ? "" : "s"}">` +
+           `<div class="bar" style="height:${pct}%"></div>${tick}</div>`;
+  }).join("");
+  const rows = hours.map((h) => [td(esc(hourLabel(h.hour))), td(num(h.syncs), "num")]);
+  return `<div class="chart"><span class="max">${num(top)}</span>${slots}</div>` +
+         `<details><summary>Show as a table</summary>${table([["Hour"], ["Syncs", "num"]], rows, "")}</details>`;
+}
+
+function render(s) {
+  const t = s.totals;
+  const used = t.database_bytes / s.storage_limit_bytes;
+  const level = used > 0.9 ? "bad" : used > 0.7 ? "warn" : "";
+  const speed = s.requests.map((r) => [
+    td(esc(r.route), "mono"), td(num(r.count), "num"), td(`${r.typical_ms} ms`, "num"), td(`${r.slow_ms} ms`, "num"),
+    td(r.errors ? `<span class="bad-text">${num(r.errors)}</span>` : "0", "num")]);
+  $("main").innerHTML = `
+    <div class="tiles">
+      ${tile("Accounts", num(t.accounts), `+${num(t.new_accounts_7d)} this week`)}
+      ${tile("Projects", num(t.projects), `+${num(t.new_projects_7d)} this week`)}
+      ${tile("Laptops connected now", num(s.server.laptops_connected), `${num(t.laptops)} linked in all`)}
+      ${tile("Agents working now", num(t.agents_now), "seen in the last 4 min")}
+      ${tile("Syncs, last 24 h", num(t.syncs_24h))}
+      <div class="tile"><div class="label">Database used</div>
+        <div class="value">${Math.round(used * 100)}%</div>
+        <div class="sub">${size(t.database_bytes)} of ${size(s.storage_limit_bytes)} (free plan)</div>
+        <div class="meter ${level}"><span style="width:${Math.min(100, used * 100)}%"></span></div></div>
+    </div>
+    <div class="tiles small" style="margin-top:12px">
+      ${tile("Sign-ins, 24 h", num(t.sign_ins_24h))}
+      ${tile("Prompts, 24 h", num(t.prompts_24h))}
+      ${tile("Notes, 24 h", num(t.notes_24h))}
+      ${tile("Waiting to join", num(t.waiting_joins))}
+      ${tile("Open conflicts", num(t.open_conflicts))}
+      ${tile("Server up for", duration(s.server.uptime_seconds))}
+    </div>
+
+    <h2>Syncs per hour, last 24 hours</h2>
+    <div class="card">${chart(s.syncs_by_hour)}</div>
+
+    <div class="cols">
+      <div>
+        <h2>Recent activity</h2>
+        ${table([["When"], ["What"], ["Who"], ["Project"]],
+          s.recent.map((e) => [td(esc(ago(e.at))), td(esc(e.what)), td(esc(e.who)), td(esc(e.project))]),
+          "Nothing yet.")}
+      </div>
+      <div>
+        <h2>Projects</h2>
+        ${table([["Name"], ["Owner"], ["People", "num"], ["Laptops", "num"], ["Stored", "num"], ["Last sync"]],
+          s.projects.map((p) => [td(esc(p.name)), td(esc(p.owner || "none")), td(num(p.people), "num"),
+                                 td(num(p.laptops), "num"), td(size(p.stored_bytes), "num"), td(esc(ago(p.last_sync)))]),
+          "No projects yet.")}
+      </div>
+    </div>
+
+    <h2>Speed, since the server started</h2>
+    <p class="note">Typical is the middle request; slow is the 95th percentile (1 in 20 is slower). Errors are the server's fault (500 or more).</p>
+    ${table([["Route"], ["Requests", "num"], ["Typical", "num"], ["Slow", "num"], ["Errors", "num"]], speed, "No requests yet.")}
+
+    <div class="cols">
+      <div>
+        <h2>Latest errors</h2>
+        ${table([["When"], ["Route"], ["Status", "num"]],
+          s.errors.map((e) => [td(esc(ago(e.at))), td(esc(e.route), "mono"), td(esc(e.status), "num")]),
+          "No errors since the server started.")}
+      </div>
+      <div>
+        <h2>Biggest tables</h2>
+        ${table([["Table"], ["Size", "num"]],
+          s.biggest_tables.map((x) => [td(esc(x.name), "mono"), td(size(x.bytes), "num")]), "")}
+      </div>
+    </div>`;
+  $("updated").textContent = `Updated ${new Date().toLocaleTimeString()} · refreshes every ${REFRESH / 1000} s`;
+}
+
+async function load() {
+  try {
+    const res = await fetch("/api/admin", { headers: { "X-Relay-Token": TOKEN } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(res.status === 403 ? "Open Relay from the link `relay app` printed, then come back here." :
+                                 data.error || `Something went wrong (${res.status}).`);
+    render(data);
+  } catch (e) {
+    $("main").innerHTML = `<div class="message">${esc(e.message)}</div>`;
+    $("updated").textContent = "";
+  }
+}
+
+// One tooltip for every bar: hover shows the hour and its count.
+document.addEventListener("mousemove", (e) => {
+  const slot = e.target.closest && e.target.closest(".slot");
+  const tip = $("tip");
+  if (!slot) { tip.style.display = "none"; return; }
+  tip.textContent = slot.dataset.tip;
+  tip.style.display = "block";
+  tip.style.left = `${e.clientX + 12}px`;
+  tip.style.top = `${e.clientY - 30}px`;
+});
+
+load();
+setInterval(load, REFRESH);
+</script>
+</body>
+</html>

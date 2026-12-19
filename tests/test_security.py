@@ -56,6 +56,7 @@ NOT_ABOUT_ONE_PROJECT = {
     "/account/projects", "/account/join",       # need a signed-in account
     "/account/join/{request_id}",               # only the account that asked (WHERE account_id)
     "/account/requests/{request_id}",           # only the project's owner
+    "/admin/stats",                             # only RELAY_ADMIN_EMAILS (test_admin.py); 404 for everyone else
 }
 # Something to put in each part of a route's address. The project is filled in separately.
 PLACEHOLDERS = {"session_id": str(uuid.uuid4()), "conflict_id": str(uuid.uuid4()), "client_id": str(uuid.uuid4()),
