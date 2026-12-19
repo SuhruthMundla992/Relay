@@ -13,8 +13,6 @@ can't press the buttons.
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import logging
 import os
 import secrets
@@ -28,7 +26,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 import httpx
@@ -38,7 +36,7 @@ from pydantic import BaseModel, Field
 
 from pydantic import ValidationError
 
-from relay_cli import config, connect, history, popup
+from relay_cli import account, config, connect, history, popup
 from relay_cli.api_client import ApiClient, NotLoggedIn, Refused, TooManyTries
 from relay_cli.daemon import SETTINGS_FILE, link_folder, relay_home, run_folder
 from relay_cli.main import DEFAULT_SERVER
@@ -47,9 +45,8 @@ from relay_core.schemas import (Moment, ProjectJoined, ProjectSettings, PromptSh
                                 RestoreAnswer, RestoreRequest, RestoreScope, SignInSetup)
 
 FOLDERS_FILE = "folders.json"  # in ~/.relay/: which folders this computer has linked
-ACCOUNT_FILE = "account.json"  # in ~/.relay/: who is signed in with Google, and the account's token
 JOINS_FILE = "joins.json"  # in ~/.relay/: requests to join that the owner hasn't answered yet
-SIGN_IN_WAIT = 600.0  # seconds a Google sign-in may take before it has to start again
+SIGN_IN_WAIT = account.SIGN_IN_WAIT  # seconds a Google sign-in may take before it has to start again
 CHECK_ACCOUNT_EVERY = 4.0  # seconds between asking the server about join requests
 PAGE = Path(__file__).with_name("app_page") / "index.html"
 LOG_LINES = 50  # activity lines kept per project
@@ -98,16 +95,12 @@ def _find(project_id: str) -> dict:
 
 def signed_in(url: str) -> dict | None:
     """{server_url, account_token, email, name} if this computer is signed in to that server."""
-    account = config.load(relay_home(), ACCOUNT_FILE, None)
-    return account if account and account.get("server_url") == url else None
+    return account.signed_in(url)
 
 
-def _save_account(url: str, token: str, email: str, name: str) -> None:
-    config.save(relay_home(), ACCOUNT_FILE, {"server_url": url, "account_token": token, "email": email, "name": name})
-
-
-def _forget_account() -> None:
-    config.save(relay_home(), ACCOUNT_FILE, None)
+_save_account = account.save_account
+_forget_account = account.forget_account
+_pkce = account.pkce
 
 
 def waiting_joins() -> list[dict]:
@@ -119,24 +112,12 @@ def _save_joins(joins: list[dict]) -> None:
     config.save(relay_home(), JOINS_FILE, {"joins": joins})
 
 
-def _pkce() -> tuple[str, str]:
-    """(verifier, challenge): proves the sign-in that comes back is the one this app started."""
-    verifier = secrets.token_urlsafe(64)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode()
-    return verifier, challenge
-
-
 async def supabase_access_token(supabase_url: str, anon_key: str, code: str, verifier: str) -> str:
     """Swap the code Google sign-in sent back for Supabase's access token."""
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as http:
-            reply = await http.post(f"{supabase_url}/auth/v1/token", params={"grant_type": "pkce"},
-                                    json={"auth_code": code, "code_verifier": verifier}, headers={"apikey": anon_key})
-    except httpx.HTTPError:
-        raise Problem("Couldn't reach Google sign-in. Check the internet connection and try again.") from None
-    if reply.status_code != 200 or "access_token" not in reply.json():
-        raise Problem("Google sign-in didn't finish. Try again.")
-    return reply.json()["access_token"]
+        return await account.supabase_access_token(supabase_url, anon_key, code, verifier)
+    except account.SignInFailed as e:
+        raise Problem(str(e)) from None
 
 
 # --- Folders ---
@@ -746,9 +727,7 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         # Always 127.0.0.1, the address the page was opened on, so Supabase's allowed list needs one entry.
         port = f":{request.url.port}" if request.url.port else ""
         back = f"http://127.0.0.1{port}/sign-in/done/{state_key}"
-        query = urlencode({"provider": "google", "redirect_to": back, "code_challenge": challenge,
-                           "code_challenge_method": "s256"})
-        return {"url": f"{found.supabase_url}/auth/v1/authorize?{query}"}
+        return {"url": account.authorize_url(found.supabase_url, back, challenge)}
 
     @app.get("/sign-in/done/{state_key}")
     async def sign_in_done(state_key: str, code: str = "", error: str = "", error_description: str = ""):

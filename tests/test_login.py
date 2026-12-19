@@ -1,0 +1,232 @@
+"""Tests for relay_cli/account.py and the sign-in commands: relay login, logout, create, join, requests,
+accept and decline. See plan/tests/test_login.md.
+
+Google and Supabase are never called: a pretend browser follows the sign-in address, and the server's
+check_sign_in maps pretend tokens to people. The database tests run with: pytest --db
+"""
+
+import asyncio
+import threading
+import time
+import uuid
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+import uvicorn
+from typer.testing import CliRunner
+
+from relay_cli import account, config
+from relay_cli import main as cli
+from relay_cli.api_client import ApiClient
+from relay_cli.daemon import read_link
+
+runner = CliRunner()
+
+
+def relay(*args):
+    return runner.invoke(cli.app, [str(a) for a in args])
+
+
+@pytest.fixture(autouse=True)
+def own_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home"))
+
+
+# --- The browser part, on its own (no server, no database) ---
+
+def back_address(url: str) -> str:
+    query = parse_qs(urlsplit(url).query)
+    assert query["provider"] == ["google"] and query["code_challenge_method"] == ["s256"]
+    return query["redirect_to"][0]
+
+
+def run_sign_in_page(follow, wait=5.0):
+    """code_from_browser, with `follow(back_address)` standing in for the browser."""
+    said = []
+
+    async def go():
+        def open_browser(url):
+            asyncio.get_running_loop().create_task(follow(back_address(url)))
+
+        return await account.code_from_browser("https://abc.supabase.co", "challenge",
+                                               open_browser=open_browser, say=said.append, wait=wait)
+
+    return asyncio.run(go()), said
+
+
+def test_the_sign_in_comes_back_to_this_computer_with_its_code():
+    pages = []
+
+    async def browser(back):
+        assert urlsplit(back).hostname == "127.0.0.1" and urlsplit(back).path.startswith("/sign-in/done/")
+        async with httpx.AsyncClient() as http:
+            # Another address on the same port is turned away and doesn't end the wait.
+            wrong = await http.get(back.rsplit("/", 1)[0] + "/guessed?code=evil")
+            pages.append(wrong)
+            pages.append(await http.get(back + "?code=the-code"))
+
+    code, said = run_sign_in_page(browser)
+    assert code == "the-code"
+    assert pages[0].status_code == 404
+    assert pages[1].status_code == 200 and "Signed in to Relay" in pages[1].text
+    assert "https://abc.supabase.co/auth/v1/authorize?" in said[0]  # printed, in case the browser doesn't open
+
+
+def test_a_cancelled_sign_in_says_why():
+    async def browser(back):
+        async with httpx.AsyncClient() as http:
+            await http.get(back + "?error=access_denied&error_description=You+said+no")
+
+    with pytest.raises(account.SignInFailed, match="You said no"):
+        run_sign_in_page(browser)
+
+
+def test_a_sign_in_that_never_comes_back_stops_waiting():
+    async def browser(back):
+        pass  # the person closed the tab
+
+    with pytest.raises(account.SignInFailed, match="too long"):
+        run_sign_in_page(browser, wait=0.2)
+
+
+def test_signed_out_commands_say_to_sign_in(monkeypatch):
+    async def google(server):
+        return True
+
+    monkeypatch.setattr(cli, "_uses_google", google)
+    for command in (["create", "demo", "--name", "Ana"], ["join", "ABCDEF", "--name", "Ana"], ["requests"]):
+        result = relay(*command)
+        assert result.exit_code == 1 and "relay login" in result.output, command
+    assert "not signed in" in relay("logout").output
+
+
+# --- The whole thing, with a real server ---
+
+@pytest.fixture
+def google_server(db_url, db_schema):
+    """The real server with Google sign-in on. Pretend tokens map to people; Supabase is never called."""
+    from relay_server import main as server_main
+    from relay_server.accounts import Identity
+    from relay_server.config import Settings
+
+    fresh = uuid.uuid4().hex  # new people for each test: the database is shared by the whole run
+    people = {f"{who}-token": Identity(f"auth-{who}-{fresh}", f"{who}@example.com", who.title())
+              for who in ("ana", "ben", "cara")}
+
+    async def check(token):
+        return people.get(token)
+
+    settings = Settings(_env_file=None, DATABASE_URL=db_url, SUPABASE_URL="https://abc.supabase.co",
+                        SUPABASE_ANON_KEY="public-anon-key")
+    app = server_main.create_app(settings, schema=db_schema)
+    app.state.check_sign_in = check
+    running = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
+    thread = threading.Thread(target=running.run, daemon=True)
+    thread.start()
+    for _ in range(500):
+        if running.started:
+            break
+        time.sleep(0.02)
+    try:
+        yield f"http://127.0.0.1:{running.servers[0].sockets[0].getsockname()[1]}"
+    finally:
+        running.should_exit = True
+        thread.join(10)
+
+
+def login_as(who, monkeypatch, tmp_path):
+    """Be `who` on their own computer, and sign in with relay login through a pretend browser."""
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / f"home-{who}"))
+
+    def browser(url):
+        threading.Thread(target=httpx.get, args=(back_address(url) + f"?code={who}-code",), daemon=True).start()
+
+    async def pretend_supabase(supabase_url, anon_key, code, verifier):
+        assert (supabase_url, anon_key, code) == ("https://abc.supabase.co", "public-anon-key", f"{who}-code")
+        return f"{who}-token"
+
+    monkeypatch.setattr(account.webbrowser, "open", browser)
+    monkeypatch.setattr(account, "supabase_access_token", pretend_supabase)
+    result = relay("login")
+    assert result.exit_code == 0, result.output
+    assert f"Signed in as {who.title()} ({who}@example.com)" in result.output
+
+
+@pytest.mark.real_db
+def test_sign_in_make_a_project_and_let_a_teammate_in_from_the_terminal(google_server, tmp_path, monkeypatch):
+    monkeypatch.setenv("RELAY_SERVER", google_server)
+
+    # Ana signs in and makes a project: it's hers.
+    login_as("ana", monkeypatch, tmp_path)
+    ana_token = config.load(tmp_path / "home-ana", "account.json", None)["account_token"]
+    (tmp_path / "a").mkdir()
+    made = relay("create", "demo", "--name", "Ana", "--folder", tmp_path / "a")
+    assert made.exit_code == 0, made.output
+    code = made.output.split("relay join ")[1].split()[0]
+    assert ana_token not in (tmp_path / "a" / ".relay" / "settings.json").read_text()  # never in the folder
+
+    # Ben signs in and asks to join. While he waits, Ana lets him in.
+    login_as("ben", monkeypatch, tmp_path)
+    checks = []
+
+    async def ana_says_yes():
+        checks.append(1)
+        async with ApiClient(google_server, ana_token) as api:
+            [asking] = (await api.me()).asking
+            assert (asking.name, asking.email, asking.project_name) == ("Ben", "ben@example.com", "demo")
+            await api.decide_request(asking.request_id, True)
+
+    monkeypatch.setattr(cli, "_pause", ana_says_yes)
+    (tmp_path / "b").mkdir()
+    joined = relay("join", code, "--name", "Ben", "--folder", tmp_path / "b")
+    assert joined.exit_code == 0, joined.output
+    assert "Waiting for their answer" in joined.output and "Joined." in joined.output and checks == [1]
+    assert read_link(tmp_path / "b").project_id == read_link(tmp_path / "a").project_id
+
+    # Cara asks too, gives up waiting, and Ana says no from the terminal.
+    login_as("cara", monkeypatch, tmp_path)
+
+    async def give_up():
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_pause", give_up)
+    stopped = relay("join", code, "--name", "Cara", "--folder", tmp_path / "c")
+    assert stopped.exit_code == 1 and "request stays open" in stopped.output
+
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home-ana"))
+    listed = relay("requests")
+    assert "Cara (cara@example.com) wants to join demo" in listed.output and "Ben" not in listed.output
+    request_id = listed.output.split()[0]
+    assert relay("accept", "zzzz").exit_code == 1  # no such request
+    said_no = relay("decline", request_id[:4])
+    assert said_no.exit_code == 0 and "Said no to Cara" in said_no.output
+    assert "Nobody is waiting" in relay("requests").output
+
+    # Cara asks again (a new request) and waits; this time she hears the no.
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home-cara"))
+
+    async def ana_says_no():
+        async with ApiClient(google_server, ana_token) as api:
+            [asking] = (await api.me()).asking
+            await api.decide_request(asking.request_id, False)
+
+    monkeypatch.setattr(cli, "_pause", ana_says_no)
+    refused = relay("join", code, "--name", "Cara", "--folder", tmp_path / "c")
+    assert refused.exit_code == 1 and "said no" in refused.output
+    assert not (tmp_path / "c" / ".relay").exists()
+
+    # Signing out ends the account's token on the server too; Ben's folder keeps its own key.
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home-ben"))
+    ben_token = config.load(tmp_path / "home-ben", "account.json", None)["account_token"]
+    assert "Signed out." in relay("logout").output
+    assert config.load(tmp_path / "home-ben", "account.json", None) is None
+    assert relay("requests").exit_code == 1
+
+    async def still_known(token):
+        async with ApiClient(google_server, token) as api:
+            return await api.me()
+
+    from relay_cli.api_client import NotLoggedIn
+    with pytest.raises(NotLoggedIn):
+        asyncio.run(still_known(ben_token))

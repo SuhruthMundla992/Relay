@@ -555,7 +555,8 @@ def test_a_sign_in_this_app_didnt_start_is_refused():
     assert done.status_code == 303 and "expired" in done.headers["location"]
 
 
-def test_signing_in_needs_a_server_with_google():
+def test_signing_in_needs_a_server_with_google(monkeypatch):
+    monkeypatch.setenv("RELAY_SERVER", "http://127.0.0.1:9")  # nothing there, whatever runs on this computer
     with client() as c:
         r = c.post("/api/sign-in", json={})
     assert r.status_code == 400
