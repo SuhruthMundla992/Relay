@@ -98,11 +98,11 @@ async def code_from_browser(supabase_url: str, challenge: str, *, open_browser: 
                 pass  # the headers: not needed
             method, target, *_ = request_line.split() + ["", ""]
             parts = urlsplit(target)
+            found = None
             if method != "GET" or parts.path != path or came_back.done():
                 status, title, text = "404 Not Found", "Nothing here", "This address isn't waiting for a sign-in."
             else:
                 found = {k: v[-1] for k, v in parse_qs(parts.query).items()}
-                came_back.set_result(found)
                 if found.get("code"):
                     status, title, text = "200 OK", "Signed in to Relay", "You can close this tab and go back to the terminal."
                 else:
@@ -111,6 +111,8 @@ async def code_from_browser(supabase_url: str, challenge: str, *, open_browser: 
             writer.write(f"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n"
                          f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
             await writer.drain()
+            if found is not None and not came_back.done():
+                came_back.set_result(found)  # after the page is sent, so the tab always says what happened
         except (TimeoutError, ConnectionError):
             pass
         finally:

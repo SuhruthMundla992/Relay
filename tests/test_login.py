@@ -46,11 +46,16 @@ def run_sign_in_page(follow, wait=5.0):
     said = []
 
     async def go():
-        def open_browser(url):
-            asyncio.get_running_loop().create_task(follow(back_address(url)))
+        browsing = []
 
-        return await account.code_from_browser("https://abc.supabase.co", "challenge",
-                                               open_browser=open_browser, say=said.append, wait=wait)
+        def open_browser(url):
+            browsing.append(asyncio.get_running_loop().create_task(follow(back_address(url))))
+
+        try:
+            return await account.code_from_browser("https://abc.supabase.co", "challenge",
+                                                   open_browser=open_browser, say=said.append, wait=wait)
+        finally:
+            await asyncio.gather(*browsing)  # let the pretend browser finish reading its page
 
     return asyncio.run(go()), said
 
