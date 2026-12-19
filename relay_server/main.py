@@ -21,9 +21,13 @@ from relay_server.db import Database
 
 log = logging.getLogger(__name__)
 
-HOST = "127.0.0.1"  # this computer only: everyone else comes in through the encrypted tunnel
+HOST = "127.0.0.1"  # the default (RELAY_HOST): this computer only
 PORT = 8000
 SCHEMA = "relay"
+
+
+class AdminLogin(RuntimeError):
+    """The server was given the database admin's login outside testing. It won't start."""
 
 
 def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAPI:
@@ -32,6 +36,17 @@ def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAP
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await app.state.db.connect()  # the database must be reachable before anyone is let in
+        if settings.dev_mode:
+            log.warning("Dev mode is on: anyone who can reach this server and knows a project code can join "
+                        "without signing in. Never put it behind a tunnel or host it.")
+        if not settings.dev_mode:
+            powers = await app.state.db.admin_powers()
+            if powers:  # a real server logs in as relay_app (migration 012), never as the admin
+                await app.state.db.close()
+                raise AdminLogin(
+                    "DATABASE_URL logs in as an admin (it " + ", ".join(powers) + "). Use the relay_app login "
+                    "from migration 012 (see relay_server/migrations/012_security.md); only testing "
+                    "(RELAY_DEV_MODE=1) may use the admin.")
         try:
             yield
         finally:
@@ -43,7 +58,7 @@ def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAP
     app = FastAPI(title="Relay", lifespan=lifespan, docs_url=docs, redoc_url=None,
                   openapi_url="/openapi.json" if docs else None)
     app.state.settings = settings
-    app.state.db = Database(settings.database_url.get_secret_value(), schema=schema)
+    app.state.db = Database(settings.database_url.get_secret_value(), schema=schema, role=settings.database_role)
     app.state.hub = hub.Hub()
     # Who a Google sign-in belongs to. Tests swap in their own, so they never call Supabase.
     app.state.check_sign_in = partial(accounts.supabase_user, settings)
@@ -72,7 +87,8 @@ def run() -> None:
     import uvicorn
 
     logging.basicConfig(level=logging.INFO)
-    uvicorn.run(create_app(), host=HOST, port=PORT, proxy_headers=False)
+    settings = Settings()
+    uvicorn.run(create_app(settings), host=settings.host, port=PORT, proxy_headers=False)
 
 
 if __name__ == "__main__":

@@ -80,6 +80,7 @@ def test_the_api_map_is_only_shown_in_dev_mode():
 
 def test_it_only_listens_on_this_computer():
     assert main.HOST == "127.0.0.1"
+    assert settings().host == "127.0.0.1"  # unless RELAY_HOST says otherwise
 
 
 # --- The real server, with the real database ---
