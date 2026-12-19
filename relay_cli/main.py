@@ -13,13 +13,18 @@ from uuid import UUID
 
 import typer
 
-from relay_cli import config, history, popup
+from relay_cli import account, config, history, popup
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused, TooManyTries
 from relay_cli.daemon import NotLinked, link_folder, read_link, run_folder
 from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
 from relay_core.schemas import ProjectSettings, ResolveConflict, RestoreAnswer, RestoreRequest, RestoreScope
 
 DEFAULT_SERVER = "http://127.0.0.1:8000"
+JOIN_CHECK_EVERY = 4.0  # seconds between asking whether the owner has let you in
+
+
+class Problem(Exception):
+    """Something the person can fix. The message says what, in plain words."""
 
 app = typer.Typer(help="Relay: keep a project folder in sync with your team.", no_args_is_help=True,
                   add_completion=False)
@@ -55,10 +60,65 @@ def create(project: str = typer.Argument(..., help="The project's name."), name:
 @app.command()
 def join(code: str = typer.Argument(..., help="The join code a teammate gave you."), name: str = NAME,
          folder: Path = FOLDER, server: str = SERVER) -> None:
-    """Join a project with its code and link this folder to it."""
-    joined = _call(_join(server, code, name))
+    """Ask to join a project with its code. Once the owner lets you in, this folder is linked to it."""
+    try:
+        joined = _call(_join(server, code, name))
+    except KeyboardInterrupt:
+        _fail("Stopped waiting. Your request stays open: run the same command again to keep waiting.")
     link_folder(folder, joined.project_id, server, joined.device_token)
     typer.echo("Joined. Start syncing with:  relay up")
+
+
+@app.command()
+def login(server: str = SERVER) -> None:
+    """Sign in with Google. Projects you make belong to your account, and joining asks their owner."""
+    who = _call(account.sign_in(server, say=typer.echo))
+    typer.echo(f"Signed in as {who.name} ({who.email}).")
+
+
+@app.command()
+def logout(server: str = SERVER) -> None:
+    """Sign out on this computer. Linked folders keep syncing: each has its own key."""
+    if account.signed_in(server) is None:
+        typer.echo("You're not signed in.")
+        return
+    try:
+        _call(_as_account(server, lambda api: api.sign_out()))
+    except typer.Exit:
+        pass  # signed out here either way
+    account.forget_account()
+    typer.echo("Signed out.")
+
+
+@app.command()
+def requests(server: str = SERVER) -> None:
+    """People waiting to join projects you own."""
+    me = _call(_as_account(server, lambda api: api.me()))
+    if not me.asking:
+        typer.echo("Nobody is waiting to join your projects.")
+        return
+    for asking in me.asking:
+        typer.echo(f"{_short(asking.request_id)}  {asking.name} ({asking.email}) wants to join {asking.project_name}")
+    typer.echo("Let someone in:  relay accept ID      Say no:  relay decline ID")
+
+
+REQUEST_ID = typer.Argument(..., help="The ID relay requests shows (its first few letters are enough).")
+
+
+@app.command()
+def accept(request: str = REQUEST_ID, server: str = SERVER) -> None:
+    """Let someone into your project."""
+    asking, decided = _call(_decide(server, request, approve=True))
+    typer.echo(f"{asking.name} is in {asking.project_name}." if decided.status == "approved"
+               else f"{asking.name} was already turned down.")
+
+
+@app.command()
+def decline(request: str = REQUEST_ID, server: str = SERVER) -> None:
+    """Say no to someone asking to join your project."""
+    asking, decided = _call(_decide(server, request, approve=False))
+    typer.echo(f"Said no to {asking.name}." if decided.status == "declined"
+               else f"{asking.name} was already let in.")
 
 
 @app.command()
@@ -386,14 +446,71 @@ def open_app(no_browser: bool = typer.Option(False, "--no-browser", help="Print 
 
 # --- Helpers ---
 
+async def _uses_google(server) -> bool:
+    """Does this server sign people in with Google? If not (testing), plain codes are used."""
+    async with ApiClient(server) as api:
+        try:
+            return (await api.sign_in_setup()).google
+        except Refused:  # an older server, from before sign-in
+            return False
+
+
+async def _as_account(server, work):
+    """Run work(api) with this computer's account token. A token the server forgot signs this computer out."""
+    me = account.signed_in(server)
+    if me is None:
+        raise Problem("Sign in first:  relay login")
+    async with ApiClient(server, me["account_token"]) as api:
+        try:
+            return await work(api)
+        except NotLoggedIn:
+            account.forget_account()
+            raise Problem("You've been signed out. Sign in again:  relay login") from None
+
+
 async def _create(server, project, name):
+    if await _uses_google(server):
+        return await _as_account(server, lambda api: api.create_owned_project(project, name))
     async with ApiClient(server) as api:
         return await api.create_project(project, name)
 
 
 async def _join(server, code, name):
-    async with ApiClient(server) as api:
-        return await api.join(code, name)
+    if not await _uses_google(server):
+        async with ApiClient(server) as api:
+            return await api.join(code, name)
+    answer = await _as_account(server, lambda api: api.ask_to_join(code, name))
+    if answer.status == "waiting":
+        typer.echo("Asked the project's owner to let you in. Waiting for their answer (Ctrl+C to stop)...")
+    while answer.status == "waiting":
+        await _pause()
+        request_id = answer.request_id
+        answer = await _as_account(server, lambda api: api.join_status(request_id))
+    if answer.status == "declined":
+        raise Problem("The project's owner said no.")
+    return answer.joined
+
+
+async def _pause() -> None:
+    """Between checks on a join request. Tests swap it out."""
+    await asyncio.sleep(JOIN_CHECK_EVERY)
+
+
+def _short(request_id) -> str:
+    return str(request_id)[:8]
+
+
+async def _decide(server, request, approve):
+    async def work(api):
+        wanted = request.strip().lower()
+        matches = [a for a in (await api.me()).asking if wanted and str(a.request_id).startswith(wanted)]
+        if not matches:
+            raise Problem("Nobody is waiting with that ID. See who is:  relay requests")
+        if len(matches) > 1:
+            raise Problem("More than one request starts with that. Type more of the ID.")
+        return matches[0], await api.decide_request(matches[0].request_id, approve)
+
+    return await _as_account(server, work)
 
 
 async def _resolve(link, conflict_id, choice):
@@ -471,7 +588,7 @@ def _call(work):
         _fail(f"{e} (wait {e.wait} seconds)")
     except Refused as e:
         _fail(str(e))
-    except (config.InsecureServer, config.DifferentServer) as e:
+    except (config.InsecureServer, config.DifferentServer, account.SignInFailed, Problem) as e:
         _fail(str(e))
 
 
