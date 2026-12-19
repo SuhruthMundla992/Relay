@@ -52,6 +52,10 @@ class Hub:
         """How many laptops are connected to a project. For tests and status."""
         return len(self._rooms.get(project_id, ()))
 
+    def connected_total(self) -> int:
+        """How many laptops are connected right now, in every project. For the operator's dev page."""
+        return sum(len(room) for room in self._rooms.values())
+
     async def broadcast(self, project_id: UUID, event: ServerEvent) -> None:
         """Called after a change is committed. Never waits on any laptop."""
         text = event.model_dump_json()

@@ -30,6 +30,13 @@ class Settings(BaseSettings):
     supabase_url: str | None = Field(None, validation_alias="SUPABASE_URL")
     supabase_anon_key: str | None = Field(None, validation_alias="SUPABASE_ANON_KEY")
 
+    # The Google accounts (comma-separated emails) that may open the operator's dev page. Empty: nobody.
+    admin_emails: str = Field("", validation_alias="RELAY_ADMIN_EMAILS")
+
+    @property
+    def admins(self) -> set[str]:
+        return {e.strip().lower() for e in self.admin_emails.split(",") if e.strip()}
+
     @property
     def google_sign_in(self) -> bool:
         return bool(self.supabase_url and self.supabase_anon_key)

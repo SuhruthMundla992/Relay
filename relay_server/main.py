@@ -8,6 +8,7 @@ Run it:   relay-server            (or: python -m relay_server.main)
 from __future__ import annotations
 
 import logging
+import time
 from contextlib import asynccontextmanager
 from functools import partial
 
@@ -15,9 +16,10 @@ import asyncpg
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from relay_server import accounts, claims, conflicts, feed, history, hub, notes, projects, sessions, sync
+from relay_server import accounts, admin, claims, conflicts, feed, history, hub, notes, projects, sessions, sync
 from relay_server.config import Settings
 from relay_server.db import Database
+from relay_server.monitor import Monitor
 
 log = logging.getLogger(__name__)
 
@@ -60,17 +62,30 @@ def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAP
     app.state.settings = settings
     app.state.db = Database(settings.database_url.get_secret_value(), schema=schema, role=settings.database_role)
     app.state.hub = hub.Hub()
+    app.state.monitor = Monitor()  # request counts and times, for the operator's dev page
     # Who a Google sign-in belongs to. Tests swap in their own, so they never call Supabase.
     app.state.check_sign_in = partial(accounts.supabase_user, settings)
     app.state.code_guards = accounts.Guards()
 
-    for part in (projects, sync, conflicts, hub, accounts, sessions, claims, notes, feed, history):
+    for part in (projects, sync, conflicts, hub, accounts, sessions, claims, notes, feed, history, admin):
         app.include_router(part.router)
 
     @app.get("/health")
     async def health() -> dict:
         """Is the server up? Says nothing about any project."""
         return {"ok": True}
+
+    @app.middleware("http")
+    async def timed(request: Request, call_next):
+        """Counts each request by its route (never the real ids in it), how long it took and its status."""
+        started, status = time.perf_counter(), 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            return response
+        finally:
+            route = getattr(request.scope.get("route"), "path", "(no such route)")
+            app.state.monitor.record(f"{request.method} {route}", (time.perf_counter() - started) * 1000, status)
 
     async def database_trouble(request: Request, error: Exception) -> JSONResponse:
         # A database problem is "try again soon", never "you did something wrong".
