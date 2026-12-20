@@ -41,7 +41,7 @@ from relay_cli.api_client import ApiClient, NotLoggedIn, Refused, TooManyTries
 from relay_cli.daemon import SETTINGS_FILE, link_folder, relay_home, run_folder
 from relay_cli.main import DEFAULT_SERVER
 from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
-from relay_core.schemas import (Moment, ProjectJoined, ProjectSettings, PromptSharing, Recall, ResolveConflict,
+from relay_core.schemas import (DeleteProject, Moment, ProjectJoined, ProjectSettings, PromptSharing, Recall, ResolveConflict,
                                 RestoreAnswer, RestoreRequest, RestoreScope, SignInSetup)
 
 FOLDERS_FILE = "folders.json"  # in ~/.relay/: which folders this computer has linked
@@ -376,6 +376,10 @@ class ConnectAgent(BaseModel):
     agent: str = Field(max_length=40)
 
 
+class Revoke(BaseModel):
+    this_one: bool = False  # the laptop being revoked is this computer: stop syncing it here too
+
+
 class Decision(BaseModel):
     path: str
     choice: str
@@ -535,6 +539,20 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
 
         return await _ask(call())
 
+    async def key_works(project_id: str) -> bool:
+        """Does this computer's saved key for the project still work? Unsure (offline) counts as yes."""
+        login = config.load_token(project_id, home=relay_home())
+        if login is None:
+            return False
+        try:
+            async with ApiClient(login[0], login[1], UUID(project_id)) as api:
+                await api.info()
+        except NotLoggedIn:
+            return False
+        except (Offline, Refused):
+            return True
+        return True
+
     async def finish_join(url: str, joined: ProjectJoined, place: Path, wanted: str | None, use_existing: bool,
                           agents: list[str]) -> dict:
         """The owner said yes (or there was nobody to ask): make the folder, link it, and start syncing."""
@@ -544,8 +562,23 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
 
         info = await _ask(look())
         pid = str(joined.project_id)
-        if any(p["project_id"] == pid for p in known_projects()):
-            raise Problem(f"This computer is already in '{info.name}'. It's in your list.")
+        listed = next((p for p in known_projects() if p["project_id"] == pid), None)
+        if listed is not None:
+            if await key_works(pid):
+                raise Problem(f"This computer is already in '{info.name}'. It's in your list.")
+            # Its old key stopped working (removed, left, or this laptop revoked) and the owner let you back
+            # in: the same folder carries on with the new key.
+            await folders.stop(pid)
+            folders.syncing.pop(pid, None)
+            old_folder = Path(listed["folder"])
+            if old_folder.is_dir():
+                _link(old_folder, joined.project_id, url, joined.device_token)
+                _remember({**listed, "name": info.name, "code": info.code})
+                connected = _connect_agents(old_folder, agents)
+                folders.start(pid)
+                return {"id": pid, "code": info.code, "folder": str(old_folder), "name": info.name,
+                        "agents": connected}
+            _forget(pid)  # its folder is gone: make a new one, below
         if use_existing:
             folder = _existing_folder(place)  # its files are shared, and the project's files arrive in it
         else:
@@ -1032,6 +1065,41 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
     async def change_project_settings(project_id: str, body: ProjectSettings):
         """Owner settings: the server refuses anyone else (anyone may, in a project with no owner)."""
         return await as_member(project_id, lambda api: api.change_settings(body))
+
+    # --- People: everyone sees who's in it and their own laptops; the owner removes people and deletes it ---
+
+    async def gone_from_here(project_id: str) -> None:
+        """This computer's key no longer works for the project: stop syncing it and take it off the list."""
+        await folders.stop(project_id)
+        folders.syncing.pop(project_id, None)
+        _forget(project_id)
+
+    @app.get("/api/projects/{project_id}/people")
+    async def project_people(project_id: str):
+        return await as_member(project_id, lambda api: api.people())
+
+    @app.post("/api/projects/{project_id}/people/{member_id}/remove")
+    async def remove_person(project_id: str, member_id: UUID):
+        return await as_member(project_id, lambda api: api.remove_member(member_id))
+
+    @app.post("/api/projects/{project_id}/laptops/{device_id}/revoke")
+    async def revoke_laptop(project_id: str, device_id: UUID, body: Revoke):
+        done = await as_member(project_id, lambda api: api.revoke_laptop(device_id))
+        if body.this_one:
+            await gone_from_here(project_id)
+        return {**done, "gone": body.this_one}
+
+    @app.post("/api/projects/{project_id}/leave")
+    async def leave_project(project_id: str):
+        done = await as_member(project_id, lambda api: api.leave())
+        await gone_from_here(project_id)
+        return {**done, "gone": True}
+
+    @app.post("/api/projects/{project_id}/delete")
+    async def delete_project(project_id: str, body: DeleteProject):
+        done = await as_member(project_id, lambda api: api.delete_project(body.code))
+        await gone_from_here(project_id)
+        return {**done, "gone": True}
 
     @app.post("/api/projects/{project_id}/prompts")
     async def share_prompts(project_id: str, body: PromptSharing):

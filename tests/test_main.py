@@ -69,7 +69,7 @@ def test_every_project_route_checks_membership():
             checked += 1
             assert project_member in [d.call for d in route.dependant.dependencies], route.path
             assert current_member not in [d.call for d in route.dependant.dependencies], route.path
-    assert checked == 32  # so this test can't pass by finding nothing
+    assert checked == 37  # so this test can't pass by finding nothing
 
 
 def test_the_api_map_is_only_shown_in_dev_mode():

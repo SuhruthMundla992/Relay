@@ -21,6 +21,7 @@ class Member:
     id: UUID
     name: str
     project_id: UUID
+    device_id: UUID | None = None  # the laptop the request came from
 
 
 def hash_token(token: str) -> str:
@@ -38,10 +39,10 @@ async def member_for_token(db: Database, token: str) -> Member | None:
     """Who this token belongs to. For requests, and for the live connection."""
     async with db.connection() as conn:
         row = await conn.fetchrow(
-            """SELECT m.id, m.name, m.project_id FROM devices d JOIN members m ON m.id = d.member_id
-               WHERE d.token_hash = $1""",
+            """SELECT m.id, m.name, m.project_id, d.id AS device_id FROM devices d JOIN members m ON m.id = d.member_id
+               WHERE d.token_hash = $1 AND m.removed_at IS NULL""",
             hash_token(token))
-    return Member(row["id"], row["name"], row["project_id"]) if row else None
+    return Member(row["id"], row["name"], row["project_id"], row["device_id"]) if row else None
 
 
 async def current_member(request: Request) -> Member:

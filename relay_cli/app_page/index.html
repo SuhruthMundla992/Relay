@@ -115,6 +115,8 @@
   .section:last-child { border-bottom: 0; }
   .section h4 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
   .kv { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+  .person { padding: 6px 0; border-bottom: 1px solid var(--band); }
+  .kv.laptop { margin: 2px 0 2px 14px; font-size: 13px; }
   .kv .grow { flex: 1; min-width: 0; word-break: break-all; }
   .kv .grow.words { word-break: normal; overflow-wrap: anywhere; }  /* sentences, not paths */
   .banner { border-radius: 8px; padding: 10px 12px; margin-top: 14px; }
@@ -587,6 +589,8 @@ $("popups").addEventListener("click", async (e) => {
     if (act === "accept" || act === "decline") {
       const r = await call(`/api/requests/${b.dataset.id}`, { approve: act === "accept" });
       toast(r.status === "approved" ? "Let them in. Their laptop joins in a few seconds." : "Declined");
+      // An open Owner settings shows them now, and their laptop once it has joined.
+      if (openId && (view === "owner" || view === "settings")) { loadSettings(); setTimeout(loadSettings, 6000); }
     } else {
       await call(`/api/projects/${b.dataset.project}/resolve`, { path: b.dataset.path, choice: act });
       toast(act === "mine" ? "Kept your version" : "Took their version");
@@ -960,9 +964,28 @@ function showView(v) {
 
 async function loadSettings() {
   const id = openId; if (!id) return;
-  try { const found = await call(`/api/projects/${enc(id)}/settings`); if (openId === id) extra = { id, settings: found, error: null }; }
-  catch (e) { if (openId === id) extra = { id, settings: null, error: e.message }; }
-  if (openId === id) renderPanel();
+  const [found, people] = await Promise.allSettled([call(`/api/projects/${enc(id)}/settings`),
+                                                    call(`/api/projects/${enc(id)}/people`)]);
+  if (openId !== id) return;
+  extra = found.status === "fulfilled" ? { id, settings: found.value, error: null } : { id, settings: null, error: found.reason.message };
+  extra.people = people.status === "fulfilled" ? people.value : null;
+  renderPanel();
+}
+
+// --- People: laptops (yours, or everyone's for the owner), removing someone, leaving, deleting ---
+const shortId = (id) => String(id).slice(0, 8);
+function ago(when) {
+  const s = Math.max(0, (Date.now() - new Date(when).getTime()) / 1000);
+  return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago`
+       : `${Math.floor(s / 86400)} days ago`;
+}
+function laptopRows(person, p) {
+  if (!person.laptops.length) return `<div class="hint" style="margin:2px 0 0">No laptops linked.</div>`;
+  return person.laptops.map((l) => `<div class="kv laptop"><span class="grow">${esc(l.name || "A laptop")}
+      ${l.this_one ? `<span class="chip ok">This laptop</span>` : ""}
+      <span class="muted"> · added ${esc(new Date(l.added).toLocaleDateString())} · ${l.last_seen ? `last connected ${esc(ago(l.last_seen))}` : "hasn't connected yet"}</span></span>
+    <button class="btn small" data-act="revoke" data-laptop="${esc(l.id)}" data-this="${l.this_one ? "1" : ""}"
+            data-what="${esc(l.this_one ? "this laptop" : person.you ? `your ${l.name || "laptop"}` : `${person.name}'s ${l.name || "laptop"}`)}">Revoke</button></div>`).join("");
 }
 
 // --- Settings: yours, on this computer ---
@@ -995,6 +1018,13 @@ function settingsHtml(p) {
       <div class="hint">Connecting adds Relay's tools to your agent's settings in this folder; disconnecting takes them out. It's just for you: Relay doesn't sync these settings, so each teammate connects their own agent.</div>
     </div>
     <div class="section">
+      <h4>Your laptops</h4>
+      ${(() => { const people = extra.id === p.id ? extra.people : null;
+                 const me = people && people.people.find((x) => x.you);
+                 return me ? laptopRows(me, p) : `<span class="muted">Looking…</span>`; })()}
+      <div class="hint">Revoke an old or lost laptop and it can't sync this project any more. Revoking this one stops it here too.</div>
+    </div>
+    <div class="section">
       <h4>Folder</h4>
       <div class="kv"><span class="grow">${esc(p.folder)}</span>
         <button class="btn small" data-act="open" ${p.folder_exists ? "" : "disabled"}>Open</button></div>
@@ -1003,6 +1033,9 @@ function settingsHtml(p) {
     <div class="section">
       <button class="btn danger" data-act="remove">Remove from Relay</button>
       <div class="hint">Stops syncing and takes it off this list. The folder and its files stay on your computer.</div>
+      ${extra.id === p.id && extra.people && !extra.people.you_own_it ? `
+      <button class="btn danger" data-act="leave" style="margin-top:12px">Leave project</button>
+      <div class="hint">Leaves the project for good: your laptops stop syncing it, and to come back you'd ask the owner again. Your files stay here.</div>` : ""}
     </div>`;
 }
 
@@ -1028,11 +1061,24 @@ function ownerHtml(p) {
       <div class="actions"><button class="btn primary" data-act="save-owner">Save</button></div>
     </div>
     <div class="section">
-      <h4>Members (${s.members.length})</h4>
-      ${s.members.map((m) => `<div class="kv"><span class="grow">${esc(m)}${s.owner && m === s.owner ? ` <span class="chip ok">Owner</span>` : ""}</span></div>`).join("")}
+      <h4>People (${extra.people ? extra.people.people.length : s.members.length})</h4>
+      ${extra.people ? extra.people.people.map((m) => `<div class="person">
+          <div class="kv"><span class="grow"><strong>${esc(m.name)}</strong>${m.email ? ` <span class="muted">${esc(m.email)}</span>` : ""}
+            ${m.owner ? ` <span class="chip ok">Owner</span>` : ""}${m.you ? ` <span class="chip">You</span>` : ""}</span>
+            ${extra.people.you_own_it && !m.you ? `<button class="btn small danger" data-act="remove-person" data-member="${esc(m.member_id)}" data-name="${esc(m.name)}">Remove</button>` : ""}</div>
+          ${extra.people.you_own_it ? laptopRows(m, p) : ""}</div>`).join("")
+        : s.members.map((m) => `<div class="kv"><span class="grow">${esc(m)}</span></div>`).join("")}
       <div class="kv"><span class="grow">Join code: <span class="code">${esc(p.code)}</span></span><button class="btn small" data-act="copy">Copy</button></div>
-      <div class="hint">${s.owner ? "People who use the code ask to join, and you get a pop-up to let each one in." : "Anyone with the code joins straight away."}</div>
-    </div>`;
+      <div class="hint">${s.owner ? "People who use the code ask to join, and you get a pop-up to let each one in. Removing someone stops their laptops at once; their past work keeps their name."
+                                  : "Anyone with the code joins straight away."}</div>
+    </div>
+    ${extra.people && extra.people.you_own_it ? `<div class="section">
+      <h4>Delete project</h4>
+      <div class="hint" style="margin:0 0 8px">Deletes ${esc(p.name)} and all its history for everyone. It can't be undone. Files on people's laptops stay there.</div>
+      <label for="oDeleteCode">Type the project's code (${esc(p.code)}) to confirm</label>
+      <input class="field" id="oDeleteCode" autocomplete="off" spellcheck="false">
+      <div class="actions"><button class="btn danger" data-act="delete-project">Delete project</button></div>
+    </div>` : ""}`;
 }
 
 // --- Version control: restores, and each file's history. Restoring starts from a version of a file:
@@ -1226,6 +1272,12 @@ $("pBody").addEventListener("click", async (e) => {
   if (act === "disconnect" && !confirm(`Disconnect ${b.dataset.name}? Relay's tools and hooks come out of ${b.dataset.file} `
       + `in this folder. Only yours: teammates' agents stay as they are.`)) return;
   if (act === "cancel-restore" && !confirm(`Cancel restore #${b.dataset.n}? Nothing has changed yet, and nothing will.`)) return;
+  if (act === "revoke" && !confirm(`Revoke ${b.dataset.what}? It can't sync ${p.name} any more.`
+      + (b.dataset.this ? " This computer stops syncing it now; the folder and files stay." : ""))) return;
+  if (act === "remove-person" && !confirm(`Remove ${b.dataset.name} from ${p.name}? Their laptops stop syncing at once. `
+      + "Their past work keeps their name. To come back, they'd ask again.")) return;
+  if (act === "leave" && !confirm(`Leave ${p.name}? Your laptops stop syncing it. To come back, you'd ask the owner again.`)) return;
+  if (act === "delete-project" && !confirm(`Delete ${p.name} and all its history for everyone? This can't be undone.`)) return;
   const restoreUrl = (n) => `/api/projects/${enc(p.id)}/restores/${n}`;
   b.disabled = true;
   try {
@@ -1259,6 +1311,14 @@ $("pBody").addEventListener("click", async (e) => {
     } else if (act === "cancel-restore") {
       const r = await call(`${restoreUrl(b.dataset.n)}/cancel`, {});
       toast(r.message); await loadVersions(false);
+    } else if (act === "revoke" || act === "remove-person" || act === "leave" || act === "delete-project") {
+      const base = `/api/projects/${enc(p.id)}`;
+      const done = act === "revoke" ? await call(`${base}/laptops/${enc(b.dataset.laptop)}/revoke`, { this_one: !!b.dataset.this })
+                 : act === "remove-person" ? await call(`${base}/people/${enc(b.dataset.member)}/remove`, {})
+                 : act === "leave" ? await call(`${base}/leave`, {})
+                 : await call(`${base}/delete`, { code: $("oDeleteCode").value });
+      toast(done.message);
+      if (done.gone) { $("pClose").click(); await refresh(); } else await loadSettings();
     } else if (act === "disconnect") {
       const done = await call(`/api/projects/${enc(p.id)}/disconnect`, { agent: b.dataset.agent });
       toast(`${done.name} disconnected. Restart it to drop Relay's tools.`);
@@ -1273,6 +1333,7 @@ $("pBody").addEventListener("click", async (e) => {
       if (act === "stop") toast("Stopped. Pending changes were sent first.");
     }
   } catch (err) { toast(err.message); }
+  b.disabled = false;  // a redraw normally does this, but not while you're typing in the panel (say, a retry)
   await refresh();
 });
 

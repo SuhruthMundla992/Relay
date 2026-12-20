@@ -151,7 +151,8 @@ async def info(db: Database, project_id: UUID) -> ProjectInfo:
         if project is None:
             raise HTTPException(404, "This project doesn't exist any more.")
         members = await conn.fetch(
-            "SELECT name FROM members WHERE project_id = $1 ORDER BY joined_at, name", project_id)
+            "SELECT name FROM members WHERE project_id = $1 AND removed_at IS NULL ORDER BY joined_at, name",
+            project_id)
     return ProjectInfo(id=project_id, name=project["name"], code=project["code"],
                        version=project["current_version"], members=[Person(name=m["name"]) for m in members])
 

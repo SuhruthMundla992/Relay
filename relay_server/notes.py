@@ -639,11 +639,12 @@ async def _renew_claims(tx, session_id: UUID, files: list[str]) -> None:
 
 
 async def _member_named(tx, project_id: UUID, name: str) -> UUID:
-    found = await tx.fetchval("SELECT id FROM members WHERE project_id = $1 AND lower(name) = lower($2)",
-                              project_id, name.strip())
+    found = await tx.fetchval(
+        "SELECT id FROM members WHERE project_id = $1 AND lower(name) = lower($2) AND removed_at IS NULL",
+        project_id, name.strip())
     if found is None:
         names = [r["name"] for r in await tx.fetch(
-            "SELECT name FROM members WHERE project_id = $1 ORDER BY name", project_id)]
+            "SELECT name FROM members WHERE project_id = $1 AND removed_at IS NULL ORDER BY name", project_id)]
         raise HTTPException(422, f"Nobody called {name!r} is in this project. Members: {', '.join(names)}.")
     return found
 

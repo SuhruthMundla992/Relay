@@ -10,6 +10,7 @@ The CLI's commands: it defines every `relay ...` command. The `relay` command it
 | --- | --- | --- |
 | `relay login` / `relay logout` | Sign in with Google (opens your browser; see `account.md`) / sign out on this computer. Written Dec 19, 2026 | Yes |
 | `relay requests` / `relay accept ID` / `relay decline ID` | People waiting to join your projects; let one in or say no (the first few letters of the ID are enough). Written Dec 19, 2026 | Yes |
+| `relay people` / `relay remove NAME` / `relay revoke ID` / `relay leave` / `relay delete-project` | Who is in this project and your laptops (the owner sees everyone's, and emails); the owner removes someone; revoke an old laptop; leave; the owner deletes the project (type its code). Each asks first (`--yes` skips, except delete). Written Dec 20, 2026 (`people.md`) | Yes |
 | `relay upload ./my-app` | Create a project from a folder | Yes |
 | `relay open <project> [folder]` | Download the project if needed, then start the daemon for it | Yes |
 | `relay setup` | Detect dependencies and install them after you confirm | Yes |

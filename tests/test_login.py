@@ -235,3 +235,153 @@ def test_sign_in_make_a_project_and_let_a_teammate_in_from_the_terminal(google_s
     from relay_cli.api_client import NotLoggedIn
     with pytest.raises(NotLoggedIn):
         asyncio.run(still_known(ben_token))
+
+
+@pytest.mark.real_db
+def test_owner_controls_from_the_terminal(google_server, tmp_path, monkeypatch):
+    monkeypatch.setenv("RELAY_SERVER", google_server)
+    login_as("ana", monkeypatch, tmp_path)
+    ana_token = config.load(tmp_path / "home-ana", "account.json", None)["account_token"]
+    (tmp_path / "a").mkdir()
+    code = relay("create", "demo", "--name", "Ana", "--folder", tmp_path / "a").output.split("relay join ")[1].split()[0]
+
+    async def ana_says_yes():
+        async with ApiClient(google_server, ana_token) as api:
+            for asking in (await api.me()).asking:
+                await api.decide_request(asking.request_id, True)
+
+    monkeypatch.setattr(cli, "_pause", ana_says_yes)
+    login_as("ben", monkeypatch, tmp_path)
+    (tmp_path / "b").mkdir()
+    assert relay("join", code, "--name", "Ben", "--folder", tmp_path / "b").exit_code == 0
+
+    # Ben sees who's in it and his own laptop, but not emails, and can't remove anyone.
+    seen = relay("people", "--folder", tmp_path / "b")
+    assert "Ana  (owner)" in seen.output and "Ben  (you)" in seen.output and "@example.com" not in seen.output
+    assert "(this laptop)" in seen.output and "relay leave" in seen.output
+    refused = relay("remove", "Ana", "--yes", "--folder", tmp_path / "b")
+    assert refused.exit_code == 1 and "Only the project's owner" in refused.output
+
+    # Ana sees emails and every laptop, and removes Ben; his folder's key stops working.
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home-ana"))
+    listed = relay("people", "--folder", tmp_path / "a")
+    assert "Ben <ben@example.com>" in listed.output and "relay remove NAME" in listed.output
+    assert "Nothing changed." in runner.invoke(cli.app, ["remove", "Ben", "--folder", str(tmp_path / "a")],
+                                               input="n\n").output
+    removed = relay("remove", "Ben", "--yes", "--folder", tmp_path / "a")
+    assert removed.exit_code == 0 and "Ben was removed" in removed.output
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home-ben"))
+    assert relay("people", "--folder", tmp_path / "b").exit_code == 1
+
+    # Ana's second computer (its own Relay home, signed in to the same account) joins at once: she's a member.
+    config.save(tmp_path / "home-ana2", "account.json", config.load(tmp_path / "home-ana", "account.json", None))
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home-ana2"))
+    (tmp_path / "a2").mkdir()
+    assert relay("join", code, "--name", "Ana", "--folder", tmp_path / "a2").exit_code == 0
+    # From her first computer, she revokes the second by its ID.
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home-ana"))
+    other = [line.split()[0] for line in relay("people", "--folder", tmp_path / "a").output.splitlines()
+             if line.startswith("    ") and "(this laptop)" not in line]
+    assert len(other) == 1
+    revoked = relay("revoke", other[0], "--yes", "--folder", tmp_path / "a")
+    assert revoked.exit_code == 0 and "can't sync this project any more" in revoked.output
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home-ana2"))
+    assert relay("people", "--folder", tmp_path / "a2").exit_code == 1
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home-ana"))
+
+    # Deleting needs the code typed; a blank answer changes nothing.
+    assert "Nothing changed." in runner.invoke(cli.app, ["delete-project", "--folder", str(tmp_path / "a")],
+                                               input="\n").output
+    wrong = runner.invoke(cli.app, ["delete-project", "--folder", str(tmp_path / "a")], input="NOPE22\n")
+    assert wrong.exit_code == 1 and f"type the project's code ({code})" in wrong.output
+    gone = runner.invoke(cli.app, ["delete-project", "--folder", str(tmp_path / "a")], input=f"{code}\n")
+    assert gone.exit_code == 0 and "demo was deleted" in gone.output
+    assert relay("people", "--folder", tmp_path / "a").exit_code == 1
+
+
+@pytest.mark.real_db
+def test_the_relay_app_shows_people_and_takes_a_deleted_project_off_the_list(google_server, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from relay_cli import local_app
+
+    monkeypatch.setenv("RELAY_SERVER", google_server)
+    login_as("ana", monkeypatch, tmp_path)  # the page and the terminal share this computer's sign-in
+    app = local_app.create_app("page-secret", None, local_app.LocalServer(port=-1), check_every=None)
+    page = {"X-Relay-Token": "page-secret"}
+    with TestClient(app) as c:
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Ana", "location": str(tmp_path / "p")},
+                      headers=page)
+        assert made.status_code == 200, made.text
+        pid, code = made.json()["id"], made.json()["code"]
+        people = c.get(f"/api/projects/{pid}/people", headers=page).json()
+        assert people["you_own_it"] is True and people["people"][0]["email"] == "ana@example.com"
+        assert people["people"][0]["laptops"][0]["this_one"] is True
+        assert c.post(f"/api/projects/{pid}/leave", headers=page, json={}).status_code == 400  # the owner can't leave
+        wrong = c.post(f"/api/projects/{pid}/delete", headers=page, json={"code": "NOPE22"})
+        assert wrong.status_code == 400 and code in wrong.json()["error"]
+        assert [p["id"] for p in c.get("/api/state", headers=page).json()["projects"]] == [pid]
+        done = c.post(f"/api/projects/{pid}/delete", headers=page, json={"code": code})
+        assert done.status_code == 200 and done.json()["gone"] is True
+        assert c.get("/api/state", headers=page).json()["projects"] == []  # off the list; the folder stays
+    assert (tmp_path / "p" / "demo").is_dir()
+
+
+@pytest.mark.real_db
+def test_removed_then_let_back_in_carries_on_in_the_same_folder_in_the_relay_app(google_server, tmp_path, monkeypatch):
+    """Found by hand: the old, dead project in the list made the app say "already in it" forever."""
+    from fastapi.testclient import TestClient
+
+    from relay_cli import local_app
+
+    monkeypatch.setenv("RELAY_SERVER", google_server)
+    login_as("ana", monkeypatch, tmp_path)
+    ana_token = config.load(tmp_path / "home-ana", "account.json", None)["account_token"]
+    (tmp_path / "a").mkdir()
+    code = relay("create", "demo", "--name", "Ana", "--folder", tmp_path / "a").output.split("relay join ")[1].split()[0]
+    owner = {"Authorization": f"Bearer {ana_token}"}
+
+    def ana_answers_everyone():
+        for asking in httpx.get(f"{google_server}/me", headers=owner).json()["asking"]:
+            httpx.post(f"{google_server}/account/requests/{asking['request_id']}", json={"approve": True}, headers=owner)
+
+    login_as("ben", monkeypatch, tmp_path)
+    app = local_app.create_app("page-secret", None, local_app.LocalServer(port=-1), check_every=None)
+    page = {"X-Relay-Token": "page-secret"}
+    ask = {"code": code, "your_name": "Ben", "location": str(tmp_path / "b")}
+    with TestClient(app) as c:
+        def check():
+            return c.portal.call(c.app.state.check_account)
+
+        assert c.post("/api/join", json=ask, headers=page).json()["waiting"] is True
+        ana_answers_everyone()
+        check()
+        [first] = c.get("/api/state", headers=page).json()["projects"]
+        folder = first["folder"]
+
+        # Ana removes Ben. His app still lists the project, with a key that no longer works.
+        ana_laptop = _laptop_key(first["id"], tmp_path / "home-ana")
+        ben_id = [p for p in httpx.get(f"{google_server}/projects/{first['id']}/people",
+                                       headers=ana_laptop).json()["people"] if p["name"] == "Ben"]
+        removed = httpx.delete(f"{google_server}/projects/{first['id']}/people/{ben_id[0]['member_id']}",
+                               headers=ana_laptop)
+        assert removed.status_code == 200, removed.text
+        assert c.get(f"/api/projects/{first['id']}/people", headers=page).status_code == 400  # his key is dead
+
+        # He asks again and is let back in: the same folder carries on, with no second copy made.
+        again = c.post("/api/join", json=ask, headers=page)
+        assert again.status_code == 200 and again.json()["waiting"] is True, again.text
+        ana_answers_everyone()
+        check()
+        state = c.get("/api/state", headers=page).json()
+        assert [p["folder"] for p in state["projects"]] == [folder]
+        assert all(w["status"] != "problem" for w in state["waiting"])
+        assert sorted(p.name for p in (tmp_path / "b").iterdir()) == ["demo"]
+        people = c.get(f"/api/projects/{first['id']}/people", headers=page)
+        assert people.status_code == 200 and [p["name"] for p in people.json()["people"]] == ["Ana", "Ben"]
+
+
+def _laptop_key(project_id, home):
+    """The Authorization header of the laptop key one computer (a Relay home) keeps for a project."""
+    _, token = config.load_token(project_id, home=home)
+    return {"Authorization": f"Bearer {token}"}

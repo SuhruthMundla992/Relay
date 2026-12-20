@@ -42,6 +42,7 @@ class Listener:
         self.queue: asyncio.Queue[str] = asyncio.Queue(QUEUE_LIMIT)
         self.writer: asyncio.Task | None = None
         self.fell_behind = False
+        self.shut_out: int | None = None  # a close code: removed, revoked or deleted, so don't reconnect
 
 
 class Hub:
@@ -51,6 +52,19 @@ class Hub:
     def connected(self, project_id: UUID) -> int:
         """How many laptops are connected to a project. For tests and status."""
         return len(self._rooms.get(project_id, ()))
+
+    def shut_out(self, project_id: UUID, member_id: UUID | None = None) -> int:
+        """Close the live connections of one member (removed, left, or a laptop revoked), or of everyone
+        in the project (deleted). They're told the key is no longer known; a laptop still allowed in
+        reconnects at once. Returns how many were closed."""
+        closed = 0
+        for listener in list(self._rooms.get(project_id, ())):
+            if member_id is None or listener.member.id == member_id:
+                listener.shut_out = UNKNOWN_TOKEN
+                if listener.writer:
+                    listener.writer.cancel()
+                closed += 1
+        return closed
 
     def connected_total(self) -> int:
         """How many laptops are connected right now, in every project. For the operator's dev page."""
@@ -86,7 +100,9 @@ class Hub:
             await asyncio.gather(listener.writer, reader, return_exceptions=True)
         finally:
             self._leave(project_id, listener)
-        if listener.fell_behind:
+        if listener.shut_out is not None:
+            await _close_quietly(websocket, listener.shut_out, "This laptop's key no longer works here.")
+        elif listener.fell_behind:
             await _close_quietly(websocket, TRY_AGAIN, "Fell behind. Reconnect and catch up.")
 
     async def close_all(self) -> None:
@@ -109,6 +125,7 @@ class Hub:
             return UNKNOWN_TOKEN
         if member.project_id != project_id:
             return NOT_A_MEMBER
+        await _seen(db, member, websocket.headers.get("x-relay-laptop", ""))
         return member
 
     async def _write(self, listener: Listener) -> None:
@@ -139,6 +156,17 @@ class Hub:
             room.discard(listener)
             if not room:
                 del self._rooms[project_id]
+
+
+async def _seen(db, member: Member, laptop: str) -> None:
+    """Remember when this laptop last connected, and its computer's name, so people can tell laptops apart."""
+    name = " ".join(laptop.split())[:60] or None
+    try:
+        async with db.connection() as conn:
+            await conn.execute("UPDATE devices SET last_seen = now(), name = coalesce($2, name) WHERE id = $1",
+                               member.device_id, name)
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
+        log.warning("Couldn't note when a laptop connected")  # never a reason to refuse it
 
 
 async def _close_quietly(websocket: WebSocket, code: int, reason: str) -> None:

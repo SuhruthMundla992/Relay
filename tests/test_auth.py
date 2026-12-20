@@ -41,7 +41,7 @@ def db():
 @pytest.fixture
 def token(db):
     token, token_hash = new_device_token()
-    db.rows[token_hash] = {"id": uuid4(), "name": "Alex", "project_id": PROJECT}
+    db.rows[token_hash] = {"id": uuid4(), "name": "Alex", "project_id": PROJECT, "device_id": uuid4()}
     return token
 
 

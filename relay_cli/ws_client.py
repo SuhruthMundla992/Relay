@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import random
+import socket
 from typing import Callable
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
@@ -56,7 +57,8 @@ class LiveConnection:
                  notify: Callable[[str], None] = print, sleep: Callable = asyncio.sleep,
                  alert: Callable[[str, str], None] | None = None):
         self.url = live_url(server_url, project_id)
-        self._headers = {"Authorization": f"Bearer {token}"}
+        # The computer's name, so its owner can tell their laptops apart (and revoke an old one).
+        self._headers = {"Authorization": f"Bearer {token}", "X-Relay-Laptop": socket.gethostname().encode("ascii", "ignore").decode()[:60]}
         self._submit = submit  # SyncEngine.submit
         self._notify = notify
         self._alert = alert  # (title, text): a pop-up on the screen, for things that need the person

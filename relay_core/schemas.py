@@ -767,3 +767,43 @@ class AdminStats(Message):
     recent: list[dict[str, Any]]  # {at, what, who, project}
     requests: list[dict[str, Any]]  # {route, count, errors, typical_ms, slow_ms}, busiest first
     errors: list[dict[str, Any]]  # the latest failed requests: {route, status, at}
+
+
+# --- People and the owner's controls ---
+
+class Laptop(Message):
+    id: UUID
+    name: str | None = None  # the computer's name, sent when it connects
+    added: datetime
+    last_seen: datetime | None = None  # the last time it connected for live updates
+    this_one: bool = False  # the laptop asking
+
+
+class PersonInProject(Message):
+    member_id: UUID
+    name: str
+    email: str | None = None  # only shown to the owner
+    owner: bool
+    you: bool
+    joined: datetime
+    laptops: list[Laptop]  # yours; the owner sees everyone's
+
+
+class People(Message):
+    """GET /projects/{id}/people"""
+
+    you_own_it: bool
+    people: list[PersonInProject]
+
+
+class DeleteProject(Message):
+    """POST /projects/{id}/delete: the project's code, typed by the owner to confirm."""
+
+    code: str = Field(max_length=20)
+
+
+class Done(Message):
+    """The reply to remove, revoke, leave and delete: what happened, in plain words."""
+
+    message: str
+    member_id: UUID | None = Field(None, exclude=True)  # for the server's own use: never sent
