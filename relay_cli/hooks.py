@@ -91,6 +91,7 @@ class Agent:
     reply: Callable[[str, Outcome], str]  # (event, outcome) -> what to print, in this agent's format
     programs: tuple[str, ...] = ()  # its program's name, lower case, without ".exe" (see running_agent)
     notes_later: bool = False  # can't show a note after an edit: keep it for the next prompt event
+    brief_later: bool = False  # can't show a briefing at a prompt: keep it for the turn's first tool call
 
 
 # --- The adapters (plan/relay_cli/hook_adapters.md) ---
@@ -280,6 +281,38 @@ def cursor_reply(event: str, outcome: Outcome) -> str:
     return ""
 
 
+# Grok Build (xAI): UserPromptSubmit, PostToolUse, Stop, in Claude Code's file format. Fields
+# are camelCase, with Claude's snake_case copies of some (session_id, tool_name, tool_input).
+# Its own edit tools are search_replace, hashline_edit and write; under its Cursor preset,
+# StrReplace and Write. A prompt hook's output never reaches the model (Grok's docs: "an
+# allowing hook's stdout / additionalContext is discarded"), so its agent calls get_briefing;
+# after an edit, hookSpecificOutput.additionalContext does reach it.
+GROK_EDIT_TOOLS = {"search_replace", "hashline_edit", "write", "StrReplace", "Write", "Edit", "MultiEdit"}
+
+
+def grok_read(event: str, data: dict) -> HookInput | None:
+    got = HookInput(conversation=_text(data.get("sessionId")) or _text(data.get("session_id"))
+                    or os.environ.get("GROK_SESSION_ID") or "default",
+                    folder=_text(data.get("cwd")) or _text(data.get("workspaceRoot"))
+                    or os.environ.get("GROK_WORKSPACE_ROOT"))
+    if event == "prompt":
+        got.prompt = _text(data.get("prompt"))
+        return got if got.prompt else None
+    if event == "edit":
+        if (_text(data.get("toolName")) or _text(data.get("tool_name"))) not in GROK_EDIT_TOOLS:
+            return got  # any other tool: no files, but it can carry the prompt's briefing (brief_later)
+        given = _dict(data.get("toolInput") if "toolInput" in data else data.get("tool_input"))
+        got.files = _path_in(given, "file_path", "path", "target_file", "filePath")
+        return got
+    return got
+
+
+def grok_reply(event: str, outcome: Outcome) -> str:
+    if event == "edit" and outcome.context:
+        return _context_json("PostToolUse", outcome)
+    return ""  # the prompt hook can't add context (its agent calls get_briefing); Stop: nothing
+
+
 AGENTS = {
     "claude-code": Agent("Claude Code", claude_code_read, claude_code_reply, programs=("claude",)),
     "codex": Agent("Codex", codex_read, codex_reply, programs=("codex",)),
@@ -288,6 +321,8 @@ AGENTS = {
                          notes_later=True),
     "copilot": Agent("GitHub Copilot", copilot_read, copilot_reply, programs=("copilot", "code")),
     "cursor": Agent("Cursor", cursor_read, cursor_reply, programs=("cursor",)),
+    # Grok Build installs as ~/.grok/bin/agent-host.exe (Windows, 2.0.25), with `grok` as its command.
+    "grok": Agent("Grok Build", grok_read, grok_reply, programs=("grok", "agent-host"), brief_later=True),
 }
 
 
@@ -307,8 +342,10 @@ def running_agent(me: int | None = None, processes: Callable | None = None) -> A
     found = agent_process_info(me, processes)
     if found is None:
         return None
-    name = re.split(r"[\s._-]", found[1].lower().rsplit("/", 1)[-1].rsplit("\\", 1)[-1], maxsplit=1)[0]
-    return next((a for a in AGENTS.values() if name in a.programs), None)
+    program = found[1].lower().rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    stem = program.removesuffix(".exe")  # a whole name with a dash, like Grok's "agent-host"
+    name = re.split(r"[\s._-]", program, maxsplit=1)[0]  # "codex-x86_64.exe" is Codex
+    return next((a for a in AGENTS.values() if stem in a.programs or name in a.programs), None)
 
 
 def agent_name(given: str) -> str:
@@ -362,7 +399,8 @@ def main(event: str, agent: str, stdin: str | None = None, env: dict | None = No
             # Another agent running this one's hooks (Copilot reads .claude/settings.json):
             # its own hooks record the prompt, under its own name.
             return found.reply(event, Outcome())
-        outcome = handle(root, event, found.name, got, env=env, notes_later=found.notes_later)
+        outcome = handle(root, event, found.name, got, env=env, notes_later=found.notes_later,
+                         brief_later=found.brief_later)
         return found.reply(event, outcome)
     except BaseException as e:  # noqa: BLE001  (never fail the agent, whatever went wrong)
         if root is not None:
@@ -371,12 +409,18 @@ def main(event: str, agent: str, stdin: str | None = None, env: dict | None = No
 
 
 def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None = None,
-           send: Callable | None = None, home: Path | None = None, notes_later: bool = False) -> Outcome:
+           send: Callable | None = None, home: Path | None = None, notes_later: bool = False,
+           brief_later: bool = False) -> Outcome:
     """Record the event in the outbox, then send what can be sent.
 
     notes_later: the agent can't show a note after an edit (Antigravity), so file notes wait
-    in the turn file and go out with its next prompt event, which runs before every model call."""
+    in the turn file and go out with its next prompt event, which runs before every model call.
+    brief_later: the agent can't show a briefing at a prompt (Grok Build drops that output), so
+    it waits in the turn file and goes out after the turn's first tool call, usually a read,
+    before the agent edits anything. Its "edit" hook runs after every tool, with no files
+    for tools that aren't edits."""
     outcome = Outcome()
+    briefing = ""  # brief_later: the prompt's briefing, taken from the turn file at a tool call
     turn_name = _turn_file(got.conversation)
     if event == "prompt" and got.repeats:
         heard = hashlib.sha256(got.prompt.encode("utf-8")).hexdigest()
@@ -411,6 +455,8 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
         mine = [queue(root, "prompt", client_id, prompt)]
         answer = "briefing"
     elif event == "edit":
+        if brief_later:
+            outcome.context = _take_waiting(root, turn_name)
         files = unique_paths(project_path(root, f) for f in got.files)
         if not files:
             return outcome
@@ -426,6 +472,7 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
                 turn["edited"] = sorted(done | {same_file(f) for f in first_time})
                 _save(root, turn_name, turn)
         client_id = uuid.UUID(turn["client_id"])
+        briefing = outcome.context
         # All files go up: the server works out which are new this turn and gives a note only for those.
         mine = [queue(root, "edited", client_id, {"files": files[start:start + EDITED_BATCH]})
                 for start in range(0, len(files), EDITED_BATCH)]
@@ -444,6 +491,15 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
     # (after being offline) is about a turn that's over, and a stale briefing is worse than none.
     found = [r.get(answer) for r in replies.values() if isinstance(r, dict) and answer]
     outcome.context = "\n\n".join(t.strip() for t in found if isinstance(t, str) and t.strip())
+    if event == "edit" and brief_later and briefing:
+        outcome.context = "\n\n".join(t for t in (briefing, outcome.context) if t)
+    if event == "prompt" and brief_later and outcome.context:
+        with locked(root, turn_name):
+            turn = _load(root, turn_name)
+            if turn and turn.get("client_id") == str(client_id):  # still this prompt's turn
+                turn["waiting"] = [*(turn.get("waiting") or []), outcome.context]
+                _save(root, turn_name, turn)
+        outcome.context = ""
     if event == "edit" and notes_later and outcome.context:
         with locked(root, turn_name):
             turn = _load(root, turn_name)
@@ -452,6 +508,16 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
                 _save(root, turn_name, turn)
         outcome.context = ""
     return outcome
+
+
+def _take_waiting(root: Path, turn_name: str) -> str:
+    """The text waiting in the turn file for the agent (brief_later), removed so it's shown once."""
+    with locked(root, turn_name):
+        turn = _load(root, turn_name)
+        waiting = [w for w in (turn.pop("waiting", None) or []) if isinstance(w, str)] if turn else []
+        if waiting:
+            _save(root, turn_name, turn)
+    return "\n\n".join(waiting)
 
 
 # --- Finding things on the laptop ---

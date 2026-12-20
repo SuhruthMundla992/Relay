@@ -108,6 +108,21 @@ These read hooks from **`.claude/settings.json`** in Claude Code's format:
 | Cascade hooks | Names from earlier searches: `pre_user_prompt` (can block, exit 2), `post_write_code` (`tool_info.file_path`), and a "response finished" hook named `post_cascade_response` or `post_cascade_response_with_transcript`. Config `.windsurf/hooks.json` or `~/.codeium/windsurf/hooks.json`. **Checked again: the old Windsurf hooks page now leads to a Devin overview that mentions none of these**; it says project hooks go in `.devin/hooks.v1.json` and user hooks under `hooks` in `~/.config/devin/config.json` (`%APPDATA%\devin\config.json` on Windows). So Windsurf's Cascade may now use Devin's hooks | Unconfirmed |
 | Devin CLI | Reads `.devin/hooks.v1.json` (recommended; the file is the hooks object itself) and picks up existing hooks in `.claude/` folders. Events include `UserPromptSubmit`, `PostToolUse`, `Stop`, `PreToolUse`, `SessionStart`, `SessionEnd`. Input has `hook_event_name`, `tool_name`, `tool_input`, `session_id`, `prompt_id` (the docs don't say it matches Claude Code's). `hookSpecificOutput.additionalContext` works on `UserPromptSubmit`, `SessionStart`, `PostToolUse`. Sets `DEVIN_PROJECT_DIR` | Confirmed |
 
+## Grok Build (xAI)
+Checked Dec 20, 2026 against Grok Build 2.0.25 on Windows (its own docs in `~/.grok/docs/user-guide/10-hooks.md`, then real payloads from `grok -p` runs).
+| What | Details | How sure |
+| --- | --- | --- |
+| Program | Installs to `~/.grok/bin/` as `grok.exe` and `agent-host.exe` (the same program); `running_agent` knows both names | Confirmed |
+| Config | Hooks in `.grok/hooks/*.json` (Relay writes `.grok/hooks/relay.json`), Claude Code's layout, `timeout` in seconds. MCP servers in `.grok/config.toml` (`[mcp_servers.relay]`, like Codex). Project hooks and MCP servers run only once the folder is trusted (`/hooks-trust`, `--trust`, stored in `~/.grok/trusted_folders.toml`) | Confirmed |
+| Reads other agents' files | Also runs hooks from `.claude/settings.json` and matcher groups in `.cursor/hooks.json`, and loads MCP servers from `.mcp.json` (`.grok/config.toml` wins on the same name). Relay's Claude Code hook does nothing when Grok runs it, and `relay mcp` names itself after the program that started it | Confirmed (docs) |
+| Fields | camelCase (`sessionId`, `cwd`, `workspaceRoot`, `toolName`, `toolInput`, `promptId`) plus Claude's snake_case copies (`session_id`, `tool_name`, `tool_input`). Env: `GROK_SESSION_ID`, `GROK_WORKSPACE_ROOT` | Confirmed (payloads) |
+| Prompt | `UserPromptSubmit`, text in `prompt`. **Its output never reaches the model** ("an allowing hook's stdout / additionalContext is discarded") | Confirmed (payloads, and a test word the model never saw) |
+| File edited | `PostToolUse` with Grok's own tool names: `search_replace` (path in `toolInput.file_path`), `hashline_edit`, `write`. Reads come as `read_file` with `target_file`. Its transcript shows other names (`StrReplace`, `Read`), but hooks get Grok's. `hookSpecificOutput.additionalContext` reaches the model | Confirmed (payloads, test number the model saw) |
+| MCP server started twice | When a session starts, Grok launches the MCP server once only to read its tools (`initialize`, `tools/list`, then closed), and the real one when the prompt starts running. The prompt hook matched the first; the server now moves a prompt off an ended session at its edit or turn end (`feed._relink`) | Confirmed (a logging MCP server, Dec 20) |
+| Turn end | `Stop` with `reason: "end_turn"`; another `Stop` with `reason: "shutdown"` when Grok closes (harmless: no turn is open then). An interrupt fires `StopCancelled` instead; the next prompt closes that turn | Confirmed (payloads) |
+
+**How Relay briefs Grok (decided Dec 20):** since the prompt hook can't add context, the prompt's briefing waits in the turn file, and Relay's `PostToolUse` hook (on every tool, no matcher) hands it over after the turn's first tool call, usually a read, so before the first edit. A new prompt drops a briefing that was never shown. In the test the briefing arrived word for word after the first tool call, and the agent then posted a task and claimed the file before editing (without it, it edited first and claimed after Relay's reminder). Cost: Relay's hook runs after every tool call (most do nothing).
+
 ## What this means for the adapters
 | Agent | Prompt hook adds the briefing? | Finding the edited file | Notes |
 | --- | --- | --- | --- |
@@ -118,6 +133,7 @@ These read hooks from **`.claude/settings.json`** in Claude Code's format:
 | Copilot CLI | **No**: use `get_briefing` | `toolArgs`: check a real payload | End of turn is `agentStop` |
 | Cursor | **No**: use `get_briefing` | `file_path`: check a real payload | Docs unreachable |
 | Windsurf / Devin | Devin CLI: yes (Claude format) | Devin: as Claude Code | Cascade: unconfirmed |
+| Grok Build | **No**: the briefing comes after the first tool call instead | `toolInput.file_path` for `search_replace` (confirmed) | Its after-tool hook runs for every tool |
 
 ## Research (not decided): giving an agent a file's context when it edits that file
 **Why:** `recall` is a tool the model chooses to call, so it can be skipped. An agent moving on to new files may then miss older notes about them (a teammate's result, a decision). Hooks run whether the model likes it or not. The question: can an edit hook hand the agent "what the team knows about this file"? **Nothing here is decided;** the user asked for research only (Dec 17, 2026).

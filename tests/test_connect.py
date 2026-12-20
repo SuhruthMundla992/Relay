@@ -175,6 +175,26 @@ def test_copilot_gets_its_own_hooks_file_and_shares_claude_codes_mcp_entry(tmp_p
     assert connect.connected(tmp_path)["copilot"]
 
 
+def test_grok_gets_a_toml_section_and_its_own_hooks_file(tmp_path):
+    (tmp_path / ".grok").mkdir()
+    (tmp_path / ".grok" / "config.toml").write_text('[mcp_servers.docs]\ncommand = "docs-mcp"\n')
+    connect.connect(tmp_path, "grok")
+    connect.connect(tmp_path, "grok")  # twice: added once
+    settings = tomllib.loads((tmp_path / ".grok" / "config.toml").read_text())
+    assert settings["mcp_servers"]["docs"] == {"command": "docs-mcp"}
+    assert settings["mcp_servers"]["relay"] == {"command": "relay",  # no Codex-only env_vars
+                                                "args": ["mcp", "--folder", ".", "--agent", "Grok Build"]}
+    found = read(tmp_path / ".grok" / "hooks" / "relay.json")["hooks"]
+    assert found["UserPromptSubmit"] == [{"hooks": [{"type": "command", "command": "relay hook prompt --agent grok",
+                                                     "timeout": 15}]}]
+    assert "matcher" not in found["PostToolUse"][0]  # every tool: the briefing waits for the first one
+    assert found["Stop"][0]["hooks"][0]["command"] == "relay hook stop --agent grok"
+    assert connect.connected(tmp_path)["grok"]
+    connect.disconnect(tmp_path, "grok")
+    assert not (tmp_path / ".grok" / "hooks" / "relay.json").exists()
+    assert "relay" not in tomllib.loads((tmp_path / ".grok" / "config.toml").read_text()).get("mcp_servers", {})
+
+
 def test_cursor_hooks(tmp_path):
     connect.connect(tmp_path, "cursor")
     settings = read(tmp_path / ".cursor" / "hooks.json")

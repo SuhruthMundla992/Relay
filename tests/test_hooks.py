@@ -197,6 +197,32 @@ def test_cursor():
     assert all(hooks.cursor_reply(e, hooks.Outcome("x")) == "" for e in hooks.EVENTS)
 
 
+def test_grok():
+    got = hooks.grok_read("prompt", {"hookEventName": "user_prompt_submit", "sessionId": "g1", "session_id": "g1",
+                                     "cwd": "/p", "prompt": "hi"})
+    assert (got.conversation, got.folder, got.prompt) == ("g1", "/p", "hi")
+    for tool in ("search_replace", "hashline_edit", "write", "StrReplace"):
+        edit = {"sessionId": "g1", "cwd": "/p", "toolName": tool, "toolInput": {"file_path": "src/a.py"}}
+        assert hooks.grok_read("edit", edit).files == ["src/a.py"], tool
+    snake = {"session_id": "g1", "tool_name": "write", "tool_input": {"path": "b.py"}}  # Claude's spelling only
+    assert hooks.grok_read("edit", snake).files == ["b.py"]
+    # Any other tool: no files (it can still carry the prompt's briefing, see brief_later below)
+    assert hooks.grok_read("edit", {"toolName": "read_file", "toolInput": {"file_path": "a.py"}}).files == []
+    assert hooks.grok_read("edit", {"toolName": "run_terminal_command", "toolInput": {"command": "ls"}}).files == []
+    note = hooks.Outcome("news")
+    assert hooks.grok_reply("prompt", note) == ""  # Grok drops a prompt hook's output: its agent calls get_briefing
+    assert json.loads(hooks.grok_reply("edit", note)) == {
+        "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "news"}}
+    assert hooks.grok_reply("stop", note) == "" and hooks.grok_reply("edit", hooks.Outcome()) == ""
+
+
+def test_grok_falls_back_to_its_environment(monkeypatch):
+    monkeypatch.setenv("GROK_SESSION_ID", "from-env")
+    monkeypatch.setenv("GROK_WORKSPACE_ROOT", "/ws")
+    got = hooks.grok_read("stop", {})
+    assert (got.conversation, got.folder) == ("from-env", "/ws")
+
+
 def test_every_adapter_survives_odd_input():
     odd = [{}, {"tool_input": "x", "toolCall": 5, "toolArgs": "{bad", "workspacePaths": [1], "prompt": 7},
            {"tool_input": {"command": 5}, "toolName": "edit", "toolArgs": [1, 2]}]
@@ -214,7 +240,8 @@ def test_the_agent_program_decides_which_agent_it_is():
         return {50: (40, "python.exe"), 40: (30, "relay.exe"), 30: (20, name), 20: (1, "explorer.exe")}.get
 
     for program, key in [("claude.exe", "claude-code"), ("Code.exe", "copilot"), ("Code Helper (Plugin)", "copilot"),
-                         ("Cursor.exe", "cursor"), ("codex", "codex"), ("Antigravity.exe", "antigravity")]:
+                         ("Cursor.exe", "cursor"), ("codex", "codex"), ("Antigravity.exe", "antigravity"),
+                         ("agent-host.exe", "grok"), ("grok", "grok"), ("grok.exe", "grok")]:
         assert REAL_RUNNING_AGENT(50, tree(program)) is hooks.AGENTS[key], program
     assert REAL_RUNNING_AGENT(50, tree("node.exe")) is None  # Node or Python CLIs can't be told apart
 
@@ -263,6 +290,50 @@ def test_a_file_note_waits_for_the_next_model_call(tmp_path):
     assert antigravity(root, send, "edit", files=["a.py"]) == ""  # Antigravity can't show it after an edit
     assert antigravity(root, send, "prompt", prompt="fix it") == "Note on a.py"  # so it comes before the next call
     assert antigravity(root, send, "prompt", prompt="fix it") == ""  # once
+
+
+# --- Grok Build drops what the prompt hook prints: the briefing waits for the first tool call ---
+
+def grok(root, send, event, **got):
+    return hooks.handle(root, event, "Grok Build", HookInput("g1", **got), env={}, send=send,
+                        brief_later=True).context
+
+
+def test_the_briefing_comes_after_the_first_tool_call(tmp_path):
+    root = project(tmp_path)
+    send = FakeSend(reply=answers)
+    assert grok(root, send, "prompt", prompt="fix it") == ""  # Grok wouldn't show it here
+    assert grok(root, send, "edit") == "Briefing for: fix it"  # a read: no files, but the briefing
+    assert grok(root, send, "edit") == ""  # once
+    assert send.kinds() == ["prompts"]  # a tool that isn't an edit sends nothing
+
+
+def test_an_edit_first_gets_the_briefing_and_its_note(tmp_path):
+    root = project(tmp_path)
+    send = FakeSend(reply=answers)
+    grok(root, send, "prompt", prompt="fix it")
+    assert grok(root, send, "edit", files=["a.py"]) == "Briefing for: fix it\n\nNote on a.py"
+
+
+def test_a_briefing_never_shown_is_dropped_with_its_turn(tmp_path):
+    root = project(tmp_path)
+    send = FakeSend(reply=answers)
+    grok(root, send, "prompt", prompt="fix it")  # a turn with no tool call
+    grok(root, send, "stop")
+    assert grok(root, send, "edit") == ""  # no turn, nothing waiting
+    grok(root, send, "prompt", prompt="next")
+    assert grok(root, send, "edit") == "Briefing for: next"  # only the new turn's
+
+
+def test_a_grok_tool_call_reaches_the_briefing_through_main(tmp_path, monkeypatch):
+    root = project(tmp_path)
+    turn = hooks._turn_file("g1")
+    hooks._save(root, turn, {"client_id": str(uuid.uuid4()), "edited": [], "waiting": ["news"]})
+    monkeypatch.setattr(hooks, "running_agent", lambda *a, **k: hooks.AGENTS["grok"])
+    read = {"sessionId": "g1", "cwd": str(root), "toolName": "read_file", "toolInput": {"target_file": "a.py"}}
+    printed = hooks.main("edit", "grok", stdin=json.dumps(read))
+    assert json.loads(printed)["hookSpecificOutput"]["additionalContext"] == "news"
+    assert hooks.main("edit", "grok", stdin=json.dumps(read)) == ""
 
 
 # --- Saving payloads, to check unconfirmed field names ---

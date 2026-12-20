@@ -13,6 +13,8 @@ Every prompt is stored (plan/shared_context.md, "Prompts"), from any agent, thro
 
 The first edit of a file in a turn gets a note back: what the team knows about the file, and, when the agent's session hasn't claimed it, a reminder to claim it (and who holds it, if a teammate does). Added Dec 18, after an agent in the two-agent test edited a file without claiming it.
 
+A prompt whose session has ended moves to the session really running its turn (added Dec 20). When an edit or the turn's end comes in and the prompt's session has ended (or it had none), the prompt goes to this person's one online session of the same agent, marked "guessed"; with none or two or more, it stays. Why: Grok Build starts an agent's MCP server once only to list its tools and closes it within seconds, so the prompt hook matched that short-lived session while the agent claimed through the next one, and Relay told Sam his own claim was a teammate's. Side effect: the prompt's briefing was marked seen for the closed session, so an item or two can be shown again.
+
 Synced changes are linked as they arrive (`sync.py` calls `feed.link_change`): same person, turn open or ended under 30 seconds ago, a file the agent edited or its session claimed. Session matching and times: see `migrations/009_prompts.md`.
 
 ## What it is

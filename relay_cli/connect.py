@@ -82,6 +82,13 @@ AGENTS = {a.key: a for a in [
                {"prompt": ("userPromptSubmitted", None), "edit": ("postToolUse", None), "stop": ("agentStop", None)},
                "Copilot loads hooks when it starts, so restart it. It can't add teammates' news when you send a "
                "prompt, so its agent asks for it (get_briefing).", shares_mcp=True),
+    AgentSetup("grok", ".grok/config.toml", ".", ".grok/hooks/relay.json", "claude",
+               # After every tool, not only edits: Grok drops what the prompt hook prints, so the
+               # briefing waits for the turn's first tool call (hooks.handle, brief_later).
+               {"prompt": ("UserPromptSubmit", None), "edit": ("PostToolUse", None), "stop": ("Stop", None)},
+               "Grok Build runs a project's hooks and MCP servers only once you trust the folder "
+               "(/hooks-trust). It can't show teammates' news when you send a prompt, so Relay adds it after "
+               "the agent's first step instead (usually reading a file)."),
 ]}
 
 
@@ -390,6 +397,7 @@ def _mcp_toml(text: str | None, agent: AgentSetup) -> str:
     args = ", ".join(json.dumps(a) for a in entry(agent)["args"])  # TOML strings are written like JSON's
     # Codex gives MCP servers only a few environment variables; RELAY_HOME (one computer acting as
     # several people, for testing) has to be passed on by name. Unset, it changes nothing.
-    block = (f'[mcp_servers.{SERVER_NAME}]\ncommand = "{COMMAND}"\nargs = [{args}]\n'
-             'env_vars = ["RELAY_HOME"]\n')
+    block = f'[mcp_servers.{SERVER_NAME}]\ncommand = "{COMMAND}"\nargs = [{args}]\n'
+    if agent.key == "codex":
+        block += 'env_vars = ["RELAY_HOME"]\n'
     return text + ("\n" if text and not text.endswith("\n\n") else "") + block

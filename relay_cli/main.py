@@ -202,7 +202,7 @@ def settings(decisions: str = typer.Option(None, "--decisions",
 
 
 @app.command()
-def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cursor, antigravity, gemini or copilot."),
+def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cursor, antigravity, gemini, copilot or grok."),
             folder: Path = FOLDER,
             yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask; just make the changes.")) -> None:
     """Connect a coding agent: add Relay's MCP server and its hooks to the agent's settings here."""
@@ -240,7 +240,7 @@ def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cu
 
 
 @app.command()
-def disconnect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cursor, antigravity, gemini or copilot."),
+def disconnect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cursor, antigravity, gemini, copilot or grok."),
                folder: Path = FOLDER,
                yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask; just make the changes.")) -> None:
     """Disconnect a coding agent: take Relay's MCP server and its hooks out of the agent's settings here."""
@@ -427,7 +427,7 @@ def mcp(folder: Path = FOLDER,
 def hook(event: str = typer.Argument("", help="prompt, edit or stop."),
          agent: str = typer.Option("claude-code", "--agent",
                                    help="Which agent runs this hook: claude-code, codex, gemini, antigravity, "
-                                        "copilot or cursor.")) -> None:
+                                        "copilot, cursor or grok.")) -> None:
     """Records each prompt, file edit and turn end for the team. The agent runs this, not you."""
     from relay_cli import hooks  # here, not at the top: the agent waits for this, so load little
 

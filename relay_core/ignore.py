@@ -54,6 +54,7 @@ PERSONAL_FILES = frozenset({
     ".agents/mcp_config.json", ".agents/hooks.json",    # Antigravity
     ".gemini/settings.json",                            # Gemini CLI
     ".github/hooks/relay.json",                         # GitHub Copilot
+    ".grok/config.toml", ".grok/hooks/relay.json",      # Grok Build
 })
 
 # .env files with no real values in them: these sync like any other file.

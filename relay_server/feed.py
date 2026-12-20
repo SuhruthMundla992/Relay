@@ -23,7 +23,10 @@ drift, so the laptop's sent_at is kept for showing, never for matching.
 Which session a prompt belongs to: the hook says, when it can find it ("matched").
 If not, the server looks at the person's online sessions of that agent: exactly
 one is a fair guess ("guessed"); two or more, and it records none rather than risk
-a wrong link ("none"). Prompts are kept either way.
+a wrong link ("none"). Prompts are kept either way. When an edit or the turn's end
+arrives and that session has ended (or there was none), the same guess runs again:
+an agent can restart its MCP server, and Grok Build starts one first only to list its
+tools, so the hook may have matched a session that closed seconds later.
 
 The first edit of a file in a turn gets a note back (the edit hook passes it to the
 model): what the team knows about the file (briefing.for_files), and, if the agent's
@@ -85,15 +88,40 @@ async def _session(tx, member: Member, given: UUID | None, agent: str) -> tuple[
                                   given, member.project_id, member.id)
         if found is not None:
             return found, "matched"
-    # The hook couldn't say: this person's online sessions of this agent.
+    # The hook couldn't say: this person's online session of this agent, if there's just one.
+    found = await _only_live_session(tx, member, agent)
+    return (found, "guessed") if found is not None else (None, "none")
+
+
+async def _only_live_session(tx, member: Member, agent: str) -> UUID | None:
+    """This person's one online session of this agent; None when there's none, or more than one
+    (no link beats a wrong one)."""
     candidates = await tx.fetch(
         """SELECT id FROM sessions
            WHERE project_id = $1 AND member_id = $2 AND lower(agent) = lower($3)
              AND ended_at IS NULL AND last_seen > now() - $4::interval""",
         member.project_id, member.id, agent, sessions.OFFLINE_AFTER)
-    if len(candidates) == 1:
-        return candidates[0]["id"], "guessed"
-    return None, "none"  # none, or more than one: no link beats a wrong one
+    return candidates[0]["id"] if len(candidates) == 1 else None
+
+
+async def _relink(tx, member: Member, prompt):
+    """The prompt again, moved to the session really running its turn when its own has ended.
+
+    Grok Build starts an agent's MCP server once only to list its tools, and closes it within
+    seconds; the prompt hook can match the prompt to that short-lived session, while the agent
+    then works (claims, posts) through the one started next. Seen in the Dec 20 manual test:
+    Relay told Sam his own claim was a teammate's. So when an edit or the turn's end comes for a
+    prompt whose session has ended (or that had none), it moves to this person's one online
+    session of the same agent, as a guess."""
+    if prompt["session_id"] is not None:
+        ended = await tx.fetchval("SELECT ended_at IS NOT NULL FROM sessions WHERE id = $1", prompt["session_id"])
+        if not ended:
+            return prompt
+    found = await _only_live_session(tx, member, prompt["agent"])
+    if found is None or found == prompt["session_id"]:
+        return prompt
+    return await tx.fetchrow("UPDATE prompts SET session_id = $2, session_match = 'guessed' WHERE id = $1 RETURNING *",
+                             prompt["id"], found)
 
 
 async def _saved(tx, member: Member, client_id: UUID) -> PromptSaved | None:
@@ -112,7 +140,7 @@ async def _saved(tx, member: Member, client_id: UUID) -> PromptSaved | None:
 async def edited(db: Database, member: Member, client_id: UUID, body: PromptEdited) -> PromptLinks:
     files = claims._targets(body.files)
     async with db.transaction() as tx:
-        prompt = await _prompt(tx, member, client_id)
+        prompt = await _relink(tx, member, await _prompt(tx, member, client_id))
         before = {r["to_file"] for r in await tx.fetch(
             "SELECT to_file FROM prompt_links WHERE prompt_id = $1 AND kind = 'edited'", prompt["id"])}
         await tx.execute(
@@ -154,7 +182,7 @@ async def _unclaimed(tx, member: Member, session_id: UUID, files: list[str]) -> 
 
 async def finished(db: Database, member: Member, client_id: UUID) -> PromptLinks:
     async with db.transaction() as tx:
-        prompt = await _prompt(tx, member, client_id)
+        prompt = await _relink(tx, member, await _prompt(tx, member, client_id))
         if prompt["finished_at"] is None:  # the first end counts; saying it twice changes nothing
             prompt = await tx.fetchrow("UPDATE prompts SET finished_at = now() WHERE id = $1 RETURNING *",
                                        prompt["id"])
