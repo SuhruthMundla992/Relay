@@ -278,9 +278,15 @@ async def _voters(conn, member: Member, undone: set[UUID]) -> tuple[str, list[UU
             return "owner", [owner]
         rule = "everyone"  # no owner (a project made with a plain code): everyone instead
     if rule == "affected":
-        return "affected", sorted(undone)
-    others = await conn.fetch("SELECT id FROM members WHERE project_id = $1 AND id <> $2 ORDER BY joined_at",
-                              member.project_id, member.id)
+        # Only people still in the project: someone removed can't answer, so they never hold one up.
+        still_here = {r["id"] for r in await conn.fetch(
+            "SELECT id FROM members WHERE id = ANY($1::uuid[]) AND removed_at IS NULL", list(undone))}
+        if not still_here - {member.id}:
+            return "none", []
+        return "affected", sorted(still_here)
+    others = await conn.fetch(
+        "SELECT id FROM members WHERE project_id = $1 AND id <> $2 AND removed_at IS NULL ORDER BY joined_at",
+        member.project_id, member.id)
     return "everyone", [r["id"] for r in others]
 
 

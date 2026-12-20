@@ -21,6 +21,9 @@ from relay_cli.sync_engine import Offline
 from relay_core.schemas import (
     AdminStats,
     Board,
+    DeleteProject,
+    Done,
+    People,
     Briefing,
     FlagNote,
     NoteAnswer,
@@ -159,6 +162,24 @@ class ApiClient:
         return RequestDecided.model_validate_json(reply)
 
     # --- The project (sync_engine's Server, plus a few for the commands) ---
+
+    # --- People, and the owner's controls ---
+
+    async def people(self) -> People:
+        return People.model_validate_json(await self._send("GET", f"{self._project()}/people"))
+
+    async def remove_member(self, member_id: UUID) -> Done:
+        return Done.model_validate_json(await self._send("DELETE", f"{self._project()}/people/{member_id}"))
+
+    async def revoke_laptop(self, device_id: UUID) -> Done:
+        return Done.model_validate_json(await self._send("DELETE", f"{self._project()}/laptops/{device_id}"))
+
+    async def leave(self) -> Done:
+        return Done.model_validate_json(await self._send("POST", f"{self._project()}/leave"))
+
+    async def delete_project(self, code: str) -> Done:
+        return Done.model_validate_json(
+            await self._send("POST", f"{self._project()}/delete", DeleteProject(code=code)))
 
     async def info(self) -> ProjectInfo:
         return ProjectInfo.model_validate_json(await self._send("GET", self._project()))

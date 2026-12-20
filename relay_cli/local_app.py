@@ -41,7 +41,7 @@ from relay_cli.api_client import ApiClient, NotLoggedIn, Refused, TooManyTries
 from relay_cli.daemon import SETTINGS_FILE, link_folder, relay_home, run_folder
 from relay_cli.main import DEFAULT_SERVER
 from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
-from relay_core.schemas import (Moment, ProjectJoined, ProjectSettings, PromptSharing, Recall, ResolveConflict,
+from relay_core.schemas import (DeleteProject, Moment, ProjectJoined, ProjectSettings, PromptSharing, Recall, ResolveConflict,
                                 RestoreAnswer, RestoreRequest, RestoreScope, SignInSetup)
 
 FOLDERS_FILE = "folders.json"  # in ~/.relay/: which folders this computer has linked
@@ -374,6 +374,10 @@ def _existing_folder(place: Path) -> Path:
 
 class ConnectAgent(BaseModel):
     agent: str = Field(max_length=40)
+
+
+class Revoke(BaseModel):
+    this_one: bool = False  # the laptop being revoked is this computer: stop syncing it here too
 
 
 class Decision(BaseModel):
@@ -1032,6 +1036,41 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
     async def change_project_settings(project_id: str, body: ProjectSettings):
         """Owner settings: the server refuses anyone else (anyone may, in a project with no owner)."""
         return await as_member(project_id, lambda api: api.change_settings(body))
+
+    # --- People: everyone sees who's in it and their own laptops; the owner removes people and deletes it ---
+
+    async def gone_from_here(project_id: str) -> None:
+        """This computer's key no longer works for the project: stop syncing it and take it off the list."""
+        await folders.stop(project_id)
+        folders.syncing.pop(project_id, None)
+        _forget(project_id)
+
+    @app.get("/api/projects/{project_id}/people")
+    async def project_people(project_id: str):
+        return await as_member(project_id, lambda api: api.people())
+
+    @app.post("/api/projects/{project_id}/people/{member_id}/remove")
+    async def remove_person(project_id: str, member_id: UUID):
+        return await as_member(project_id, lambda api: api.remove_member(member_id))
+
+    @app.post("/api/projects/{project_id}/laptops/{device_id}/revoke")
+    async def revoke_laptop(project_id: str, device_id: UUID, body: Revoke):
+        done = await as_member(project_id, lambda api: api.revoke_laptop(device_id))
+        if body.this_one:
+            await gone_from_here(project_id)
+        return {**done, "gone": body.this_one}
+
+    @app.post("/api/projects/{project_id}/leave")
+    async def leave_project(project_id: str):
+        done = await as_member(project_id, lambda api: api.leave())
+        await gone_from_here(project_id)
+        return {**done, "gone": True}
+
+    @app.post("/api/projects/{project_id}/delete")
+    async def delete_project(project_id: str, body: DeleteProject):
+        done = await as_member(project_id, lambda api: api.delete_project(body.code))
+        await gone_from_here(project_id)
+        return {**done, "gone": True}
 
     @app.post("/api/projects/{project_id}/prompts")
     async def share_prompts(project_id: str, body: PromptSharing):

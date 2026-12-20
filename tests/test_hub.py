@@ -33,7 +33,7 @@ class FakeDb:
 
     def add(self, name, project_id):
         token, token_hash = new_device_token()
-        self.rows[token_hash] = {"id": uuid.uuid4(), "name": name, "project_id": project_id}
+        self.rows[token_hash] = {"id": uuid.uuid4(), "name": name, "project_id": project_id, "device_id": uuid.uuid4()}
         return {"Authorization": f"Bearer {token}"}
 
     @asynccontextmanager
@@ -44,6 +44,9 @@ class FakeDb:
 
     async def fetchrow(self, sql, token_hash):
         return self.rows.get(token_hash)
+
+    async def execute(self, sql, *args):
+        self.seen = args  # the laptop's last connection, noted by the hub
 
 
 def event(version, path="a.py"):

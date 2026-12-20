@@ -112,7 +112,7 @@ async def me(db: Database, account: SignedInAccount) -> Me:
         mine = await conn.fetch(
             """SELECT p.id, p.name, p.code, p.owner IS NOT DISTINCT FROM $1 AS owner
                FROM members m JOIN projects p ON p.id = m.project_id
-               WHERE m.account_id = $1 ORDER BY p.created_at""",
+               WHERE m.account_id = $1 AND m.removed_at IS NULL ORDER BY p.created_at""",
             account.id)
         asking = await conn.fetch(
             """SELECT r.id, r.project_id, p.name AS project_name, r.name, a.email
@@ -159,8 +159,9 @@ async def _ask(db: Database, account: SignedInAccount, code: str, your_name: str
                 "SELECT id, code, owner, current_version FROM projects WHERE code = $1 FOR UPDATE", code)
         if project is None:
             raise HTTPException(404, "No project has that code.")
-        member_id = await tx.fetchval(
-            "SELECT id FROM members WHERE project_id = $1 AND account_id = $2", project["id"], account.id)
+        member_id = await tx.fetchval(  # a removed member has to ask again, like anyone new
+            "SELECT id FROM members WHERE project_id = $1 AND account_id = $2 AND removed_at IS NULL",
+            project["id"], account.id)
         if member_id is not None:
             # Already in it (say, from another laptop): the same person, with another laptop.
             token = await add_device(tx, member_id)
@@ -184,12 +185,17 @@ async def join_status(db: Database, account: SignedInAccount, request_id: UUID) 
     """The asker checks on their request. Once it's accepted, each check gives this laptop a token."""
     async with db.transaction() as tx:
         row = await tx.fetchrow(
-            """SELECT r.status, r.member_id, p.id AS project_id, p.code, p.current_version
+            """SELECT r.status, r.member_id, p.id AS project_id, p.code, p.current_version,
+                      m.removed_at IS NOT NULL AS removed
                FROM join_requests r JOIN projects p ON p.id = r.project_id
+               LEFT JOIN members m ON m.id = r.member_id
                WHERE r.id = $1 AND r.account_id = $2""",
             request_id, account.id)
         if row is None:
             raise HTTPException(404, "There's no such request to join.")
+        if row["status"] == "approved" and row["removed"]:
+            # Let in once, removed since: an old yes never brings anyone back. They ask again.
+            return JoinAnswer(status="declined", request_id=request_id)
         if row["status"] != "approved":
             return JoinAnswer(status=row["status"], request_id=request_id)
         token = await add_device(tx, row["member_id"])
@@ -217,6 +223,8 @@ async def decide(db: Database, account: SignedInAccount, request_id: UUID, decis
             "SELECT id FROM members WHERE project_id = $1 AND account_id = $2", project_id, request["account_id"])
         if member_id is None:
             member_id = await add_member(tx, project_id, request["name"], request["account_id"])
+        else:  # someone removed earlier, let back in: the same member, so their past work stays theirs
+            await tx.execute("UPDATE members SET removed_at = NULL WHERE id = $1", member_id)
         await tx.execute(
             "UPDATE join_requests SET status = 'approved', member_id = $2, decided_at = now() WHERE id = $1",
             request_id, member_id)

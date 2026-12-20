@@ -60,6 +60,7 @@ NOT_ABOUT_ONE_PROJECT = {
 }
 # Something to put in each part of a route's address. The project is filled in separately.
 PLACEHOLDERS = {"session_id": str(uuid.uuid4()), "conflict_id": str(uuid.uuid4()), "client_id": str(uuid.uuid4()),
+                "member_id": str(uuid.uuid4()), "device_id": str(uuid.uuid4()),
                 "number": "1", "content_hash": "0" * 64}
 
 
@@ -176,7 +177,7 @@ def test_no_route_lets_one_project_see_into_another(db_url, db_schema):
                     assert reply.status_code == refused, f"{method} {route.path} with {who}: {reply.status_code}"
                     assert "secret" not in reply.text
                 tried += 1
-        assert tried >= 32  # so this test can't pass by finding nothing
+        assert tried >= 37  # so this test can't pass by finding nothing
 
         # The live connection: B's key is turned away from A's updates.
         for header, code in ((f"Bearer {b['device_token']}", hub.NOT_A_MEMBER),

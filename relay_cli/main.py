@@ -121,6 +121,86 @@ def decline(request: str = REQUEST_ID, server: str = SERVER) -> None:
                else f"{asking.name} was already let in.")
 
 
+SURE = typer.Option(False, "--yes", "-y", help="Don't ask first.")
+
+
+@app.command()
+def people(folder: Path = FOLDER) -> None:
+    """Who is in this project, and your laptops (the owner sees everyone's)."""
+    found = _call(_on_project(_linked(folder), lambda api: api.people()))
+    for person in found.people:
+        tags = [tag for tag, on in (("owner", person.owner), ("you", person.you)) if on]
+        typer.echo(person.name + (f" <{person.email}>" if person.email else "")
+                   + (f"  ({', '.join(tags)})" if tags else ""))
+        for laptop in person.laptops:
+            seen = f"last connected {_ago(laptop.last_seen)}" if laptop.last_seen else "hasn't connected yet"
+            typer.echo(f"    {_short(laptop.id)}  {laptop.name or 'a laptop'}  added {laptop.added:%b %d}, {seen}"
+                       + ("  (this laptop)" if laptop.this_one else ""))
+    if found.you_own_it:
+        typer.echo("Remove someone:  relay remove NAME      Revoke a laptop:  relay revoke ID")
+    else:
+        typer.echo("Revoke one of your laptops:  relay revoke ID      Leave the project:  relay leave")
+
+
+@app.command()
+def remove(name: str = typer.Argument(..., help="Their name, as relay people shows it."),
+           folder: Path = FOLDER, yes: bool = SURE) -> None:
+    """Owner only: take someone out of the project. Their laptops stop syncing at once."""
+    link = _linked(folder)
+    found = _call(_on_project(link, lambda api: api.people()))
+    matches = [p for p in found.people if p.name.lower() == name.strip().lower()]
+    if not matches:
+        _fail(f"Nobody called {name} is in this project. See who is:  relay people")
+    person = matches[0]
+    if not yes and not typer.confirm(f"Remove {person.name}? Their laptops stop syncing at once; "
+                                     "their past work keeps their name."):
+        typer.echo("Nothing changed.")
+        return
+    typer.echo(_call(_on_project(link, lambda api: api.remove_member(person.member_id))).message)
+
+
+@app.command()
+def revoke(laptop: str = typer.Argument(..., help="The laptop's ID, as relay people shows it."),
+           folder: Path = FOLDER, yes: bool = SURE) -> None:
+    """Stop one laptop syncing this project: an old or lost one. Yours, or anyone's if you're the owner."""
+    link = _linked(folder)
+    found = _call(_on_project(link, lambda api: api.people()))
+    wanted = laptop.strip().lower()
+    matches = [(p, l) for p in found.people for l in p.laptops if wanted and str(l.id).startswith(wanted)]
+    if len(matches) != 1:
+        _fail("No laptop has that ID. See them:  relay people" if not matches
+              else "More than one laptop starts with that. Type more of the ID.")
+    person, chosen = matches[0]
+    what = "this laptop" if chosen.this_one else f"{person.name}'s {chosen.name or 'laptop'}"
+    if not yes and not typer.confirm(f"Stop {what} syncing this project?"):
+        typer.echo("Nothing changed.")
+        return
+    typer.echo(_call(_on_project(link, lambda api: api.revoke_laptop(chosen.id))).message)
+
+
+@app.command()
+def leave(folder: Path = FOLDER, yes: bool = SURE) -> None:
+    """Leave this project. Your files stay here; they just stop syncing."""
+    link = _linked(folder)
+    if not yes and not typer.confirm("Leave this project? To come back, you'd ask the owner again."):
+        typer.echo("Nothing changed.")
+        return
+    typer.echo(_call(_on_project(link, lambda api: api.leave())).message)
+
+
+@app.command("delete-project")
+def delete_project(folder: Path = FOLDER) -> None:
+    """Owner only: delete the project and all its history, for everyone. Asks you to type its code."""
+    link = _linked(folder)
+    info = _call(_on_project(link, lambda api: api.info()))
+    typed = typer.prompt(f"This deletes {info.name} and all its history for everyone. It can't be undone.\n"
+                         f"Type its code ({info.code}) to delete it", default="", show_default=False)
+    if not typed.strip():
+        typer.echo("Nothing changed.")
+        return
+    typer.echo(_call(_on_project(link, lambda api: api.delete_project(typed))).message)
+
+
 @app.command()
 def up(folder: Path = FOLDER) -> None:
     """Sync this folder until you press Ctrl+C."""
@@ -516,6 +596,25 @@ async def _decide(server, request, approve):
 async def _resolve(link, conflict_id, choice):
     async with ApiClient(link.server_url, link.token, link.project_id) as api:
         return await api.resolve(conflict_id, ResolveConflict(choice=choice))
+
+
+async def _on_project(link, work):
+    """Run work(api) with this folder's project and laptop key."""
+    async with ApiClient(link.server_url, link.token, link.project_id) as api:
+        return await work(api)
+
+
+def _ago(when) -> str:
+    from datetime import datetime, timezone
+
+    seconds = max(0, (datetime.now(timezone.utc) - when).total_seconds())
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)} h ago"
+    return f"{int(seconds // 86400)} days ago"
 
 
 async def _settings(link, decisions, history_days, restores=None):
