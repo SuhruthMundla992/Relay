@@ -325,6 +325,15 @@ def test_a_briefing_never_shown_is_dropped_with_its_turn(tmp_path):
     assert grok(root, send, "edit") == "Briefing for: next"  # only the new turn's
 
 
+def test_a_waiting_briefing_names_its_agent_process_for_get_briefing(tmp_path, monkeypatch):
+    root = project(tmp_path)
+    monkeypatch.setattr(hooks, "agent_process", lambda *a, **k: 4242)
+    grok(root, FakeSend(reply=answers), "prompt", prompt="fix it")
+    assert hooks.take_waiting(root, 7) == ""  # another agent process: not ours
+    assert hooks.take_waiting(root, 4242) == "Briefing for: fix it"
+    assert grok(root, FakeSend(reply=answers), "edit") == ""  # handed over already: not shown twice
+
+
 def test_a_grok_tool_call_reaches_the_briefing_through_main(tmp_path, monkeypatch):
     root = project(tmp_path)
     turn = hooks._turn_file("g1")

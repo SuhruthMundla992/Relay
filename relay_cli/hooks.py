@@ -63,7 +63,7 @@ REQUEST_TIMEOUT = 3.0  # seconds, for each request
 STARTUP_WAIT = 3.0  # seconds the prompt hook waits for a relay mcp that's starting (note_starting)
 STARTING_MAX = 15.0  # seconds a "starting" note counts; after that relay mcp is stuck or gave up
 PAYLOADS_KEPT = 50  # saved payloads kept, when saving is on (save_payload)
-REPLY_MAX = 1_000_000  # bytes of a reply read at most (a briefing is capped at 3000 characters)
+REPLY_MAX = 1_000_000  # bytes of a reply read at most (a briefing is capped at 4000 characters)
 
 
 # --- What every adapter produces ---
@@ -443,10 +443,12 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
         prompt = {"client_id": str(client_id), "agent": agent, "session_id": str(session) if session else None,
                   "text": text, "sent_at": datetime.now(timezone.utc).isoformat()}
         heard = hashlib.sha256(got.prompt.encode("utf-8")).hexdigest()  # to spot the same prompt again
+        turn = {"client_id": str(client_id), "started": time.time(), "edited": [], "prompt_hash": heard}
+        if brief_later:  # so `relay mcp` (get_briefing) can find this agent's waiting briefing
+            turn["agent_pid"] = agent_process()
         with locked(root, turn_name):
             open_before = _load(root, turn_name)
-            _save(root, turn_name, {"client_id": str(client_id), "started": time.time(), "edited": [],
-                                    "prompt_hash": heard})
+            _save(root, turn_name, turn)
         if open_before and open_before.get("client_id"):
             # A prompt sent while the agent is still working joins the same turn (Claude Code gives
             # it the same prompt_id, and only one Stop comes). The earlier prompt ends here, or it
@@ -508,6 +510,20 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
                 _save(root, turn_name, turn)
         outcome.context = ""
     return outcome
+
+
+def take_waiting(root: Path, agent_pid: int | None) -> str:
+    """For `relay mcp`'s get_briefing: the briefing waiting for this agent's next tool call
+    (brief_later), handed over now instead, and removed so the hook doesn't show it again.
+    Without this, an agent that asked first heard "nothing new", then got the news a step later."""
+    if agent_pid is None:
+        return ""
+    found = []
+    for file in sorted((root / STATE_DIR).glob("turn-*.json")):
+        turn = _load(root, file.name)
+        if turn and turn.get("agent_pid") == agent_pid and turn.get("waiting"):
+            found.append(_take_waiting(root, file.name))
+    return "\n\n".join(t for t in found if t)
 
 
 def _take_waiting(root: Path, turn_name: str) -> str:

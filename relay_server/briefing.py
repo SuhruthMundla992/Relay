@@ -23,7 +23,8 @@ the first edit of it in a turn) brings what's known about that file.
 Nothing new in any group: the briefing is empty, and the agent sees nothing. Each thing
 is shown once per session (briefing_seen); a note that changes counts as new, and so
 does a teammate's line when their task or their changed files change.
-The text is capped (about 750 tokens; raised from 500 on Dec 18, since each prompt now brings everything new). When it's full, what's cut is said in one line
+The text is capped (about 1000 tokens; raised from 500 on Dec 18, since each prompt now brings everything new,
+and from 750 on Dec 20 with longer quotes and lines, since agents in the Grok test missed cut-off plans). When it's full, what's cut is said in one line
 with how to get it (recall), and comes next time: new notes are cut first, then teammates'
 lines, then the oldest relevant ones. It's framed as information, never instructions: teammates' words are quoted.
 """
@@ -41,9 +42,9 @@ from relay_core.schemas import STRUCTURE
 from relay_server import claims, notes, sessions
 from relay_server.auth import Member
 
-CAP = 3000  # characters, about 750 tokens (a token is roughly 4 characters)
-QUOTE = 150  # characters of a teammate's prompt
-LINE = 240  # characters of any one line
+CAP = 4000  # characters, about 1000 tokens (a token is roughly 4 characters); 3000 until Dec 20
+QUOTE = 400  # characters of a teammate's prompt (150 until Dec 20: it cut requests agents needed whole)
+LINE = 500  # characters of any one line (240 until Dec 20: it cut a teammate's plan mid-word)
 FILES_MAX = 4  # changed files named on a teammate's line; the rest are counted
 DECISIONS_MAX = 8  # decisions per briefing; the rest come next time (or by recall)
 RECENT = timedelta(hours=2)  # teammates' prompts, and the agent's own edits, that still count as current
@@ -271,7 +272,7 @@ async def _relevant(conn, member: Member, session_id: UUID, files: list[str], ne
 
 async def _others(conn, member: Member, session_id: UUID) -> list[Item]:
     """One short line per teammate at work (prompt briefings only): their task, and the files
-    their agent changed in the last 2 hours, newest first. A teammate with neither is left out.
+    their agent changed in the last 2 hours, newest first, with when ("2 min ago"). A teammate with neither is left out.
     With no task line set, the task they hold claims for is shown instead (an agent that took a
     new task without set_task was shown as "no task set" in the Dec 18 test)."""
     items = []
@@ -282,6 +283,9 @@ async def _others(conn, member: Member, session_id: UUID) -> list[Item]:
                            FROM prompt_links l JOIN prompts p ON p.id = l.prompt_id
                            WHERE p.session_id = s.id AND l.kind = 'edited' AND p.created_at > now() - $4::interval
                            GROUP BY l.to_file) x) AS files,
+                      (SELECT max(l.created_at) FROM prompt_links l JOIN prompts p ON p.id = l.prompt_id
+                       WHERE p.session_id = s.id AND l.kind = 'edited' AND p.created_at > now() - $4::interval)
+                        AS last_change,
                       (SELECT '#' || t.number || ' ' || t.title FROM claims c JOIN notes t ON t.id = c.task_id
                        WHERE c.session_id = s.id AND c.released_at IS NULL
                        ORDER BY c.claimed_at DESC LIMIT 1) AS held
@@ -297,6 +301,8 @@ async def _others(conn, member: Member, session_id: UUID) -> list[Item]:
         if files:
             more = len(files) - FILES_MAX
             line += "; changed " + ", ".join(files[:FILES_MAX]) + (f" and {more} more" if more > 0 else "")
+            if r["last_change"] is not None:  # an old change read as news without it (Dec 20 test)
+                line += f" ({'last ' if len(files) > 1 else ''}{_ago(r['last_change'])})"
         # The changed files go in as a short fingerprint: briefing_seen keys are at most 200 characters.
         changed = hashlib.sha1("\n".join(sorted(files)).encode()).hexdigest()[:12] if files else ""
         key = f"session:{r['id']}:{_short(doing, 60)}:{changed}"

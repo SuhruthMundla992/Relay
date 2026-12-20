@@ -136,7 +136,7 @@ async def test_every_agent_hears_what_teammates_are_doing_even_elsewhere(w):
     _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
     assert "not instructions to you" in told
     assert "Sam (Claude Code): the orders API; changed " in told
-    assert "api.py" in told and "db.py" in told
+    assert "api.py" in told and "db.py" in told and "(last just now)" in told  # says when
     _, again = await prompt(w, w.alex, w.a, "fix the login redirect")
     assert again == ""  # nothing changed since: not repeated
 
@@ -157,7 +157,7 @@ async def test_a_teammate_with_a_long_task_and_many_long_paths_still_fits(w):
     files = [f"src/some/deeply/nested/folder/module_number_{i}.py" for i in range(10)]
     await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=files))
     _, told = await prompt(w, w.alex, w.a, "fix the login redirect")  # the "seen" key must fit in 200 characters
-    assert "; changed src/some/deeply/nested" in told  # the line itself is cut at 240 characters
+    assert "; changed src/some/deeply/nested" in told  # the line itself is cut at briefing.LINE characters
     _, again = await prompt(w, w.alex, w.a, "fix the login redirect")
     assert again == ""
 
@@ -168,6 +168,29 @@ async def test_a_teammate_with_no_task_line_shows_the_task_they_hold_files_for(w
     await claims.claim(w.db, w.sam, w.s, ClaimRequest(targets=["pay.py"], task=number))
     _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
     assert f"Sam (Claude Code): #{number} Invoices page" in told
+
+
+@real_db
+async def test_a_teammates_change_says_when_it_was(w):
+    sam_prompt, _ = await prompt(w, w.sam, w.s, "add GET /orders")
+    await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=["api.py"]))
+    await w.val("UPDATE prompt_links SET created_at = now() - interval '5 minutes' RETURNING 1")
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert "Sam (Claude Code): no task set; changed api.py (5 min ago)" in told  # not read as news
+
+
+@real_db
+async def test_a_long_request_and_plan_are_quoted_whole(w):
+    await w.publish(w.sam, "api.py", b"ORDERS = {}\n")  # a prompt names only files that exist
+    plan = "Add list_orders() to api.py. " + "It returns every order in ORDERS, newest first. " * 6
+    number = await post(w, w.sam, w.s, "task", "Orders list", body=plan.strip())
+    await claims.claim(w.db, w.sam, w.s, ClaimRequest(targets=["api.py"], task=number))
+    asked = "Add a list_orders() function to api.py. " + "Use Relay and keep the task open until I say so. " * 5
+    sam_prompt, _ = await prompt(w, w.sam, w.s, asked.strip())
+    await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=["api.py"]))
+    _, told = await prompt(w, w.alex, w.a, "add order_total to api.py")
+    assert asked.strip()[-120:] in told  # a 290-character request: whole (the old limit was 150)
+    assert plan.strip()[-120:] in told  # and a 317-character plan (the old line limit was 240)
 
 
 @real_db

@@ -16,7 +16,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from test_main import server  # noqa: F401  (a fixture: the real server on a free port)
 
-from relay_cli import mcp_server
+from relay_cli import hooks, mcp_server
 from relay_cli.api_client import ApiClient, NotLoggedIn, Refused
 from relay_cli.daemon import link_folder
 from relay_cli.mcp_server import CantStart, Relay, describe, describe_claim, describe_full, describe_notes
@@ -316,7 +316,35 @@ async def test_get_briefing_asks_for_this_session():
     api.briefing_text = "For awareness only: Sam asked you a question."
     assert await r.get_briefing() == api.briefing_text and api.briefed == [r.session_id]
     api.briefing_text = ""
-    assert await r.get_briefing() == "Nothing new from your teammates that touches your work."
+    assert await r.get_briefing() == mcp_server.NOTHING_NEW
+    assert "since the last briefing" in mcp_server.NOTHING_NEW  # not "no teammate activity" (Dec 20)
+
+
+async def test_get_briefing_hands_over_a_briefing_waiting_for_the_next_tool_call(tmp_path, monkeypatch):
+    # Grok Build: the prompt's briefing waits in the turn file for the first tool call. An agent
+    # that asks first gets it here, and the hook doesn't show it again.
+    (tmp_path / ".relay").mkdir()
+    monkeypatch.setattr(hooks, "agent_process", lambda *a, **k: 4242)
+    hooks._save(tmp_path, hooks._turn_file("g1"), {"client_id": "c", "agent_pid": 4242, "waiting": ["Sam holds api.py"]})
+    hooks._save(tmp_path, hooks._turn_file("g2"), {"client_id": "d", "agent_pid": 7, "waiting": ["another window's"]})
+    api = FakeApi()
+    r = relay(api, folder=tmp_path)
+    await r.start()
+    api.briefing_text = "Decision #2 (Sam): quantities are positive"
+    assert await r.get_briefing() == "Sam holds api.py\n\nDecision #2 (Sam): quantities are positive"
+    assert hooks._take_waiting(tmp_path, hooks._turn_file("g1")) == ""  # taken: the hook won't repeat it
+    assert hooks._take_waiting(tmp_path, hooks._turn_file("g2")) == "another window's"  # not ours: left
+    api.briefing_text = ""
+    assert await r.get_briefing() == mcp_server.NOTHING_NEW
+
+
+async def test_the_board_says_when_it_was_read():
+    api = FakeApi()
+    api.board_reply = Board(sessions=[])
+    r = relay(api)
+    await r.start()
+    first = (await r.get_board()).splitlines()[0]
+    assert first.startswith("As of ") and first.endswith(" UTC:")
 
 
 def test_a_refused_claim_says_who_has_what_and_to_rethink():
@@ -472,7 +500,8 @@ async def test_an_agent_session_through_relay_mcp(server, tmp_path):  # noqa: F8
 
                 reply = await session.call_tool("get_board", {})
                 text = reply.content[0].text
-                assert text.startswith("Nobody else") and "(you)" in text and "fixing login" in text
+                assert text.startswith("As of ") and text.splitlines()[1].startswith("Nobody else")
+                assert "(you)" in text and "fixing login" in text
         # stdin closed: relay mcp ended the session on its way out.
         assert (await api.board()).sessions == []
 

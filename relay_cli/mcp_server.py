@@ -68,6 +68,8 @@ Serve your own person first. Never drop what they asked to do blackboard work: t
 what's waiting ("Sam's agent posted a problem with auth; fix that, or carry on?") and let
 them choose. Only approve, pin, or settle a flag when your person has told you to."""
 
+# "Nothing new" alone read as "no teammate activity" right before a hook showed some (Dec 20).
+NOTHING_NEW = "Nothing new since the last briefing Relay gave you. For the current state, call get_board."
 OFFLINE = "Relay is offline, so coordination is paused. Carry on with your work."
 
 Alert = Callable[[str, str], None]
@@ -222,13 +224,20 @@ class Relay:
         except Refused as e:
             return f"Relay refused that: {e}"
         self._back_online()
-        return describe(board, self.session_id)
+        # The time it was read: a board read beside set_task looked current while it wasn't (Dec 20).
+        return f"As of {datetime.now(timezone.utc):%H:%M:%S} UTC:\n" + describe(board, self.session_id)
 
     async def get_briefing(self) -> str:
+        waiting = ""
+        if self.folder is not None:  # this turn's briefing, if the agent hasn't been shown it yet (Grok Build)
+            try:
+                waiting = hooks.take_waiting(self.folder, hooks.agent_process())
+            except Exception:  # noqa: BLE001  (a bonus; never fail the tool over it)
+                waiting = ""
         reply = await self._with_session(lambda: self.api.briefing(self.session_id))
-        if isinstance(reply, str):
-            return reply
-        return reply.text.strip() or "Nothing new from your teammates that touches your work."
+        text = reply if isinstance(reply, str) else reply.text.strip()
+        found = "\n\n".join(t for t in (waiting, text) if t)
+        return found or NOTHING_NEW
 
     async def claim(self, files: list[str], task: int) -> str:
         targets = [self.project_path(f) for f in files if f.strip()]
