@@ -124,7 +124,9 @@ async def test_a_rolled_back_blob_is_gone(w):
 # --- auth.py ---
 
 async def test_a_token_finds_its_member(w):
-    assert await member_for_token(w.db, w.alex_token) == w.alex
+    found = await member_for_token(w.db, w.alex_token)
+    assert (found.id, found.name, found.project_id) == (w.alex.id, w.alex.name, w.alex.project_id)
+    assert found.device_id is not None  # which laptop the request came from
     assert await member_for_token(w.db, "wrong") is None
 
 
