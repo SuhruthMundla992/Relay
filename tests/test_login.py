@@ -325,3 +325,63 @@ def test_the_relay_app_shows_people_and_takes_a_deleted_project_off_the_list(goo
         assert done.status_code == 200 and done.json()["gone"] is True
         assert c.get("/api/state", headers=page).json()["projects"] == []  # off the list; the folder stays
     assert (tmp_path / "p" / "demo").is_dir()
+
+
+@pytest.mark.real_db
+def test_removed_then_let_back_in_carries_on_in_the_same_folder_in_the_relay_app(google_server, tmp_path, monkeypatch):
+    """Found by hand: the old, dead project in the list made the app say "already in it" forever."""
+    from fastapi.testclient import TestClient
+
+    from relay_cli import local_app
+
+    monkeypatch.setenv("RELAY_SERVER", google_server)
+    login_as("ana", monkeypatch, tmp_path)
+    ana_token = config.load(tmp_path / "home-ana", "account.json", None)["account_token"]
+    (tmp_path / "a").mkdir()
+    code = relay("create", "demo", "--name", "Ana", "--folder", tmp_path / "a").output.split("relay join ")[1].split()[0]
+    owner = {"Authorization": f"Bearer {ana_token}"}
+
+    def ana_answers_everyone():
+        for asking in httpx.get(f"{google_server}/me", headers=owner).json()["asking"]:
+            httpx.post(f"{google_server}/account/requests/{asking['request_id']}", json={"approve": True}, headers=owner)
+
+    login_as("ben", monkeypatch, tmp_path)
+    app = local_app.create_app("page-secret", None, local_app.LocalServer(port=-1), check_every=None)
+    page = {"X-Relay-Token": "page-secret"}
+    ask = {"code": code, "your_name": "Ben", "location": str(tmp_path / "b")}
+    with TestClient(app) as c:
+        def check():
+            return c.portal.call(c.app.state.check_account)
+
+        assert c.post("/api/join", json=ask, headers=page).json()["waiting"] is True
+        ana_answers_everyone()
+        check()
+        [first] = c.get("/api/state", headers=page).json()["projects"]
+        folder = first["folder"]
+
+        # Ana removes Ben. His app still lists the project, with a key that no longer works.
+        ana_laptop = _laptop_key(first["id"], tmp_path / "home-ana")
+        ben_id = [p for p in httpx.get(f"{google_server}/projects/{first['id']}/people",
+                                       headers=ana_laptop).json()["people"] if p["name"] == "Ben"]
+        removed = httpx.delete(f"{google_server}/projects/{first['id']}/people/{ben_id[0]['member_id']}",
+                               headers=ana_laptop)
+        assert removed.status_code == 200, removed.text
+        assert c.get(f"/api/projects/{first['id']}/people", headers=page).status_code == 400  # his key is dead
+
+        # He asks again and is let back in: the same folder carries on, with no second copy made.
+        again = c.post("/api/join", json=ask, headers=page)
+        assert again.status_code == 200 and again.json()["waiting"] is True, again.text
+        ana_answers_everyone()
+        check()
+        state = c.get("/api/state", headers=page).json()
+        assert [p["folder"] for p in state["projects"]] == [folder]
+        assert all(w["status"] != "problem" for w in state["waiting"])
+        assert sorted(p.name for p in (tmp_path / "b").iterdir()) == ["demo"]
+        people = c.get(f"/api/projects/{first['id']}/people", headers=page)
+        assert people.status_code == 200 and [p["name"] for p in people.json()["people"]] == ["Ana", "Ben"]
+
+
+def _laptop_key(project_id, home):
+    """The Authorization header of the laptop key one computer (a Relay home) keeps for a project."""
+    _, token = config.load_token(project_id, home=home)
+    return {"Authorization": f"Bearer {token}"}

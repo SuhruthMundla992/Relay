@@ -589,6 +589,8 @@ $("popups").addEventListener("click", async (e) => {
     if (act === "accept" || act === "decline") {
       const r = await call(`/api/requests/${b.dataset.id}`, { approve: act === "accept" });
       toast(r.status === "approved" ? "Let them in. Their laptop joins in a few seconds." : "Declined");
+      // An open Owner settings shows them now, and their laptop once it has joined.
+      if (openId && (view === "owner" || view === "settings")) { loadSettings(); setTimeout(loadSettings, 6000); }
     } else {
       await call(`/api/projects/${b.dataset.project}/resolve`, { path: b.dataset.path, choice: act });
       toast(act === "mine" ? "Kept your version" : "Took their version");
@@ -1331,6 +1333,7 @@ $("pBody").addEventListener("click", async (e) => {
       if (act === "stop") toast("Stopped. Pending changes were sent first.");
     }
   } catch (err) { toast(err.message); }
+  b.disabled = false;  // a redraw normally does this, but not while you're typing in the panel (say, a retry)
   await refresh();
 });
 

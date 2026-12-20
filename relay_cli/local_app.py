@@ -539,6 +539,20 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
 
         return await _ask(call())
 
+    async def key_works(project_id: str) -> bool:
+        """Does this computer's saved key for the project still work? Unsure (offline) counts as yes."""
+        login = config.load_token(project_id, home=relay_home())
+        if login is None:
+            return False
+        try:
+            async with ApiClient(login[0], login[1], UUID(project_id)) as api:
+                await api.info()
+        except NotLoggedIn:
+            return False
+        except (Offline, Refused):
+            return True
+        return True
+
     async def finish_join(url: str, joined: ProjectJoined, place: Path, wanted: str | None, use_existing: bool,
                           agents: list[str]) -> dict:
         """The owner said yes (or there was nobody to ask): make the folder, link it, and start syncing."""
@@ -548,8 +562,23 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
 
         info = await _ask(look())
         pid = str(joined.project_id)
-        if any(p["project_id"] == pid for p in known_projects()):
-            raise Problem(f"This computer is already in '{info.name}'. It's in your list.")
+        listed = next((p for p in known_projects() if p["project_id"] == pid), None)
+        if listed is not None:
+            if await key_works(pid):
+                raise Problem(f"This computer is already in '{info.name}'. It's in your list.")
+            # Its old key stopped working (removed, left, or this laptop revoked) and the owner let you back
+            # in: the same folder carries on with the new key.
+            await folders.stop(pid)
+            folders.syncing.pop(pid, None)
+            old_folder = Path(listed["folder"])
+            if old_folder.is_dir():
+                _link(old_folder, joined.project_id, url, joined.device_token)
+                _remember({**listed, "name": info.name, "code": info.code})
+                connected = _connect_agents(old_folder, agents)
+                folders.start(pid)
+                return {"id": pid, "code": info.code, "folder": str(old_folder), "name": info.name,
+                        "agents": connected}
+            _forget(pid)  # its folder is gone: make a new one, below
         if use_existing:
             folder = _existing_folder(place)  # its files are shared, and the project's files arrive in it
         else:
