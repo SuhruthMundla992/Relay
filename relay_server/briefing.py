@@ -71,7 +71,7 @@ async def for_prompt(conn, member: Member, session_id: UUID, prompt: str | None)
     items += await _new(conn, member, session_id)
     now = datetime.now(timezone.utc)
     head = f"[Relay {now:%H:%M} UTC] {FRAME}"
-    foot = "Details: get_board() and recall(). Newer briefings replace older ones."
+    foot = "For more, if you need it: get_board() and recall(). Newer briefings replace older ones."
     return await _render(conn, session_id, items, head, foot, files)
 
 
@@ -230,7 +230,7 @@ async def _relevant(conn, member: Member, session_id: UUID, files: list[str], ne
 
     # Teammates' recent prompts about these files.
     for r in await conn.fetch(
-            """SELECT p.id, p.text, p.created_at, p.agent, m.name, s.doing,
+            """SELECT p.id, p.text, p.created_at, p.finished_at, p.agent, m.name, s.doing,
                       (SELECT array_agg(DISTINCT f) FROM (
                            SELECT c.target AS f FROM claims c WHERE c.session_id = p.session_id
                              AND c.released_at IS NULL
@@ -246,8 +246,10 @@ async def _relevant(conn, member: Member, session_id: UUID, files: list[str], ne
             continue
         said = f"\"{_short(' '.join(r['text'].split()), QUOTE)}\"" if r["text"] else \
             f"(prompt not shared; working on: {r['doing'] or 'no task set'})"
+        # Without "finished", a request already done read as one still open (Dec 20 test).
+        when = _ago(r["created_at"]) + (", finished" if r["finished_at"] else "")
         items.append(Item(f"prompt:{r['id']}", "relevant",
-                          f"{r['name']} asked their agent ({_ago(r['created_at'])}): {said}", r["created_at"]))
+                          f"{r['name']} asked their agent ({when}): {said}", r["created_at"]))
 
     # Notes about these files, however old: the latest results, facts, open work. Decisions too,
     # when asked (a claim's answer or an edit note; prompt briefings list decisions as "always").

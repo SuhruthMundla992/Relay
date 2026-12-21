@@ -190,6 +190,7 @@ def test_grok_gets_a_toml_section_and_its_own_hooks_file(tmp_path):
     assert "matcher" not in found["PostToolUse"][0]  # every tool: the briefing waits for the first one
     assert found["Stop"][0]["hooks"][0]["command"] == "relay hook stop --agent grok"
     assert connect.connected(tmp_path)["grok"]
+    assert "MCPTool(relay__*)" in connect.AGENTS["grok"].note  # a blocked post looked like a skipped one (Dec 20)
     connect.disconnect(tmp_path, "grok")
     assert not (tmp_path / ".grok" / "hooks" / "relay.json").exists()
     assert "relay" not in tomllib.loads((tmp_path / ".grok" / "config.toml").read_text()).get("mcp_servers", {})

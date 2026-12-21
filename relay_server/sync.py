@@ -42,6 +42,8 @@ from relay_server import storage
 from relay_server.auth import Member, project_member
 from relay_server.db import Database
 
+NO_ONE_ELSE = "No one else had changed it."  # a change taken as it is, with nothing to merge
+
 log = logging.getLogger(__name__)
 
 CATCH_UP_LIMIT = 1000  # changes per catch-up reply; a daemon further behind just asks again
@@ -183,7 +185,7 @@ async def _decide(tx, project_id: UUID, member: Member, change: PublishChange, c
     if latest is None or latest["version"] <= (change.base_version or 0):
         # Nobody else has touched this file since your base: take it as it is.
         return await accept(tx, project_id, member, path, change.content, current,
-                             merged=False, summary="No one else had changed it.")
+                             merged=False, summary=NO_ONE_ELSE)
 
     base = await _content_at(tx, project_id, path, change.base_version)
     theirs = await storage.get(tx, project_id, latest["hash"]) if latest["hash"] else None

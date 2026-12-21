@@ -88,7 +88,9 @@ AGENTS = {a.key: a for a in [
                {"prompt": ("UserPromptSubmit", None), "edit": ("PostToolUse", None), "stop": ("Stop", None)},
                "Grok Build runs a project's hooks and MCP servers only once you trust the folder "
                "(/hooks-trust). It can't show teammates' news when you send a prompt, so Relay adds it after "
-               "the agent's first step instead (usually reading a file)."),
+               "the agent's first step instead (usually reading a file). If it asks before Relay's tools, choose "
+               "\"always allow\", or its agent can't post or claim; to allow them in every folder, add "
+               "\"MCPTool(relay__*)\" to \"allow\" under [permission] in ~/.grok/config.toml."),
 ]}
 
 

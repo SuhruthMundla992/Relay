@@ -32,3 +32,5 @@ Builds what an agent should know from its teammates, so it gets the context with
 `feed.py` (prompts and edits call it), `claims.py` (the claim's answer), `notes.py` (`_related`, `TIDIED`), `sessions.py` (who's online).
 
 **Answered questions (Dec 20):** answering a question changes the note, so briefings show it again; it now reads "Question #4 from Sam, answered: ... -> <answer>" instead of "Open question", which made agents think a teammate was still waiting.
+
+**Clearer wording (Dec 20):** a teammate's request that's done says so ("asked their agent (1 min ago, finished)"): next to its own result it read as still open. The last line says "For more, if you need it: get_board() and recall()", since "Details: ..." read as an order to call them.

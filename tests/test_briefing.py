@@ -185,7 +185,7 @@ async def test_an_answered_question_isnt_shown_as_open(w):
 async def test_a_teammates_change_says_when_it_was(w):
     sam_prompt, _ = await prompt(w, w.sam, w.s, "add GET /orders")
     await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=["api.py"]))
-    await w.val("UPDATE prompt_links SET created_at = now() - interval '5 minutes' RETURNING 1")
+    await w.val("UPDATE prompt_links SET created_at = now() - interval '5 minutes 30 seconds' RETURNING 1")
     _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
     assert "Sam (Claude Code): no task set; changed api.py (5 min ago)" in told  # not read as news
 
@@ -268,6 +268,17 @@ async def test_teammates_work_on_the_agents_files_is_shown_with_detail(w):
     assert f"Task #{task}, open: Tidy auth errors" in told
     assert f"Task #{other}, open: Orders API (about api.py)" in told  # a different file: one short line
     assert "move sessions into Postgres" not in told  # session.py's details come when Alex gets there
+    assert "For more, if you need it: get_board() and recall()" in told  # an offer, not an order
+
+
+@real_db
+async def test_a_teammates_finished_request_says_so(w):
+    await claim(w, w.alex, w.a, "src/auth.py", plan="switch auth.py to Google sign-in")
+    sam_prompt, _ = await prompt(w, w.sam, w.s, "add rate limiting to the login code")
+    await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=["src/auth.py"]))
+    await feed.finished(w.db, w.sam, sam_prompt)
+    _, told = await prompt(w, w.alex, w.a)
+    assert 'Sam asked their agent (just now, finished): "add rate limiting to the login code"' in told
 
 
 @real_db
