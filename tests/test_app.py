@@ -324,12 +324,12 @@ def test_making_a_project_can_connect_your_coding_agents(server_url, tmp_path, m
         folder = tmp_path / "demo"
         assert json.loads((folder / ".mcp.json").read_text())["mcpServers"]["relay"]["args"][-1] == "Claude Code"
         [shown] = c.get("/api/state").json()["projects"]
-        assert shown["agents"]["claude-code"] and not shown["agents"]["cursor"]
+        assert shown["agents"]["claude-code"] and not shown["agents"]["codex"]
 
         # Connecting another one later, from the project's panel.
-        later = c.post(f"/api/projects/{made['id']}/connect", json={"agent": "cursor"})
-        assert later.status_code == 200 and later.json()["name"] == "Cursor"
-        assert c.get("/api/state").json()["projects"][0]["agents"]["cursor"]
+        later = c.post(f"/api/projects/{made['id']}/connect", json={"agent": "codex"})
+        assert later.status_code == 200 and later.json()["name"] == "Codex"
+        assert c.get("/api/state").json()["projects"][0]["agents"]["codex"]
         bad = c.post(f"/api/projects/{made['id']}/connect", json={"agent": "notepad"})
         assert bad.status_code == 400 and "can't connect" in bad.json()["error"]
         c.post(f"/api/projects/{made['id']}/stop", json={})
@@ -338,8 +338,7 @@ def test_making_a_project_can_connect_your_coding_agents(server_url, tmp_path, m
 def test_the_page_is_told_which_agents_can_be_connected():
     with client() as c:
         choices = c.get("/api/state").json()["agent_choices"]
-    assert [a["key"] for a in choices] == list(connect.AGENTS)  # step D's list: claude-code, codex, gemini, ...
-    assert {"claude-code", "cursor", "codex", "antigravity"} <= {a["key"] for a in choices}
+    assert [a["name"] for a in choices] == ["Claude Code", "Codex", "Antigravity", "Grok Build"]  # only the tried ones
 
 
 def test_the_board_for_a_project_this_computer_doesnt_know_is_refused():

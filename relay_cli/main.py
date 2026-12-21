@@ -282,7 +282,7 @@ def settings(decisions: str = typer.Option(None, "--decisions",
 
 
 @app.command()
-def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cursor, antigravity, gemini, copilot or grok."),
+def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, antigravity or grok."),
             folder: Path = FOLDER,
             yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask; just make the changes.")) -> None:
     """Connect a coding agent: add Relay's MCP server and its hooks to the agent's settings here."""
@@ -320,7 +320,7 @@ def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cu
 
 
 @app.command()
-def disconnect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cursor, antigravity, gemini, copilot or grok."),
+def disconnect(agents: list[str] = typer.Argument(..., help="claude-code, codex, antigravity or grok."),
                folder: Path = FOLDER,
                yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask; just make the changes.")) -> None:
     """Disconnect a coding agent: take Relay's MCP server and its hooks out of the agent's settings here."""
