@@ -19,6 +19,8 @@ Every other server, hook and setting in those files is kept. An older Relay hook
 
 Timeouts: the prompt hook 15 seconds (it waits for the briefing; Claude Code's default is 30, and a timed-out hook's output is lost), edit and stop 10.
 
+**Only four are offered (decided Dec 21, 2026):** the page and `relay connect --help` list Claude Code, Codex, Antigravity and Grok Build, the agents tried with the real app (`connect.OFFERED`). Cursor, Gemini CLI and Copilot keep their code, but aren't offered.
+
 **What the person is told after connecting** (each agent's `note`): Claude Code asks once to allow the server and runs hooks only in a trusted folder; Codex reads a project's settings only once it's trusted, and asks to review new hooks; Antigravity runs hooks only in a trusted folder; Gemini CLI asks before running new project hooks; Copilot loads hooks when it starts (restart it); Copilot and Cursor can't add teammates' news at prompt time, so their agents call `get_briefing`.
 
 **Why the folder is never a full path:** these files are inside the project folder, so Relay syncs them. One person connecting Claude Code connects it for every teammate using Claude Code, and each teammate's folder is somewhere else.

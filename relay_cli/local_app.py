@@ -754,7 +754,8 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         return {
             "server": await server.describe(),
             "default_location": str(Path.home() / "Relay"),
-            "agent_choices": [{"key": a.key, "name": a.name, "file": a.file} for a in connect.AGENTS.values()],
+            "agent_choices": [{"key": a.key, "name": a.name, "file": a.file}
+                              for a in (connect.AGENTS[key] for key in connect.OFFERED)],
             "projects": [{**_describe(e, folders.syncing.get(e["project_id"])),
                           "restores": known["restores"].get(e["project_id"], [])} for e in known_projects()],
             "google": None if found is None else found.google,  # None: the server can't be reached yet

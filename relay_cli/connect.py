@@ -95,6 +95,10 @@ AGENTS = {a.key: a for a in [
                "\"MCPTool(relay__*)\" to \"allow\" under [permission] in ~/.grok/config.toml."),
 ]}
 
+# The agents people are offered (decided Dec 21, 2026): the ones tried with the real app. The others'
+# code stays, and still works if named: `relay connect cursor`.
+OFFERED = ("claude-code", "codex", "antigravity", "grok")
+
 
 @dataclass
 class Change:
