@@ -10,8 +10,6 @@ How sync_engine uses it:
 from __future__ import annotations
 
 import os
-import shutil
-import tempfile
 import time
 from pathlib import Path
 
@@ -57,6 +55,8 @@ def write_atomic(project_root: Path, target: Path, data: bytes, retries: int = 5
     tmp_dir.mkdir(parents=True, exist_ok=True)
     target.parent.mkdir(parents=True, exist_ok=True)
 
+    import tempfile  # here: slow to load, and the hooks (hooks.py) load this file
+
     fd, tmp_name = tempfile.mkstemp(dir=tmp_dir, suffix=".tmp")
     try:
         # Binary mode: Python won't silently turn "\n" into "\r\n" on Windows.
@@ -65,6 +65,8 @@ def write_atomic(project_root: Path, target: Path, data: bytes, retries: int = 5
             f.flush()
             os.fsync(f.fileno())  # make sure the bytes are on disk, not just in memory
         if target.exists():
+            import shutil
+
             shutil.copymode(target, tmp_name)  # keep permissions, e.g. executable scripts
         _replace_with_retry(tmp_name, target, retries)
     except BaseException:

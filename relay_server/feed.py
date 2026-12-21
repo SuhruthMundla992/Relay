@@ -191,8 +191,8 @@ async def _unclaimed(tx, member: Member, session_id: UUID, files: list[str]) -> 
     held = {f: r["name"] for f in missing for r in rows
             if r["session_id"] != session_id and briefing._touches([r["target"]], [f])}
     lines = [f"Relay: you edited {', '.join(missing)} without claiming "
-             f"{'it' if len(missing) == 1 else 'them'}. Claim files before editing them (claim, for your task; "
-             "post or take a task first if you have none), so a teammate's agent can't edit them at the same time."]
+             f"{'it' if len(missing) == 1 else 'them'}. Claim files before editing them (claim, with your plan "
+             "or your task's number), so a teammate's agent can't edit them at the same time."]
     for path, name in held.items():
         lines.append(f"{name}'s agent holds {path}: stop editing it and ask your person how to go on.")
     return " ".join(lines)

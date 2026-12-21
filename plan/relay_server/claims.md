@@ -37,6 +37,8 @@ Checked in the server for every client, and in the database (`claims_need_a_task
 
 **Lock order:** a claim may take its task, so it takes the claims lock, then the notes lock. `notes.py` never takes the claims lock, so the two can't deadlock.
 
+**One step (Dec 21, 2026):** a claim can carry the plan itself (`plan`, `title`) instead of a task's number. The server posts the task and claims the files in one transaction (`_plan`), so it's one call instead of two; every call makes the model read its whole conversation again. If the files are taken, the task stays open with the plan, the answer gives its number, and asking again with the same plan uses the same task. `task` with a `plan` updates that task's plan first. Claiming for an existing task by number still works.
+
 ## When something is taken
 Nothing is granted. The reply lists each taken file with the holder's name, agent, plan and task, and the tool tells the agent to rethink with that context (leave those files, build on the other plan, or pick others) and claim again with only what's free. The agent repeats until it settles.
 

@@ -66,12 +66,13 @@ class FakeApi:
     async def board(self):
         return self.board_reply
 
-    async def claim(self, session_id, targets, task):
+    async def claim(self, session_id, targets, task=None, plan="", title=None):
         if self.claim_failures:
             raise self.claim_failures.pop(0)
-        self.claims.append((session_id, targets, task))
+        self.claims.append((session_id, targets, task) if task else (session_id, targets, plan, title))
+        posted, task = task is None, task or 9  # a plan alone: the server posts it, as #9 here
         return ClaimReply(granted=True, targets=targets, task=task, took_task=True, context=self.claim_context,
-                          changed=self.claim_changed)
+                          changed=self.claim_changed, posted=posted)
 
     async def briefing(self, session_id, prompt=None):
         self.briefed.append(session_id)
@@ -324,6 +325,23 @@ async def test_a_claim_on_a_file_a_teammate_just_changed_waits_for_it_and_says_t
     r.sleep = no_wait
     late = await r.claim(["a.py"], 1)
     assert "hasn't reached this computer yet" in late and "`relay up`" in late and "Claimed for #1: a.py." in late
+
+
+async def test_a_claim_with_a_plan_needs_no_task_first():
+    api = FakeApi()
+    r = relay(api)
+    await r.start()
+    reply = await r.claim(["a.py"], plan="Add a login route to a.py.", title="Login")
+    assert api.claims == [(r.session_id, ["a.py"], "Add a login route to a.py.", "Login")]
+    assert reply.startswith("Claimed for #9: a.py. Your plan is posted as task #9.")
+
+
+def test_a_refused_plan_is_kept_and_the_answer_says_how_to_claim_for_it():
+    held = Holder(target="a.py", name="Sam", agent="Codex", intent="#3 Rework: all of it", doing="", since=NOW, task=3)
+    text = describe_claim(ClaimReply(granted=False, targets=[], taken=[held], task=4, posted=True), NOW)
+    assert "task=4: your plan is kept as task #4" in text
+    waking = describe_claim(ClaimReply(granted=False, targets=[], taken=[held], task=4, posted=True), NOW, wakes=True)
+    assert "task=4: your plan is kept as task #4" in waking and "Relay will wake you" in waking
 
 
 async def test_a_claim_shows_what_the_team_knows_about_the_files():

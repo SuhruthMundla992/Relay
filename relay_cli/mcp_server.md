@@ -134,3 +134,5 @@ MAIN (the `relay mcp` command in main.py)
 
 ## Talks to
 The server through `api_client.py` (`start_session`, `heartbeat`, `end_session`, `board`); `daemon.read_link` for the folder's project and token; `popup.py` for pop-ups.
+
+**Fewer calls (Dec 21, 2026):** the instructions now ask for two calls per change: `claim` with the plan (in the same step as reading the files), then `respond` "finish". `get_board`, `recall` and `set_task` say when they're *not* needed, because a claim's answer already covers its files. Measured with one real Claude agent (Sonnet) doing two small jobs with a teammate active, 3 runs each: 7 model calls instead of 12, 209k tokens read instead of 374k, $0.105 instead of $0.131. Without Relay: 6 calls, 170k, $0.085.

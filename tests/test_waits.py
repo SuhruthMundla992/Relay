@@ -191,7 +191,9 @@ def test_the_background_hook_wakes_claude_with_exit_code_2(tmp_path, monkeypatch
     assert waits.cli("claude-code", "nonsense") == 0
     assert said.buffer.getvalue() == b""
     assert waits.cli("claude-code", claimed(root)) == 2
-    assert said.buffer.getvalue().decode("utf-8").strip() == f"{hooks.FREE_NOW} ż.py, #2"
+    by_plan = claimed(root, tool_input={"files": ["a.py"], "plan": "Rework a.py."})  # its task: the newest wait
+    assert waits.cli("claude-code", by_plan) == 2
+    assert said.buffer.getvalue().decode("utf-8").split("\n")[:2] == [f"{hooks.FREE_NOW} ż.py, #2"] * 2
 
 
 # --- With the real server ---

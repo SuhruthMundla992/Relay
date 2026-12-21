@@ -3,8 +3,8 @@
 A claim is a courtesy, not a lock on the files: an agent that ignores it can
 still edit, and the merge engine in sync.py still protects against overwrites.
 
-Every claim is for a task on the blackboard: the agent posts the task with its plan
-first, then claims files for it. The claim's plan is the task's text, read live, so
+Every claim is for a task on the blackboard: the agent gives its plan with the claim,
+which posts the task, or names a task that already has one. The claim's plan is the task's text, read live, so
 when the agent updates the task's plan the board shows the new one. Claiming links
 the task to the files (the knowledge graph's task -> file edges); finishing or
 dropping the task releases its claims (notes.py).
@@ -32,7 +32,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from relay_core.schemas import (PLAN_MAX, PLAN_MIN, STRUCTURE, ClaimReply, ClaimRequest, HeldClaim, Holder,
-                                RecentChange, Released, ReleaseRequest)
+                                RecentChange, Released, ReleaseRequest, RespondToNote)
 from relay_server import sessions
 from relay_server.auth import Member, project_member
 from relay_server.db import Database
@@ -62,13 +62,9 @@ async def claim(db: Database, member: Member, session_id: UUID, body: ClaimReque
         await tx.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"relay-notes:{member.project_id}")
 
         # The session must be the caller's and still running. Claiming also counts as a heartbeat.
-        alive = await tx.fetchval(
-            """UPDATE sessions SET last_seen = now()
-               WHERE id = $1 AND project_id = $2 AND member_id = $3 AND ended_at IS NULL RETURNING id""",
-            session_id, member.project_id, member.id)
-        if alive is None:
-            await sessions._explain_missing(tx, member, session_id)
-        task = await _task(tx, member, body.task)
+        agent = await sessions.touch(tx, member, session_id)
+        number, posted = await _plan(tx, member, session_id, agent, body, targets)
+        task = await _task(tx, member, number)
 
         taken = await tx.fetch(
             f"""SELECT c.target, m.name, s.agent, c.intent, s.doing, c.claimed_at, t.number, t.title, t.body
@@ -79,7 +75,7 @@ async def claim(db: Database, member: Member, session_id: UUID, body: ClaimReque
                 ORDER BY c.target, c.claimed_at""",
             member.project_id, targets, session_id, sessions.OFFLINE_AFTER, IDLE_AFTER)
         if taken:
-            return ClaimReply(granted=False, targets=[], taken=[
+            return ClaimReply(granted=False, targets=[], task=number, posted=posted, taken=[
                 Holder(target=r["target"], name=r["name"], agent=r["agent"], intent=_plan_of(r), doing=r["doing"],
                        since=r["claimed_at"], task=r["number"]) for r in taken])
 
@@ -109,7 +105,37 @@ async def claim(db: Database, member: Member, session_id: UUID, body: ClaimReque
         context = await briefing.for_files(tx, member, session_id, [t for t in targets], nearby=True)
         changed = await _just_changed(tx, member, targets)
     return ClaimReply(granted=True, targets=targets, task=task["number"], took_task=took, context=context,
-                      changed=changed)
+                      changed=changed, posted=posted)
+
+
+async def _plan(tx, member: Member, session_id: UUID, agent: str, body: ClaimRequest,
+                targets: list[str]) -> tuple[int, bool]:
+    """The number of the task this claim is for, and whether it was posted just now. A plan alone
+    posts it, so posting and claiming is one call, not two (each call makes the model read its
+    whole conversation again). Refused or not, the task stays: teammates see the plan."""
+    from relay_server import notes  # here: notes.py imports this file
+
+    plan = notes._text(body.plan, 2000, "plan")
+    if body.task is not None:
+        if plan:  # claiming for a task with a new plan
+            await notes._update(tx, member, session_id, agent, await notes._note(tx, member.project_id, body.task),
+                                plan, RespondToNote(action="update"))
+        return body.task, False
+    if len(" ".join(plan.split())) < PLAN_MIN:
+        raise HTTPException(422, f"Say what you're claiming these for: give your plan (at least {PLAN_MIN} characters: "
+                                 "what you'll change in these files and why), or the number of a task that has one.")
+    title = notes._line(body.title or notes._title_from(plan)[0], 3, notes.TITLE_MAX, "title")
+    # Asked again with the same plan (say, after being refused): still the same task.
+    same = await tx.fetchval(
+        """SELECT number FROM notes WHERE project_id = $1 AND kind = 'task' AND session_id = $2 AND author = $3
+             AND title = $4 AND body = $5 AND hidden_at IS NULL
+             AND (status = 'open' OR (status = 'taken' AND taken_by = $3))
+           ORDER BY number DESC LIMIT 1""", member.project_id, session_id, member.id, title, plan)
+    if same is not None:
+        return same, False
+    number, note_id = await notes._insert(tx, member, session_id, agent, "task", "open", title, plan, None)
+    await notes._link_files(tx, member.project_id, note_id, [t for t in targets if t != STRUCTURE][:20])
+    return number, True
 
 
 async def _just_changed(tx, member: Member, targets: list[str]) -> list[RecentChange]:
@@ -134,7 +160,7 @@ async def _task(tx, member: Member, number: int):
     """The task a claim is for: yours (taken by you, or open and posted by you), with a plan."""
     task = await tx.fetchrow("SELECT * FROM notes WHERE project_id = $1 AND number = $2",
                              member.project_id, number)
-    post_one = "Post a task with your plan (post with kind 'task'), then claim for it."
+    post_one = "Claim with your plan instead (claim's plan), which posts a task for you."
     if task is None:
         raise HTTPException(404, f"There's no note #{number} in this project. {post_one}")
     if task["kind"] != "task":
