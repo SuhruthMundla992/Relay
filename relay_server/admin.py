@@ -66,7 +66,7 @@ async def stats(request: Request, _: SignedInAccount = Depends(operator)) -> Adm
                       (SELECT count(*) FROM devices d JOIN members m ON m.id = d.member_id
                         WHERE m.project_id = p.id) AS laptops,
                       (SELECT max(c.created_at) FROM changes c WHERE c.project_id = p.id) AS last_sync,
-                      (SELECT coalesce(sum(octet_length(b.content)), 0) FROM blobs b
+                      (SELECT coalesce(sum(b.size), 0) FROM blobs b
                         WHERE b.project_id = p.id) AS stored_bytes
                FROM projects p LEFT JOIN accounts a ON a.id = p.owner
                ORDER BY coalesce((SELECT max(c.created_at) FROM changes c WHERE c.project_id = p.id),

@@ -14,7 +14,7 @@ from test_database import World
 
 from relay_core.schemas import (PROMPT_MAX, ClaimRequest, PostNote, PromptEdited, PromptIn, PromptSharing,
                                 SessionStart)
-from relay_server import claims, feed, notes, sessions
+from relay_server import claims, feed, notes, sessions, vault
 from relay_server.auth import project_member
 
 real_db = pytest.mark.real_db
@@ -92,8 +92,9 @@ async def test_a_prompt_with_its_session_is_matched_and_sending_it_again_stores_
     assert (saved.session_id, saved.session_match, saved.shared) == (alex, "matched", True)
     _, again = await send(w, w.alex, session_id=alex, client_id=client_id, text="a different text")
     assert again == saved
-    row = await w.row("SELECT text, agent, changed_files FROM prompts WHERE project_id = $1", w.id)
-    assert (row["text"], row["agent"], row["changed_files"]) == ("fix the login bug", "Claude Code", False)
+    row = await w.row("SELECT * FROM prompts WHERE project_id = $1", w.id)
+    assert row["text"] is None  # sealed (vault.py)
+    assert (vault.prompt_text(row), row["agent"], row["changed_files"]) == ("fix the login bug", "Claude Code", False)
 
 
 @real_db
@@ -157,6 +158,7 @@ async def test_turning_sharing_off_keeps_the_prompt_but_not_its_text(w):
     client_id, saved = await send(w, w.alex)
     assert not saved.shared
     assert await w.val("SELECT text FROM prompts WHERE project_id = $1", w.id) is None
+    assert await w.val("SELECT sealed_text FROM prompts WHERE project_id = $1", w.id) is None
     await edit(w, w.alex, client_id, "a.py")  # still linked to what it changed
     assert (await links(w, client_id)).edited == ["a.py"]
 

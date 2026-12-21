@@ -38,3 +38,5 @@ The key is `(project_id, hash)`, not just `hash`. Identical content in two proje
 
 ## Think about before coding
 - For the MVP you could store blobs on local disk (or in Postgres) and swap in Supabase Storage later. Keep the interface (`put`, `get`) the same so nothing else has to change.
+
+**Sealed (Dec 21, 2026):** contents are encrypted before they are saved, and opened when read (`vault.py`). The hash and `size` are still those of the real file.
