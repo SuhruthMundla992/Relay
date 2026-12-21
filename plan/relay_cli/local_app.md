@@ -7,6 +7,24 @@ Relay without the terminal. `relay app` starts a small web server on **this comp
 
 **Why a local program and not a website:** a web page isn't allowed to make folders wherever it likes or keep running when its tab closes. So the page only shows things and sends button presses, and this program does the work, the same way Dropbox and Google Drive's desktop apps do.
 
+## The welcome screen (Dec 21, 2026)
+**Relay always opens on "Welcome to Relay", and only someone signed in gets past it** (the user's choice). `whichScreen()` in the page decides.
+
+| Situation | The button |
+| --- | --- |
+| Signed out | **Sign in to get started** (Google), then the projects |
+| Already signed in | **Continue as Alex**: one click, not Google again. "Use another account" is under it |
+| A server without Google sign-in (testing) | **Open Relay**: there's nobody to sign in |
+| The server can't be reached, signed out | Off, with the reason and its details one click away |
+
+Being let in lasts for that browser tab: reloading it or coming back from Google doesn't ask again, and signing out does. A desktop pop-up (a conflict, someone asking to join) opens its project directly if the person is signed in. Before the first answer the page says "Opening Relay…", so no screen flashes.
+
+## Where a project goes (changed Dec 21, 2026)
+- **Each project is its own folder in the home folder** (`C:\Users\you\hello`), or wherever the person picks. It used to suggest a "Relay" folder to keep them in; the user found that confusing.
+- **"Make a new folder" always means a new, empty one.** If the name is taken by a folder with files, Relay makes `hello (2)`. Before, making a project called "Documents" would have shared everything in Documents.
+- The same project name in the same place twice is refused, so a double click doesn't make two.
+- "Use a folder I already have" starts with an empty box, and refuses the home folder and anything it sits in.
+
 ## What the page can do
 | Button | What happens here |
 | --- | --- |

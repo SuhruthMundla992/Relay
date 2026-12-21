@@ -168,6 +168,15 @@ def test_the_whole_home_folder_cant_be_a_project(monkeypatch, tmp_path):
     assert r.status_code == 400 and "whole home folder" in r.json()["error"]
 
 
+def test_new_projects_are_suggested_a_folder_of_their_own_in_the_home_folder(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_app.Path, "home", classmethod(lambda cls: tmp_path))
+    with client() as c:
+        assert c.get("/api/state").json()["default_location"] == str(tmp_path)
+        above = c.post("/api/join", json={"code": "ABCDEF", "your_name": "Sam", "location": str(tmp_path.parent),
+                                          "use_existing": True})
+    assert above.status_code == 400 and "whole home folder" in above.json()["error"]  # it holds the home folder
+
+
 def test_the_location_must_be_a_full_path():
     with client() as c:
         r = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": "relative/place"})
@@ -310,6 +319,21 @@ def test_the_board_lists_notes_and_opens_one_in_full(server_url, tmp_path, monke
 
 
 @pytest.mark.real_db
+def test_a_new_project_never_shares_a_folder_that_already_has_files(server_url, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    (tmp_path / "Documents").mkdir()
+    (tmp_path / "Documents" / "taxes.txt").write_text("private")
+    with client() as c:
+        made = [c.post("/api/projects", json={"name": "Documents", "your_name": "Alex", "location": str(tmp_path)}).json()
+                for _ in range(2)]
+        assert [Path(m["folder"]).name for m in made] == ["Documents (2)", "Documents (3)"]
+        assert not (tmp_path / "Documents" / ".relay").exists()
+        assert not (Path(made[0]["folder"]) / "taxes.txt").exists()
+        for m in made:
+            c.post(f"/api/projects/{m['id']}/stop", json={})
+
+
+@pytest.mark.real_db
 def test_making_a_project_can_connect_your_coding_agents(server_url, tmp_path, monkeypatch):  # noqa: F811
     import json
 
@@ -333,6 +357,16 @@ def test_making_a_project_can_connect_your_coding_agents(server_url, tmp_path, m
         bad = c.post(f"/api/projects/{made['id']}/connect", json={"agent": "notepad"})
         assert bad.status_code == 400 and "can't connect" in bad.json()["error"]
         c.post(f"/api/projects/{made['id']}/stop", json={})
+
+
+def test_the_page_starts_on_neither_screen_until_it_knows_who_is_signed_in():
+    """Relay opens on the welcome screen, and only someone signed in gets past it. Nothing flashes before that."""
+    with client() as c:
+        page = c.get("/").text
+        assert c.get("/api/state").json()["account"] is None
+    assert '<body data-view="loading">' in page
+    assert "Welcome to Relay" in page and "Sign in to get started" in page
+    assert page.index('class="welcome"') < page.index('id="main"')
 
 
 def test_the_page_is_told_which_agents_can_be_connected():
