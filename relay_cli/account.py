@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 
-from relay_cli import config
+from relay_cli import config, tls
 from relay_cli.daemon import relay_home
 
 ACCOUNT_FILE = "account.json"  # in ~/.relay/: who is signed in with Google, and the account's token
@@ -58,16 +58,17 @@ def pkce() -> tuple[str, str]:
     return verifier, challenge
 
 
-def authorize_url(supabase_url: str, back: str, challenge: str) -> str:
+def authorize_url(supabase_url: str, back: str, challenge: str, choose: bool = False) -> str:
+    """choose: Google asks which account, instead of going on with the one it already knows."""
     query = urlencode({"provider": "google", "redirect_to": back, "code_challenge": challenge,
-                       "code_challenge_method": "s256"})
+                       "code_challenge_method": "s256", **({"prompt": "select_account"} if choose else {})})
     return f"{supabase_url}/auth/v1/authorize?{query}"
 
 
 async def supabase_access_token(supabase_url: str, anon_key: str, code: str, verifier: str) -> str:
     """Swap the code Google sign-in sent back for Supabase's access token."""
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as http:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False, verify=tls.context(supabase_url)) as http:
             reply = await http.post(f"{supabase_url}/auth/v1/token", params={"grant_type": "pkce"},
                                     json={"auth_code": code, "code_verifier": verifier}, headers={"apikey": anon_key})
     except httpx.HTTPError:

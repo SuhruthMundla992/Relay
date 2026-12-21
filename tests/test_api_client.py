@@ -3,6 +3,7 @@
 The real-server cases run with: pytest --db
 """
 
+import ssl
 import uuid
 
 import httpx
@@ -10,6 +11,7 @@ import pytest
 from test_main import server  # noqa: F401  (a fixture: the real server on a free port)
 from test_sync_engine import FakeClock, Laptop
 
+from relay_cli import tls
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused, TooManyTries
 from relay_cli.config import InsecureServer
 from relay_cli.sync_engine import Offline, Reconnected
@@ -38,6 +40,24 @@ def answering(status, body=b"", headers=None, seen=None):
 
 def client(transport, token="tok"):
     return ApiClient("https://relay.example", token, PROJECT, transport=transport)
+
+
+def test_certificates_are_loaded_once_and_not_at_all_for_this_computer(monkeypatch):
+    """Loading them took 1.4 seconds, for every request the relay app made (Dec 21)."""
+    loaded = []
+    real = httpx.create_ssl_context
+    monkeypatch.setattr(httpx, "create_ssl_context", lambda *a, **k: loaded.append(1) or real(*a, **k))
+    tls._trusted.cache_clear()
+    ApiClient("http://127.0.0.1:8000")
+    ApiClient("http://localhost:8000", "tok")
+    assert loaded == []
+    ApiClient("https://relay.example")
+    ApiClient("https://relay.example", "tok")
+    assert loaded == [1]
+    secure, local = tls.context("https://relay.example"), tls.context("http://127.0.0.1")
+    for context in (secure, local):  # sharing one must never mean checking less
+        assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    assert secure.cert_store_stats()["x509_ca"] > 0 and local.cert_store_stats()["x509_ca"] == 0
 
 
 @pytest.mark.parametrize("status", [500, 502, 503, 504])

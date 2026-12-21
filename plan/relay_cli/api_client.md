@@ -31,3 +31,5 @@ Used by main.py, sync_engine.py and mcp_server.py.
 
 - **The token is only sent over HTTPS** (or to this computer), and **redirects are never followed**, since one could send the token somewhere else.
 - Claims and the context bank come with those features.
+
+**Certificates are loaded once (Dec 21, 2026; `relay_cli/tls.py`).** Every new httpx client loaded the whole list of trusted certificates, 0.5 to 1.4 seconds each time on the user's computer, and the relay app makes a client for every request. Now https addresses share one loaded list, and an `http://` address (only this computer) loads none and trusts none. Certificates are checked exactly as before. Measured: the page's state 622 ms to 12 ms, starting a sign-in 572 to 10 ms, signing out 781 to 174 ms.

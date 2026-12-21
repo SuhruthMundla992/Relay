@@ -97,3 +97,5 @@ A restore waiting for your OK also shows as a card at the bottom right and a pop
 The panel redraws every 1.5 s only when something changed, and never while you're typing in a box inside it (it used to take the cursor away mid-word). What you type is kept in the page's state.
 
 Routes: `GET/POST /api/projects/{id}/settings`, `POST .../prompts`, `GET .../files`, `GET .../history?path=`, `GET .../old?path=&version=`, `POST .../copy`, `GET/POST .../restores`, `POST .../restores/{n}/answer`, `POST .../restores/{n}/cancel`, `POST .../disconnect`. The server's settings now say who owns the project and whether you may change them (`owner`, `you_can_change`); a restore says whether it waits for your answer (`for_you`).
+
+**Switching accounts and signing out (Dec 21, 2026):** "Use another account" now has Google ask which account (`prompt=select_account`); before, Google could go straight back in with the same one. Both buttons show what's happening as soon as they're pressed ("Opening Google…", "Signing out…"). Signing out never touches projects: each has its own key and keeps syncing.

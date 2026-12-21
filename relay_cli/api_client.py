@@ -16,6 +16,7 @@ from uuid import UUID
 
 import httpx
 
+from relay_cli import tls
 from relay_cli.config import check_server_url
 from relay_cli.sync_engine import Offline
 from relay_core.schemas import (
@@ -107,7 +108,8 @@ class ApiClient:
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         # Redirects aren't followed: a redirect could send the token somewhere else.
         self._http = httpx.AsyncClient(base_url=self.server_url, headers=headers, timeout=timeout,
-                                       follow_redirects=False, transport=transport)
+                                       follow_redirects=False, transport=transport,
+                                       verify=tls.context(self.server_url))
 
     async def close(self) -> None:
         await self._http.aclose()

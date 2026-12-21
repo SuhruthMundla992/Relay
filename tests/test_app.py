@@ -553,7 +553,10 @@ def test_a_declined_request_says_so(google_server, tmp_path, monkeypatch):
     with client() as c:
         # Cancelled on Google's page: it says so, and nothing is signed in.
         from urllib.parse import parse_qs, urlsplit
+        other = c.post("/api/sign-in", json={"choose": True}).json()["url"]  # "Use another account"
+        assert parse_qs(urlsplit(other).query)["prompt"] == ["select_account"]
         started = c.post("/api/sign-in", json={}).json()["url"]
+        assert "prompt" not in parse_qs(urlsplit(started).query)
         back = urlsplit(parse_qs(urlsplit(started).query)["redirect_to"][0]).path
         done = c.get(f"{back}?error=access_denied&error_description=Cancelled+by+you", follow_redirects=False)
         assert done.headers["location"] == "/?signin=Cancelled%20by%20you"
