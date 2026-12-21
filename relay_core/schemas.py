@@ -589,6 +589,13 @@ class PromptEdited(Message):
     """POST /projects/{id}/prompts/{client_id}/edited: the agent edited these files."""
 
     files: list[str] = Field(min_length=1, max_length=50)
+    session_id: UUID | None = None  # the Relay session running the turn, as the hook finds it now
+
+
+class PromptFinished(Message):
+    """POST /projects/{id}/prompts/{client_id}/finished (the body is optional)."""
+
+    session_id: UUID | None = None  # as in PromptEdited
 
 
 class PromptLinks(Message):

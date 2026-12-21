@@ -60,6 +60,17 @@ def test_a_long_result_keeps_its_full_text():
     assert notes._title_from("Done: added /login/google.") == ("Done: added /login/google.", "")
 
 
+def test_a_cut_result_title_shows_more_of_its_text_in_lists():
+    text = "Added qqq_opens.py. It fetches QQQ daily opens and prints a tally of count, first and last open, " \
+           "net change, average, high, and low for the week, then saves them."
+    title, body = notes._title_from(text)
+    assert title.endswith("...") and "saves them" not in title  # the stored title is cut (the database's limit)
+    shown = notes.shown_title(title, body)
+    assert shown.endswith("then saves them.")  # lists show the text instead (Dec 20: "averag...")
+    assert notes.shown_title("Short result", "") == "Short result"
+    assert notes.shown_title("A title that ends... but isn't cut", "some text") == "A title that ends... but isn't cut"
+
+
 def test_searches_match_percent_and_underscore_literally():
     assert notes._like("50%_off") == "%50\\%\\_off%"
 

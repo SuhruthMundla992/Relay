@@ -45,7 +45,7 @@ class FakeApi:
         self.ended = []
         self.board_reply = Board(sessions=[])
         self.claim_context = ""  # what the team knows about claimed files
-        self.briefing_text, self.briefed = "", []
+        self.briefing_text, self.briefed, self.briefed_prompts = "", [], []
 
     async def start_session(self, agent, doing=""):
         if self.start_failures:
@@ -71,8 +71,9 @@ class FakeApi:
         self.claims.append((session_id, targets, task))
         return ClaimReply(granted=True, targets=targets, task=task, took_task=True, context=self.claim_context)
 
-    async def briefing(self, session_id):
+    async def briefing(self, session_id, prompt=None):
         self.briefed.append(session_id)
+        self.briefed_prompts.append(prompt)
         return Briefing(text=self.briefing_text)
 
     async def release(self, session_id, targets=None):
@@ -325,13 +326,17 @@ async def test_get_briefing_hands_over_a_briefing_waiting_for_the_next_tool_call
     # that asks first gets it here, and the hook doesn't show it again.
     (tmp_path / ".relay").mkdir()
     monkeypatch.setattr(hooks, "agent_process", lambda *a, **k: 4242)
-    hooks._save(tmp_path, hooks._turn_file("g1"), {"client_id": "c", "agent_pid": 4242, "waiting": ["Sam holds api.py"]})
-    hooks._save(tmp_path, hooks._turn_file("g2"), {"client_id": "d", "agent_pid": 7, "waiting": ["another window's"]})
+    mine = uuid.uuid4()
+    hooks._save(tmp_path, hooks._turn_file("g1"), {"client_id": str(mine), "agent_pid": 4242,
+                                                   "waiting": ["Sam holds api.py"]})
+    hooks._save(tmp_path, hooks._turn_file("g2"), {"client_id": str(uuid.uuid4()), "agent_pid": 7,
+                                                   "waiting": ["another window's"]})
     api = FakeApi()
     r = relay(api, folder=tmp_path)
     await r.start()
     api.briefing_text = "Decision #2 (Sam): quantities are positive"
     assert await r.get_briefing() == "Sam holds api.py\n\nDecision #2 (Sam): quantities are positive"
+    assert api.briefed_prompts[-1] == mine  # the server moves that prompt to this session
     assert hooks._take_waiting(tmp_path, hooks._turn_file("g1")) == ""  # taken: the hook won't repeat it
     assert hooks._take_waiting(tmp_path, hooks._turn_file("g2")) == "another window's"  # not ours: left
     api.briefing_text = ""

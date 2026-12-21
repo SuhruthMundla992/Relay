@@ -253,7 +253,7 @@ async def _relevant(conn, member: Member, session_id: UUID, files: list[str], ne
     # when asked (a claim's answer or an edit note; prompt briefings list decisions as "always").
     kinds = NOTE_KINDS + (("decision",) if decisions else ())
     for r in await conn.fetch(
-            f"""SELECT n.id, n.number, n.kind, n.status, n.title, n.updated_at, n.source, a.name AS author,
+            f"""SELECT n.id, n.number, n.kind, n.status, n.title, n.body, n.updated_at, n.source, a.name AS author,
                        cm.name AS confirmed, t.name AS taken,
                        (SELECT array_agg(l.to_file) FROM note_links l WHERE l.note_id = n.id AND l.kind = 'about')
                          AS files
@@ -317,7 +317,7 @@ async def _new(conn, member: Member, session_id: UUID) -> list[Item]:
     "relevant" (seen or not) isn't repeated here."""
     items = []
     for r in await conn.fetch(
-            f"""SELECT n.id, n.number, n.kind, n.status, n.title, n.updated_at, n.source, a.name AS author,
+            f"""SELECT n.id, n.number, n.kind, n.status, n.title, n.body, n.updated_at, n.source, a.name AS author,
                        cm.name AS confirmed, t.name AS taken,
                        (SELECT array_agg(l.to_file) FROM note_links l WHERE l.note_id = n.id AND l.kind = 'about')
                          AS files
@@ -392,7 +392,7 @@ async def _render(conn, session_id: UUID, items: list[Item], head: str, foot: st
 
 def _note_line(r) -> str:
     who = r["author"]
-    kind, number, title = r["kind"], r["number"], r["title"]
+    kind, number, title = r["kind"], r["number"], notes.shown_title(r["title"], r.get("body"))
     if kind == "decision":
         return f"Decision #{number} ({who}): {title}"
     if kind == "task":

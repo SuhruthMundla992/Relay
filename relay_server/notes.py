@@ -497,8 +497,9 @@ def _line_of(r, member: Member, preview: bool = True) -> NoteLine:
     answer = r["answer"]
     if preview and answer:
         answer = _short(" ".join(answer.split()), ANSWER_PREVIEW)
+    title = shown_title(r["title"], r["body"]) if preview else r["title"]  # in full, the text follows anyway
     return NoteLine(
-        number=r["number"], kind=r["kind"], status=r["status"], title=r["title"], author=r["author_name"],
+        number=r["number"], kind=r["kind"], status=r["status"], title=title, author=r["author_name"],
         agent=r["agent"], created_at=r["created_at"], updated_at=r["updated_at"], size=r["size"],
         taken_by=r["taken_name"], to=r["to_name"], files=list(r["files"] or []),
         pinned=r["pinned_by"] is not None, mine=r["author"] == member.id, for_me=r["to_member"] == member.id,
@@ -689,6 +690,18 @@ def _text(text: str, high: int, what: str) -> str:
     if any(not c.isprintable() and c not in "\n\t" for c in text):
         raise HTTPException(422, f"The {what} has characters that can't be shown.")
     return text
+
+
+SHOWN_TITLE_MAX = 400  # characters of a result's text shown in lists when its title was cut
+
+
+def shown_title(title: str, body: str | None) -> str:
+    """The title for lists and briefings. A result's title is its text cut to TITLE_MAX (the
+    database's limit for titles); then the start of its text is shown instead, up to
+    SHOWN_TITLE_MAX. Agents in the Dec 20 test read "net change, averag..." and had to guess."""
+    if body and title.endswith("...") and len(title) >= TITLE_MAX - 3:
+        return _short(" ".join(body.split()), SHOWN_TITLE_MAX)
+    return title
 
 
 def _title_from(text: str) -> tuple[str, str]:

@@ -91,6 +91,7 @@ Why not just "the nearest common parent"? Two Claude Code windows in one termina
 | Outbox order when the clock doesn't move | Each new item is numbered after the newest one waiting. Windows' clock can give two quick items the same time, and an edit sent before its prompt is refused |
 | Claude Code's `FileChanged` event | Not used. It fires for any change to a watched file, including teammates' changes that Relay's sync writes into the folder, so it can't say which changes this prompt made. Shell edits that `bashEditDiff` misses still link to the prompt through synced changes (`feed.link_change`) |
 | Prompt hook timeout | 15 s (Claude Code's default is 30, and a timed-out hook's output is lost); edit and stop 10 s |
+| Which session runs the turn, at an edit and the turn's end (Dec 20) | The hooks send the session they find then (`session_id`, optional). The session found at the prompt can be gone (Grok Build's first MCP server only lists its tools), and the server moves the prompt to this one. Nothing is sent when it's unclear |
 | An agent that drops the prompt hook's output (Dec 20) | Grok Build: the briefing waits in the turn file and goes out after the turn's first tool call (`brief_later`), so the agent has it before its first edit. Its after-tool hook runs for every tool, with no files for tools that aren't edits. A new prompt drops a briefing never shown |
 
 ## Talks to

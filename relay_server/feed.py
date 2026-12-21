@@ -42,7 +42,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from relay_core.schemas import PROMPT_MAX, Briefing, PromptEdited, PromptIn, PromptLinks, PromptSaved, PromptSharing
+from relay_core.schemas import (PROMPT_MAX, Briefing, PromptEdited, PromptFinished, PromptIn, PromptLinks, PromptSaved,
+                                PromptSharing)
 from relay_server import briefing, claims, sessions
 from relay_server.auth import Member, project_member
 from relay_server.db import Database
@@ -104,24 +105,41 @@ async def _only_live_session(tx, member: Member, agent: str) -> UUID | None:
     return candidates[0]["id"] if len(candidates) == 1 else None
 
 
-async def _relink(tx, member: Member, prompt):
+async def _relink(tx, member: Member, prompt, given: UUID | None = None):
     """The prompt again, moved to the session really running its turn when its own has ended.
 
     Grok Build starts an agent's MCP server once only to list its tools, and closes it within
     seconds; the prompt hook can match the prompt to that short-lived session, while the agent
     then works (claims, posts) through the one started next. Seen in the Dec 20 manual test:
-    Relay told Sam his own claim was a teammate's. So when an edit or the turn's end comes for a
-    prompt whose session has ended (or that had none), it moves to this person's one online
-    session of the same agent, as a guess."""
+    Relay told Sam his own claim was a teammate's. So when an edit, the turn's end or a
+    get_briefing comes for a prompt whose session has ended (or that had none), it moves:
+
+    - to `given`, the session the hook or relay mcp says runs the turn now, if that's this
+      person's running session ("matched");
+    - else to this person's one online session of the same agent, as a guess ("guessed"). A
+      guess alone failed when a closed window's session still counted as online (Dec 20 re-test).
+
+    Items the briefing showed the old session move with it, so they aren't shown twice."""
     if prompt["session_id"] is not None:
         ended = await tx.fetchval("SELECT ended_at IS NOT NULL FROM sessions WHERE id = $1", prompt["session_id"])
         if not ended:
             return prompt
-    found = await _only_live_session(tx, member, prompt["agent"])
+    found, match = None, "matched"
+    if given is not None:
+        found = await tx.fetchval(
+            "SELECT id FROM sessions WHERE id = $1 AND project_id = $2 AND member_id = $3 AND ended_at IS NULL",
+            given, member.project_id, member.id)
+    if found is None:
+        found, match = await _only_live_session(tx, member, prompt["agent"]), "guessed"
     if found is None or found == prompt["session_id"]:
         return prompt
-    return await tx.fetchrow("UPDATE prompts SET session_id = $2, session_match = 'guessed' WHERE id = $1 RETURNING *",
-                             prompt["id"], found)
+    if prompt["session_id"] is not None:
+        await tx.execute(
+            """INSERT INTO briefing_seen (session_id, item, seen_at)
+               SELECT $2, item, seen_at FROM briefing_seen WHERE session_id = $1 ON CONFLICT DO NOTHING""",
+            prompt["session_id"], found)
+    return await tx.fetchrow("UPDATE prompts SET session_id = $2, session_match = $3 WHERE id = $1 RETURNING *",
+                             prompt["id"], found, match)
 
 
 async def _saved(tx, member: Member, client_id: UUID) -> PromptSaved | None:
@@ -140,7 +158,7 @@ async def _saved(tx, member: Member, client_id: UUID) -> PromptSaved | None:
 async def edited(db: Database, member: Member, client_id: UUID, body: PromptEdited) -> PromptLinks:
     files = claims._targets(body.files)
     async with db.transaction() as tx:
-        prompt = await _relink(tx, member, await _prompt(tx, member, client_id))
+        prompt = await _relink(tx, member, await _prompt(tx, member, client_id), body.session_id)
         before = {r["to_file"] for r in await tx.fetch(
             "SELECT to_file FROM prompt_links WHERE prompt_id = $1 AND kind = 'edited'", prompt["id"])}
         await tx.execute(
@@ -180,9 +198,9 @@ async def _unclaimed(tx, member: Member, session_id: UUID, files: list[str]) -> 
     return " ".join(lines)
 
 
-async def finished(db: Database, member: Member, client_id: UUID) -> PromptLinks:
+async def finished(db: Database, member: Member, client_id: UUID, session_id: UUID | None = None) -> PromptLinks:
     async with db.transaction() as tx:
-        prompt = await _relink(tx, member, await _prompt(tx, member, client_id))
+        prompt = await _relink(tx, member, await _prompt(tx, member, client_id), session_id)
         if prompt["finished_at"] is None:  # the first end counts; saying it twice changes nothing
             prompt = await tx.fetchrow("UPDATE prompts SET finished_at = now() WHERE id = $1 RETURNING *",
                                        prompt["id"])
@@ -273,9 +291,16 @@ async def _prompt(tx, member: Member, client_id: UUID):
 
 # --- A briefing on request (agents whose prompt hook can't add context call get_briefing) ---
 
-async def briefing_now(db: Database, member: Member, session_id: UUID) -> Briefing:
+async def briefing_now(db: Database, member: Member, session_id: UUID, prompt: UUID | None = None) -> Briefing:
+    """prompt: the turn whose waiting briefing relay mcp just handed over (Grok Build). Moved to
+    this session first, with what it was shown, so this briefing doesn't repeat it."""
     async with db.transaction() as tx:
         await sessions.touch(tx, member, session_id)  # the caller's running session; counts as a heartbeat
+        if prompt is not None:
+            row = await tx.fetchrow("SELECT * FROM prompts WHERE project_id = $1 AND client_id = $2 AND member_id = $3",
+                                    member.project_id, prompt, member.id)
+            if row is not None:
+                await _relink(tx, member, row, session_id)
         return Briefing(text=await briefing.for_prompt(tx, member, session_id, None))
 
 
@@ -320,15 +345,15 @@ async def edited_route(project_id: UUID, client_id: UUID, body: PromptEdited, re
 
 
 @router.post("/projects/{project_id}/prompts/{client_id}/finished")
-async def finished_route(project_id: UUID, client_id: UUID, request: Request,
+async def finished_route(project_id: UUID, client_id: UUID, request: Request, body: PromptFinished | None = None,
                          member: Member = Depends(project_member)) -> PromptLinks:
-    return await finished(request.app.state.db, member, client_id)
+    return await finished(request.app.state.db, member, client_id, body.session_id if body else None)
 
 
 @router.get("/projects/{project_id}/sessions/{session_id}/briefing")
-async def briefing_route(project_id: UUID, session_id: UUID, request: Request,
+async def briefing_route(project_id: UUID, session_id: UUID, request: Request, prompt: UUID | None = None,
                          member: Member = Depends(project_member)) -> Briefing:
-    return await briefing_now(request.app.state.db, member, session_id)
+    return await briefing_now(request.app.state.db, member, session_id, prompt)
 
 
 @router.get("/projects/{project_id}/prompt-sharing")

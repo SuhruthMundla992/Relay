@@ -329,9 +329,33 @@ def test_a_waiting_briefing_names_its_agent_process_for_get_briefing(tmp_path, m
     root = project(tmp_path)
     monkeypatch.setattr(hooks, "agent_process", lambda *a, **k: 4242)
     grok(root, FakeSend(reply=answers), "prompt", prompt="fix it")
-    assert hooks.take_waiting(root, 7) == ""  # another agent process: not ours
-    assert hooks.take_waiting(root, 4242) == "Briefing for: fix it"
+    assert hooks.take_waiting(root, 7) == ("", [])  # another agent process: not ours
+    text, prompts = hooks.take_waiting(root, 4242)
+    assert text == "Briefing for: fix it" and len(prompts) == 1
     assert grok(root, FakeSend(reply=answers), "edit") == ""  # handed over already: not shown twice
+
+
+def test_edits_and_the_turn_end_say_which_session_runs_the_turn_now(tmp_path, monkeypatch):
+    root = project(tmp_path)
+    send = FakeSend(reply=answers)
+    running = uuid.uuid4()
+    monkeypatch.setattr(hooks, "find_session", lambda *a, **k: running)
+    grok(root, send, "prompt", prompt="fix it")
+    grok(root, send, "edit", files=["a.py"])
+    grok(root, send, "stop")
+    bodies = {path.rsplit("/", 1)[-1]: body for path, body in send.sent}
+    assert bodies["edited"]["session_id"] == str(running) and bodies["finished"] == {"session_id": str(running)}
+
+
+def test_with_no_session_found_nothing_extra_is_sent(tmp_path, monkeypatch):
+    root = project(tmp_path)
+    send = FakeSend(reply=answers)
+    monkeypatch.setattr(hooks, "find_session", lambda *a, **k: None)
+    grok(root, send, "prompt", prompt="fix it")
+    grok(root, send, "edit", files=["a.py"])
+    grok(root, send, "stop")
+    bodies = {path.rsplit("/", 1)[-1]: body for path, body in send.sent}
+    assert "session_id" not in bodies["edited"] and bodies["finished"] is None  # as before
 
 
 def test_a_grok_tool_call_reaches_the_briefing_through_main(tmp_path, monkeypatch):

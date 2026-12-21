@@ -228,13 +228,14 @@ class Relay:
         return f"As of {datetime.now(timezone.utc):%H:%M:%S} UTC:\n" + describe(board, self.session_id)
 
     async def get_briefing(self) -> str:
-        waiting = ""
+        waiting, prompts = "", []
         if self.folder is not None:  # this turn's briefing, if the agent hasn't been shown it yet (Grok Build)
             try:
-                waiting = hooks.take_waiting(self.folder, hooks.agent_process())
+                waiting, prompts = hooks.take_waiting(self.folder, hooks.agent_process())
             except Exception:  # noqa: BLE001  (a bonus; never fail the tool over it)
-                waiting = ""
-        reply = await self._with_session(lambda: self.api.briefing(self.session_id))
+                waiting, prompts = "", []
+        # Naming the prompt moves it to this session on the server, with what it was shown.
+        reply = await self._with_session(lambda: self.api.briefing(self.session_id, prompts[-1] if prompts else None))
         text = reply if isinstance(reply, str) else reply.text.strip()
         found = "\n\n".join(t for t in (waiting, text) if t)
         return found or NOTHING_NEW

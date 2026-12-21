@@ -475,8 +475,9 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
                 _save(root, turn_name, turn)
         client_id = uuid.UUID(turn["client_id"])
         briefing = outcome.context
+        running = _running_session(root, agent)
         # All files go up: the server works out which are new this turn and gives a note only for those.
-        mine = [queue(root, "edited", client_id, {"files": files[start:start + EDITED_BATCH]})
+        mine = [queue(root, "edited", client_id, {"files": files[start:start + EDITED_BATCH], **running})
                 for start in range(0, len(files), EDITED_BATCH)]
         answer = "note"
     else:  # stop
@@ -485,7 +486,7 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
             _state(root, turn_name).unlink(missing_ok=True)
         if not turn:
             return outcome
-        queue(root, "finished", uuid.UUID(turn["client_id"]), None)
+        queue(root, "finished", uuid.UUID(turn["client_id"]), _running_session(root, agent) or None)
         mine, answer = [], ""
     replies = dict.fromkeys(mine)
     send_outbox(root, send=send, home=home, replies=replies)
@@ -512,18 +513,34 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
     return outcome
 
 
-def take_waiting(root: Path, agent_pid: int | None) -> str:
+def take_waiting(root: Path, agent_pid: int | None) -> tuple[str, list[uuid.UUID]]:
     """For `relay mcp`'s get_briefing: the briefing waiting for this agent's next tool call
     (brief_later), handed over now instead, and removed so the hook doesn't show it again.
-    Without this, an agent that asked first heard "nothing new", then got the news a step later."""
+    Without this, an agent that asked first heard "nothing new", then got the news a step later.
+    Also the prompts it belonged to, so the server can move them to the session asking."""
     if agent_pid is None:
-        return ""
-    found = []
+        return "", []
+    found, prompts = [], []
     for file in sorted((root / STATE_DIR).glob("turn-*.json")):
         turn = _load(root, file.name)
         if turn and turn.get("agent_pid") == agent_pid and turn.get("waiting"):
             found.append(_take_waiting(root, file.name))
-    return "\n\n".join(t for t in found if t)
+            try:
+                prompts.append(uuid.UUID(turn["client_id"]))
+            except (KeyError, TypeError, ValueError):
+                pass
+    return "\n\n".join(t for t in found if t), prompts
+
+
+def _running_session(root: Path, agent: str) -> dict:
+    """{"session_id": ...} for the Relay session this agent process runs now, or {} if unclear.
+    Sent with edits and the turn's end: the session found at the prompt can be gone by then
+    (Grok Build's first MCP server only lists tools), and the server moves the prompt to this one."""
+    try:
+        found = find_session(root, agent)
+    except Exception:  # noqa: BLE001  (a hint for the server; never fail the hook over it)
+        return {}
+    return {"session_id": str(found)} if found else {}
 
 
 def _take_waiting(root: Path, turn_name: str) -> str:

@@ -233,6 +233,47 @@ async def test_finishing_also_moves_a_prompt_off_an_ended_session(w):
 
 
 @real_db
+async def test_the_session_the_hook_names_wins_over_a_guess(w):
+    # Dec 20 re-test: a closed window's session still counted as online, so two sessions could
+    # be guessed at; the hook names the one running the turn.
+    old_window = await start(w, w.alex, agent="Grok Build")
+    probe = await start(w, w.alex, agent="Grok Build")
+    client_id, _ = await send(w, w.alex, session_id=probe, agent="Grok Build")
+    await sessions.end(w.db, w.alex, probe)
+    real = await start(w, w.alex, agent="Grok Build")
+    await task_and_claim(w, w.alex, real, "api.py")
+    reply = await feed.edited(w.db, w.alex, client_id, PromptEdited(files=["api.py"], session_id=real))
+    assert "without claiming" not in (reply.note or "")
+    row = await w.row("SELECT session_id, session_match FROM prompts WHERE client_id = $1", client_id)
+    assert (row["session_id"], row["session_match"]) == (real, "matched")
+    assert old_window != real
+
+
+@real_db
+async def test_a_named_session_that_isnt_yours_or_has_ended_is_ignored(w):
+    probe = await start(w, w.alex, agent="Grok Build")
+    client_id, _ = await send(w, w.alex, session_id=probe, agent="Grok Build")
+    await sessions.end(w.db, w.alex, probe)
+    sams = await start(w, w.sam, agent="Grok Build")
+    await feed.finished(w.db, w.alex, client_id, sams)  # someone else's: not used, and no guess to make
+    assert await w.val("SELECT session_id FROM prompts WHERE client_id = $1", client_id) == probe
+
+
+@real_db
+async def test_a_briefing_for_a_named_prompt_moves_it_and_doesnt_repeat_what_it_showed(w):
+    await notes.post(w.db, w.sam, await start(w, w.sam), PostNote(
+        kind="decision", title="Quantities are positive integers", body="zero and negatives are refused"))
+    probe = await start(w, w.alex, agent="Grok Build")
+    client_id, saved = await send(w, w.alex, session_id=probe, agent="Grok Build")
+    assert "Quantities are positive" in (saved.briefing or "")  # shown at the prompt, to the probe's session
+    await sessions.end(w.db, w.alex, probe)
+    real = await start(w, w.alex, agent="Grok Build")
+    told = await feed.briefing_now(w.db, w.alex, real, client_id)
+    assert "Quantities are positive" not in told.text  # already shown: the marks moved with the prompt
+    assert await w.val("SELECT session_id FROM prompts WHERE client_id = $1", client_id) == real
+
+
+@real_db
 async def test_a_prompt_stays_on_its_session_while_that_runs(w):
     alex = await start(w, w.alex)
     client_id, _ = await send(w, w.alex, session_id=alex)
