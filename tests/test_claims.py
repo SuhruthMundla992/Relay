@@ -280,6 +280,46 @@ async def test_an_ended_session_cannot_claim(w):
     assert e.value.status_code == 410
 
 
+async def by_plan(w, who, session_id, *targets, **more):
+    return await claims.claim(w.db, who, session_id, ClaimRequest(targets=list(targets), **more))
+
+
+@real_db
+async def test_a_claim_with_a_plan_posts_its_task_in_the_same_step(w):
+    alex, sam = await start(w, w.alex), await start(w, w.sam)
+    plan = "Add Google login to auth.py. Won't touch the email login."
+    reply = await by_plan(w, w.alex, alex, "auth.py", plan=plan)
+    assert reply.granted and reply.posted and reply.took_task and reply.task == 1
+    [task_line] = (await notes.recall(w.db, w.sam, Recall(files=["auth.py"]))).open
+    assert (task_line.number, task_line.title, task_line.taken_by, task_line.files) == (1, plan, "Alex", ["auth.py"])
+
+    # Refused: the plan stays as an open task, so teammates see it, and claiming again uses it.
+    refused = await by_plan(w, w.sam, sam, "auth.py", plan="Add rate limits to every route in auth.py.", title="Limits")
+    assert not refused.granted and refused.posted and refused.task == 2
+    again = await by_plan(w, w.sam, sam, "auth.py", plan="Add rate limits to every route in auth.py.", title="Limits")
+    assert again.task == 2 and not again.posted  # the same plan: not a second task
+    changed = await by_plan(w, w.sam, sam, "limits.py", task=2, plan="Put the rate limits in limits.py instead.")
+    assert changed.granted and changed.task == 2
+    assert (await held(w)) == {"auth.py": "Alex", "limits.py": "Sam"}
+    body = await w.db_value("SELECT body FROM notes WHERE number = 2 AND project_id = $1", w.id) if hasattr(w, "db_value") else \
+        await w.val("SELECT body FROM notes WHERE number = 2 AND project_id = $1", w.id)
+    assert body == "Put the rate limits in limits.py instead."
+
+
+@real_db
+async def test_a_claim_needs_a_plan_or_a_task(w):
+    alex, sam = await start(w, w.alex), await start(w, w.sam)
+    for more in ({}, {"plan": "fix it"}):
+        with pytest.raises(HTTPException) as e:
+            await by_plan(w, w.alex, alex, "a.py", **more)
+        assert e.value.status_code == 422 and "your plan" in e.value.detail
+    sams = await task(w, w.sam, sam)
+    with pytest.raises(HTTPException) as e:  # a teammate's plan isn't yours to rewrite
+        await by_plan(w, w.alex, alex, "a.py", task=sams, plan="Do something else entirely in a.py.")
+    assert e.value.status_code == 409
+    assert await w.val("SELECT count(*) FROM notes WHERE project_id = $1", w.id) == 1  # nothing was posted by the refused ones
+
+
 @real_db
 async def test_a_claim_for_a_task_without_a_plan_claims_nothing(w):
     alex = await start(w, w.alex)

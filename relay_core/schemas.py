@@ -383,8 +383,11 @@ class ClaimRequest(Message):
     """POST /projects/{id}/sessions/{session_id}/claims. All of them, or none."""
 
     targets: list[str] = Field(min_length=1, max_length=50)  # paths from the project folder, with "/"
-    # The task they're for, required. Its text is the plan, shown to anyone who's refused.
-    task: int = Field(ge=1)
+    # What they're for, required: your plan, or the number of a task that already has one. The plan
+    # is the task's text, shown to anyone who's refused.
+    task: int | None = Field(default=None, ge=1)  # an existing task (with a plan too: its new plan)
+    plan: str = Field(default="", max_length=4000)  # without a task: posts one with this plan, in the same step
+    title: str | None = Field(default=None, max_length=300)  # that task's title; left out: from the plan
 
 
 class Holder(Message):
@@ -413,7 +416,8 @@ class ClaimReply(Message):
     granted: bool
     targets: list[str]  # granted: everything asked for, now yours. Refused: empty
     taken: list[Holder] = []  # refused: the targets someone else has
-    task: int | None = None  # the task they were claimed for
+    task: int | None = None  # the task they were claimed for (refused: the task that keeps your plan)
+    posted: bool = False  # this claim posted that task
     took_task: bool = False  # claiming took the task for you (it was open, and yours)
     context: str = ""  # granted: what the team knows about these files (empty if nothing new)
     changed: list[RecentChange] = []  # granted: claimed files a teammate changed last, minutes ago

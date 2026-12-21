@@ -32,22 +32,19 @@ hook. Resending is safe: the server stores each client_id once, and edits and
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
-import secrets
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
-from urllib import error, request
 
-from relay_core.scrub import scrub
+# Slow to load, so only where they're used: urllib (sending), hashlib and scrub (prompts).
+# dataclasses too: it loads `inspect`, about 60 ms, so the classes below are written out.
 
 STATE_DIR = ".relay"
 SETTINGS_FILE = "settings.json"  # daemon.SETTINGS_FILE: the folder's link to its project
@@ -71,40 +68,43 @@ REPLY_MAX = 1_000_000  # bytes of a reply read at most (a briefing is capped at 
 
 # --- What every adapter produces ---
 
-@dataclass
 class HookInput:
-    conversation: str  # the agent's own id for this conversation, to find its current turn
-    folder: str | None = None  # where the agent says it's working
-    prompt: str | None = None  # prompt: what the person typed
-    files: list[str] = field(default_factory=list)  # edit: the files changed, as the agent gave them
-    quitting: bool = False  # stop: the session is closing, not only the turn
-    repeats: bool = False  # prompt: sent before every model call, so the same prompt comes again in a turn
+    def __init__(self, conversation: str, folder: str | None = None, prompt: str | None = None,
+                 files: list[str] | None = None, quitting: bool = False, repeats: bool = False):
+        self.conversation = conversation  # the agent's own id for this conversation, to find its current turn
+        self.folder = folder  # where the agent says it's working
+        self.prompt = prompt  # prompt: what the person typed
+        self.files = files or []  # edit: the files changed, as the agent gave them
+        self.quitting = quitting  # stop: the session is closing, not only the turn
+        self.repeats = repeats  # prompt: sent before every model call, so the same prompt comes again in a turn
 
 
-@dataclass
 class Outcome:
     """What the hook found worth telling the agent: the server's reply to this hook's own item."""
 
-    context: str = ""  # text for the model to read (a briefing, or a note about a file); empty: say nothing
+    def __init__(self, context: str = ""):
+        self.context = context  # text for the model to read (a briefing, or a note about a file); empty: say nothing
 
 
-@dataclass
 class Agent:
-    name: str  # as teammates see it; must match `relay mcp --agent`, because the server compares them
-    read: Callable[[str, dict], HookInput | None]  # (event, the agent's JSON) -> what happened, or None
-    reply: Callable[[str, Outcome], str]  # (event, outcome) -> what to print, in this agent's format
-    programs: tuple[str, ...] = ()  # its program's name, lower case, without ".exe" (see running_agent)
-    notes_later: bool = False  # can't show a note after an edit: keep it for the next prompt event
-    brief_later: bool = False  # can't show a briefing at a prompt: keep it for the turn's first tool call
-    # How a waiting agent hears its file is free (waits.py): "background", a hook that can wake it
-    # when it's idle; "stop", its Stop hook waits and keeps the turn going; "", it can't be told.
-    wakes: str = ""
+    def __init__(self, name: str, read: Callable[[str, dict], HookInput | None], reply: Callable[[str, Outcome], str],
+                 programs: tuple[str, ...] = (), notes_later: bool = False, brief_later: bool = False,
+                 wakes: str = ""):
+        self.name = name  # as teammates see it; must match `relay mcp --agent`, because the server compares them
+        self.read = read  # (event, the agent's JSON) -> what happened, or None
+        self.reply = reply  # (event, outcome) -> what to print, in this agent's format
+        self.programs = programs  # its program's name, lower case, without ".exe" (see running_agent)
+        self.notes_later = notes_later  # can't show a note after an edit: keep it for the next prompt event
+        self.brief_later = brief_later  # can't show a briefing at a prompt: keep it for the turn's first tool call
+        # How a waiting agent hears its file is free (waits.py): "background", a hook that can wake it
+        # when it's idle; "stop", its Stop hook waits and keeps the turn going; "", it can't be told.
+        self.wakes = wakes
 
 
 # Said once a turn, before the first edit, to agents briefed at their first tool call (brief_later).
 # The server's reminder comes only after an unclaimed edit: in the Dec 20 two-computer test Grok
 # edited with no task or claim, so its teammate saw a changed file and no reason.
-CLAIM_FIRST = ("Relay: if you're going to edit files, first post a task with your plan and claim them "
+CLAIM_FIRST = ("Relay: if you're going to edit files, claim them first with your plan "
                "(skip this if you already have, or if you're only reading).")
 
 
@@ -454,7 +454,7 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
     briefing = ""  # brief_later: the prompt's briefing, taken from the turn file at a tool call
     turn_name = _turn_file(got.conversation)
     if event == "prompt" and got.repeats:
-        heard = hashlib.sha256(got.prompt.encode("utf-8")).hexdigest()
+        heard = _fingerprint(got.prompt)
         with locked(root, turn_name):
             turn = _load(root, turn_name)
             if turn and turn.get("prompt_hash") == heard:  # the same turn, another model call
@@ -464,6 +464,8 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
                 outcome.context = "\n\n".join(waiting)
                 return outcome
     if event == "prompt":
+        from relay_core.scrub import scrub
+
         _tidy_turns(root)
         text = scrub(got.prompt, env_values(root) if env is None else env.values()).text
         text = text.strip()[:PROMPT_MAX]
@@ -473,7 +475,7 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
         session = find_session(root, agent, wait=STARTUP_WAIT)
         prompt = {"client_id": str(client_id), "agent": agent, "session_id": str(session) if session else None,
                   "text": text, "sent_at": datetime.now(timezone.utc).isoformat()}
-        heard = hashlib.sha256(got.prompt.encode("utf-8")).hexdigest()  # to spot the same prompt again
+        heard = _fingerprint(got.prompt)  # to spot the same prompt again
         turn = {"client_id": str(client_id), "started": time.time(), "edited": [], "prompt_hash": heard}
         if brief_later:  # so `relay mcp` (get_briefing) can find this agent's waiting briefing
             turn["agent_pid"] = agent_process()
@@ -554,6 +556,12 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
                 _save(root, turn_name, turn)
         outcome.context = ""
     return outcome
+
+
+def _fingerprint(prompt: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
 
 def _wakes_us(prompt: str) -> bool:
@@ -919,7 +927,7 @@ def queue(root: Path, kind: str, client_id: uuid.UUID, body: dict | None) -> str
     # is numbered after the newest already waiting (a prompt must go before its edits).
     newest = max((int(f.name.split("-")[1]) for f in (root / STATE_DIR).glob("outbox-*.json")
                   if f.name.split("-")[1].isdigit()), default=0)
-    name = f"outbox-{max(time.time_ns(), newest + 1):020d}-{secrets.token_hex(3)}.json"
+    name = f"outbox-{max(time.time_ns(), newest + 1):020d}-{os.urandom(3).hex()}.json"
     _save(root, name, {"kind": kind, "client_id": str(client_id), "body": body, "queued": time.time()})
     return name
 
@@ -993,7 +1001,13 @@ class Sender:
         self.token = token
         self.timeout = timeout
         # Redirects aren't followed: a redirect could send the token somewhere else.
-        self.opener = request.build_opener(_NoRedirects)
+        from urllib import request
+
+        class NoRedirects(request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None  # urllib then raises HTTPError with the 3xx code
+
+        self.opener = request.build_opener(NoRedirects)
 
     def __call__(self, path: str, body: dict | None) -> dict | None:
         """The server's JSON reply (None if it isn't JSON)."""
@@ -1003,6 +1017,8 @@ class Sender:
         return self._ask("GET", path, None)
 
     def _ask(self, method: str, path: str, body: dict | None) -> dict | None:
+        from urllib import error, request
+
         data = json.dumps(body).encode("utf-8") if body is not None else (b"" if method == "POST" else None)
         headers = {"Authorization": f"Bearer {self.token}"}
         if body is not None:
@@ -1025,11 +1041,6 @@ class Sender:
         except ValueError:
             return None  # saved all the same; there's just nothing to pass on
         return reply if isinstance(reply, dict) else None
-
-
-class _NoRedirects(request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None  # urllib then raises HTTPError with the 3xx code
 
 
 def _reason(e) -> str:

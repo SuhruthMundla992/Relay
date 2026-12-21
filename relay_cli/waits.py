@@ -19,15 +19,15 @@ from __future__ import annotations
 
 import json
 import os
-import secrets
 import sys
 import time
 from pathlib import Path
-from typing import Callable
+from collections.abc import Callable
 
 from relay_cli import hooks
 
 MAX = 30 * 60  # seconds one wait lasts. A claim nobody uses lapses after 20 minutes (claims.IDLE_AFTER)
+JUST_NOW = 20  # seconds: a wait note this new belongs to the claim that started this hook
 EVERY = 3.0  # seconds between looks at the board
 
 
@@ -43,7 +43,7 @@ def add(root: Path, session_id, task: int, taken: dict[str, str]) -> bool:
     if agent_pid is None:
         return False
     hooks._save(root, _name(os.getpid(), task), {
-        "id": secrets.token_hex(6), "pid": os.getpid(), "agent_pid": agent_pid, "session_id": str(session_id),
+        "id": os.urandom(6).hex(), "pid": os.getpid(), "agent_pid": agent_pid, "session_id": str(session_id),
         "task": task, "taken": taken, "since": time.time()})
     return True
 
@@ -178,9 +178,13 @@ def cli(agent: str, stdin: str | None = None) -> int:
         if root is None:
             return 0
         hooks.save_payload(root, found, "wait", data)
-        task = int(hooks._dict(data.get("tool_input")).get("task"))
-        if not mine(root, task):
+        task = hooks._dict(data.get("tool_input")).get("task")
+        if task is None:  # claimed with a plan: the task was posted by the claim itself, so its note is brand new
+            new = [w["task"] for _, w in mine(root) if time.time() - w["since"] < JUST_NOW]
+            task = new[-1] if new else None
+        if task is None or not mine(root, int(task)):
             return 0  # the claim was granted
+        task = int(task)
         text = until_free(root, task)
         turn = hooks._turn_file(hooks._text(data.get("session_id")) or "default")
         if not text:

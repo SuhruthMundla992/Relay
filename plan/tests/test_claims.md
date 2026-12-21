@@ -9,3 +9,5 @@ Claims and tasks: a claim's plan is its task's title and text, on one line, with
 `test_mcp_server.py` also runs two real `relay mcp` processes for two people: each posts a task and claims for it; one is refused with the other's plan, rethinks, and claims what's free; an updated plan shows on the board; release, quitting and finishing the task free files.
 
 **Dec 21:** a claim names files a teammate just changed (also inside a claimed folder), but not your own changes, a refused claim, or a change over 15 minutes old.
+
+**Dec 21:** a claim with a plan posts its task in the same step; refused, the plan stays and asking again uses the same task; a task with a new plan; a claim with neither, a too short plan or a teammate's task is refused and posts nothing.

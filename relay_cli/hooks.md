@@ -97,3 +97,5 @@ Why not just "the nearest common parent"? Two Claude Code windows in one termina
 
 ## Talks to
 `relay_core/scrub.py`, `config.py` (the project link and the token), `files.py` (atomic writes), `mcp_server.py` (writes the session note), and the server's prompt routes (`relay_server/feed.py`) over HTTP.
+
+**Faster start (Dec 21, 2026):** hooks load slow modules only where they're used (`urllib` for sending, `hashlib` and the scrubber for prompts, `tempfile` for writing), and `hooks.py` writes its small classes out because `dataclasses` loads `inspect`. A shell command that edits nothing went from 0.59 s to 0.29 s. Hooks that send something are about as before (0.8 to 1 s here with a local database): loading `urllib` and asking the server is most of it. A test checks that starting a hook loads none of the slow ones.

@@ -10,15 +10,12 @@ Only the running daemon writes state. A command run while the daemon is up
 
 from __future__ import annotations
 
-import copy
 import json
 import logging
 import os
-import secrets
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from relay_cli.files import STATE_DIR, write_atomic
 
@@ -42,18 +39,24 @@ class InsecureServer(Exception):
 
 # --- Project state: <project>/.relay/<name> ---
 
+def _fresh(default: Any) -> Any:
+    import copy
+
+    return copy.deepcopy(default)
+
+
 def load(project_root: Path, name: str, default: Any) -> Any:
     """Read one state file. Missing gives `default`; damaged gives `default` plus a warning."""
     path = _state_path(project_root, name)
     if not path.exists():
-        return copy.deepcopy(default)  # a fresh copy, so callers can't change the default
+        return _fresh(default)  # a fresh copy, so callers can't change the default
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except ValueError:  # broken JSON, or bytes that aren't UTF-8
         broken = path.with_name(f"{name}.broken-{int(time.time())}")
         path.replace(broken)  # keep it for debugging
         log.warning("Relay's saved state in %s was damaged; kept a copy as %s and started fresh.", name, broken.name)
-        return copy.deepcopy(default)
+        return _fresh(default)
 
 
 def save(project_root: Path, name: str, data: Any) -> None:
@@ -101,6 +104,8 @@ def save_login(project_id: str, token: str, server_url: str, home: Path | None =
 
 def check_server_url(url: str) -> str:
     """Tokens may only travel over HTTPS (TLS), unless the server is on this laptop."""
+    from urllib.parse import urlsplit  # here: the hooks load this file, and most don't need it
+
     parts = urlsplit(url)
     on_this_laptop = parts.hostname in ("localhost", "127.0.0.1", "::1")
     if not parts.hostname or not (parts.scheme == "https" or (parts.scheme == "http" and on_this_laptop)):
@@ -122,7 +127,7 @@ def claim_daemon(project_root: Path, port: int) -> str:
     """Call once when the daemon starts. Returns a token commands must send it."""
     if running_daemon(project_root):
         raise DaemonAlreadyRunning("Relay is already running for this folder")
-    token = secrets.token_hex(16)  # so other programs on the laptop can't send it commands
+    token = os.urandom(16).hex()  # so other programs on the laptop can't send it commands
     save(project_root, DAEMON_FILE, {"pid": os.getpid(), "port": port, "token": token})
     return token
 

@@ -425,6 +425,20 @@ def test_bad_input_prints_nothing(tmp_path, monkeypatch):
     assert hooks.main("prompt", "claude-code", stdin=json.dumps({"prompt": "hi", "cwd": str(tmp_path)})) == ""
 
 
+def test_starting_a_hook_loads_nothing_slow():
+    """A hook runs after every shell command the agent makes, so what it loads is time the agent waits."""
+    import subprocess
+    import sys
+
+    code = "import sys; import relay_cli.hooks; print(*sys.modules)"
+    loaded = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    before = subprocess.run([sys.executable, "-c", "import sys; print(*sys.modules)"], capture_output=True, text=True,
+                            check=True).stdout.split()
+    slow = {"urllib.request", "http.client", "inspect", "dataclasses", "hashlib", "tempfile", "logging", "asyncio",
+            "httpx", "pydantic", "relay_core.scrub"}
+    assert slow & (set(loaded) - set(before)) == set()
+
+
 def test_the_command_always_exits_0(capsys):
     assert hooks.cli([]) == 0
     assert hooks.cli(["prompt", "--agent"]) == 0  # a missing value
