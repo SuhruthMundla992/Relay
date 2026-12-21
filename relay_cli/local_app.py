@@ -137,7 +137,7 @@ def _location(text: str) -> Path:
         raise Problem("Choose where the folder goes.")
     place = Path(text.strip()).expanduser()
     if not place.is_absolute():
-        raise Problem("The location must be a full path, like C:\\Users\\you\\Relay.")
+        raise Problem("The location must be a full path, like C:\\Users\\you\\Projects.")
     return place
 
 
@@ -146,7 +146,7 @@ def _is_linked(folder: Path) -> bool:
 
 
 def _free_folder(place: Path, name: str) -> Path:
-    """place/name, or place/name (2) and so on, so a join never lands in a folder that already has files."""
+    """place/name, or place/name (2) and so on, so a new project never lands in a folder that already has files."""
     folder, n = place / name, 2
     while folder.exists() and any(folder.iterdir()):
         folder, n = place / f"{name} ({n})", n + 1
@@ -367,7 +367,7 @@ def _existing_folder(place: Path) -> Path:
         raise Problem(f"{place} isn't a folder on this computer. Choose one with Browse.")
     if _is_linked(place):
         raise Problem(f"{place} is already linked to a project.")
-    if place == Path.home() or place.parent == place:
+    if Path.home().is_relative_to(place):  # the home folder, or anything it sits in: C:\\Users, the whole drive
         raise Problem("Choose a folder for this project, not your whole home folder or drive.")
     return place
 
@@ -753,7 +753,7 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         me = known["me"] if account else None
         return {
             "server": await server.describe(),
-            "default_location": str(Path.home() / "Relay"),
+            "default_location": str(Path.home()),  # each project is its own folder here
             "agent_choices": [{"key": a.key, "name": a.name, "file": a.file}
                               for a in (connect.AGENTS[key] for key in connect.OFFERED)],
             "projects": [{**_describe(e, folders.syncing.get(e["project_id"])),
@@ -878,9 +878,11 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         if body.use_existing:
             folder = _existing_folder(_location(body.location))
         else:
-            folder = _location(body.location) / name
-            if _is_linked(folder):
-                raise Problem(f"{folder} is already linked to a project. Choose another name or place.")
+            place = _location(body.location)
+            if _is_linked(place / name):  # made twice, say by a double click
+                raise Problem(f"{place / name} is already linked to a project. Choose another name or place.")
+            # Always a new, empty folder: a project called "Documents" must not share your Documents.
+            folder = _free_folder(place, name)
         await server.ensure()  # starts it here if this computer hosts it
         url = server.url
 
@@ -892,7 +894,7 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
                     return await api.create_project(name, your_name)
 
             made = await _ask(make())
-        folder.mkdir(parents=True, exist_ok=True)  # an existing folder is fine: its files are shared
+        folder.mkdir(parents=True, exist_ok=True)
         _link(folder, made.project_id, url, made.device_token)
         pid = str(made.project_id)
         _remember({"project_id": pid, "name": name, "code": made.code, "folder": str(folder)})

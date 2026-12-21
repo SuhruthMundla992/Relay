@@ -201,6 +201,43 @@
   .toast.show { opacity: 1; }
   .locked { max-width: 520px; margin: 120px auto; text-align: center; color: var(--muted); }
 
+  /* Which screen: "loading", "welcome" (first, always) or "app". See whichScreen() */
+  body:not([data-view="app"]) > :is(header, main, .panel, .popups) { display: none; }
+  body:not([data-view="welcome"]) > .welcome, body:not([data-view="loading"]) > .loading { display: none; }
+  .loading { min-height: 100vh; display: grid; place-content: center; color: var(--muted); }
+
+  /* The welcome screen */
+  .welcome { min-height: 100vh; display: flex; flex-direction: column; }
+  .welcome .top { display: flex; align-items: center; gap: 12px; padding: 20px 32px; font-size: 20px; font-weight: 500; }
+  .hero { flex: 1; width: min(1080px, 100%); margin: 0 auto; padding: 24px 32px 56px; display: grid; grid-template-columns: 1.05fr 1fr; gap: 64px; align-items: center; }
+  .hero h1 { font-size: 48px; line-height: 1.08; font-weight: 600; letter-spacing: -.02em; margin: 0 0 18px; }
+  .hero .lead { font-size: 18px; line-height: 1.5; color: var(--muted); margin: 0 0 30px; max-width: 30em; }
+  .start { display: inline-flex; align-items: center; gap: 12px; border: 0; border-radius: 8px; padding: 5px 22px 5px 5px; background: var(--accent); color: #fff; font-size: 16px; font-weight: 500; }
+  .start:hover:not(:disabled) { filter: brightness(1.08); }
+  .start:focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 2px; }
+  .start:disabled { opacity: .5; cursor: default; }
+  .start .g { width: 40px; height: 40px; border-radius: 5px; background: #fff; color: var(--accent); display: grid; place-items: center; }
+  .start .g svg { width: 20px; height: 20px; }
+  .start-note { margin: 14px 0 0; color: var(--muted); font-size: 13px; min-height: 20px; }
+  .start-note.bad { color: var(--bad); }
+  .start-note button { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; }
+  .sample { background: var(--band); border-radius: 16px; padding: 28px; }
+  .sample .sheet { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); padding: 18px 20px; }
+  .sample h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 4px; }
+  .sample .agent { padding: 14px 0 12px; }
+  .sample .agent:last-child { padding-bottom: 0; }
+  .sample .held { font-size: 13px; }
+  .sample .held.wait { border-left-color: #f3dfb8; }
+  .points { width: min(1080px, 100%); margin: 0 auto; padding: 28px 32px 44px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; border-top: 1px solid var(--line); }
+  .points h3 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+  .points p { margin: 0; color: var(--muted); }
+  @media (max-width: 860px) {
+    .hero { grid-template-columns: 1fr; gap: 36px; align-content: start; padding: 16px 20px 36px; }
+    .hero h1 { font-size: 38px; }
+    .welcome .top { padding: 16px 20px; }
+    .points { grid-template-columns: 1fr; gap: 18px; padding: 24px 20px 36px; }
+  }
+
   /* Google sign-in */
   .account { display: flex; align-items: center; gap: 8px; }
   .google { display: inline-flex; align-items: center; gap: 10px; border: 1px solid #c6cbd2; background: var(--paper); border-radius: 20px; padding: 6px 14px 6px 10px; color: var(--ink); white-space: nowrap; }
@@ -233,7 +270,45 @@
   }
 </style>
 </head>
-<body>
+<body data-view="loading">
+
+<div class="loading" id="loading" role="status">Opening Relay…</div>
+
+<!-- The first thing people see, every time Relay opens -->
+<div class="welcome">
+  <div class="top">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11l-3-3M20 17H9l3 3"/></svg>
+    </div>
+    Relay
+  </div>
+  <div class="hero">
+    <div>
+      <h1>Welcome to Relay</h1>
+      <p class="lead">Share one project with your team, and let everyone's coding agents work on it together without getting in each other's way.</p>
+      <button class="start" id="startBtn" disabled><span class="g" id="startG" aria-hidden="true"></span><span id="startText">Sign in to get started</span></button>
+      <p class="start-note" id="startNote" role="status"></p>
+    </div>
+    <div class="sample" aria-hidden="true">
+      <div class="sheet">
+        <h2>Working now</h2>
+        <div class="agent">
+          <div class="who"><span class="dot"></span><b>Alex</b> <span class="muted">Claude Code</span></div>
+          <div class="held"><div><span class="target">login.py</span><span class="plan">Adding Google sign-in</span></div></div>
+        </div>
+        <div class="agent">
+          <div class="who"><span class="dot"></span><b>Sam</b> <span class="muted">Codex</span></div>
+          <div class="held wait"><div><span class="target">login.py</span><span class="plan">Waiting for Alex, then adding rate limits</span></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="points">
+    <div><h3>Everyone stays in sync</h3><p>Save a file, and your teammates have it moments later.</p></div>
+    <div><h3>Agents take turns</h3><p>Each one says what it's changing, so the others stay off those files.</p></div>
+    <div><h3>Nothing gets lost</h3><p>Every version is kept, so you can always go back.</p></div>
+  </div>
+</div>
 
 <header>
   <div class="logo" aria-hidden="true">
@@ -334,10 +409,6 @@
     <div class="row">
       <input class="field" id="joinPlace" required>
       <button type="button" class="btn" data-browse="joinPlace">Browse…</button>
-    </div>
-    <div id="joinNameBox">
-      <label for="joinFolder">Folder name <span class="muted">(optional)</span></label>
-      <input class="field" id="joinFolder" maxlength="100" placeholder="The project's name">
     </div>
     <div class="hint" id="joinPreview"></div>
     <div class="connect-box" id="joinAgents"></div>
@@ -466,7 +537,7 @@ async function call(path, body) {
   return data;
 }
 
-function lock() { $("main").hidden = true; $("locked").hidden = false; $("panel").classList.remove("open"); }
+function lock() { document.body.dataset.view = "app"; document.querySelector("header").hidden = true; $("main").hidden = true; $("locked").hidden = false; $("panel").classList.remove("open"); }
 
 function toast(text) {
   const t = $("toast"); t.textContent = text; t.classList.add("show");
@@ -490,6 +561,7 @@ const folderIcon = (color) => `<svg viewBox="0 0 24 24" fill="${color}"><path d=
 
 // --- Drawing ---
 function render() {
+  renderView();
   renderServer();
   renderAccount();
   renderWaiting();
@@ -519,10 +591,50 @@ function renderAccount() {
     : state.google ? `<button class="google" data-signin>${GOOGLE_G}Sign in</button>` : "");
 }
 
+// Relay always opens on the welcome screen, and only someone signed in gets past it (the user's choice,
+// Dec 21). Already signed in: one click, "Continue as Alex", not Google again. Being let in lasts for
+// this tab, so reloading it, or coming back from Google, doesn't ask twice.
+const canEnter = () => Boolean(state.account) || noSignIn();
+// A server without Google sign-in (testing) has nobody to sign in. If it can't be asked now: what it said last time.
+const noSignIn = () => state.google === false || (state.google === null && localStorage.getItem("relaySignIn") === "no");
+const whichScreen = () => sessionStorage.getItem("relayEntered") && canEnter() ? "app" : "welcome";
+let signInTrouble = "";  // why the last sign-in didn't work
+
+function renderView() {
+  if (state.google !== null) localStorage.setItem("relaySignIn", state.google ? "yes" : "no");
+  document.body.dataset.view = whichScreen();
+  if (whichScreen() === "app") { signInTrouble = ""; return; }
+  const s = state.server, a = state.account, count = state.projects.length;
+  const name = a && (a.name || a.email).trim();
+  const ready = canEnter() || state.google === true;
+  const down = !ready && !s.running && !s.starting && Boolean(s.problem || !s.can_start);  // else: on its way
+  setHtml($("startG"), a ? `<span class="avatar">${esc(name[0].toUpperCase())}</span>` : noSignIn() ? "→" : GOOGLE_G);
+  $("startText").textContent = a ? `Continue as ${name}` : noSignIn() ? "Open Relay" : "Sign in to get started";
+  if (!signIn.going) $("startBtn").disabled = !ready;
+  $("startNote").classList.toggle("bad", Boolean(signInTrouble) || down);
+  setHtml($("startNote"), signInTrouble ? esc(signInTrouble)
+    : a ? `Signed in with ${esc(a.email)}. <button type="button" id="startOther">Use another account</button>`
+    : noSignIn() ? "This Relay server doesn't use sign-in."
+    : ready ? (count ? `Your ${count === 1 ? "project keeps" : `${count} projects keep`} syncing while you're signed out.`
+                     : "You'll use your Google account. New here? This makes your Relay account too.")
+    : !down ? "Connecting to the Relay server…"
+    : `Can't reach the Relay server. <button type="button" id="startWhy">See what's wrong</button>`);
+}
+function enter() { sessionStorage.setItem("relayEntered", "1"); render(); scrollTo(0, 0); }
+$("startBtn").addEventListener("click", (e) => canEnter() ? enter() : signIn(e.currentTarget));
+$("startNote").addEventListener("click", async (e) => {
+  if (e.target.id === "startWhy") $("server").click();
+  if (e.target.id !== "startOther") return;
+  e.target.disabled = true;
+  try { await call("/api/sign-out", {}); await refresh(); } catch (err) { signInTrouble = err.message; renderView(); return; }
+  signIn($("startBtn"));
+});
+
 async function signIn(button) {
   if (button) button.disabled = true;
+  signIn.going = true; signInTrouble = "";
   try { const { url } = await call("/api/sign-in", {}); location.href = url; }
-  catch (err) { if ($("signDlg").open) showError("signError", err.message); else toast(err.message); if (button) button.disabled = false; }
+  catch (err) { signIn.going = false; if (whichScreen() === "welcome") { signInTrouble = err.message; renderView(); } else if ($("signDlg").open) showError("signError", err.message); else toast(err.message); if (button) button.disabled = false; }
 }
 document.addEventListener("click", (e) => { const b = e.target.closest("[data-signin]"); if (b) signIn(b); });
 $("account").addEventListener("click", (e) => {
@@ -531,8 +643,8 @@ $("account").addEventListener("click", (e) => {
   $("accountDlg").showModal();
 });
 $("signOut").addEventListener("click", async () => {
-  try { await call("/api/sign-out", {}); toast("Signed out"); } catch (err) { toast(err.message); }
-  $("accountDlg").close(); refresh();
+  try { await call("/api/sign-out", {}); sessionStorage.removeItem("relayEntered"); toast("Signed out"); } catch (err) { toast(err.message); }
+  $("accountDlg").close(); $("pClose").click(); refresh();
 });
 
 // --- Waiting to join (the owner hasn't answered) ---
@@ -721,7 +833,10 @@ function mainHtml(p) {
 
 async function refresh() {
   try { state = await call("/api/state"); render(); }
-  catch (e) { if (!$("main").hidden) toast(e.message); }
+  catch (e) {
+    if (document.body.dataset.view === "loading") $("loading").textContent = "Relay isn't running. Start it again with: relay app";
+    else if (!$("main").hidden) toast(e.message);
+  }
 }
 
 // --- Working now: the agents in the open project, asked from the server only while its panel is open ---
@@ -1388,7 +1503,7 @@ function connectResults(results) {
 function openForm(dlg, placeId, focusId, errorId) {
   $(errorId).classList.remove("show");
   agentPicker(dlg === "newDlg" ? "newAgents" : "joinAgents");
-  if (!$(placeId).value) $(placeId).value = state.default_location;
+  if (!$(placeId).value && kind(placeId.replace("Place", "")) === "new") $(placeId).value = state.default_location;
   const you = localStorage.getItem("relayName") || "";
   ["newYou", "joinYou"].forEach((id) => { if (!$(id).value) $(id).value = you; });
   $(dlg).showModal(); $(focusId).focus();
@@ -1406,18 +1521,22 @@ function previewNew() {
 }
 
 function previewJoin() {
-  const place = trimPath("joinPlace"), existing = kind("join") === "existing", name = $("joinFolder").value.trim();
+  const existing = kind("join") === "existing";
   $("joinPlaceLabel").textContent = existing ? "Your folder" : "Where the new folder goes";
-  $("joinNameBox").hidden = existing;
-  $("joinPreview").textContent = !place ? "" : existing
-    ? `The project's files arrive in ${place}. Files already in it are shared too, so an empty folder is best.`
-    : `Relay makes: ${place}${sep}${name || "(the project's name)"}`;
+  $("joinPreview").textContent = existing ? "Files already in this folder are shared too, so an empty one is best."
+    : "Relay makes a new folder here, named after the project.";
 }
 
 ["newName", "newPlace"].forEach((id) => $(id).addEventListener("input", previewNew));
-["joinPlace", "joinFolder"].forEach((id) => $(id).addEventListener("input", previewJoin));
-document.querySelectorAll('input[name="newKind"]').forEach((r) => r.addEventListener("change", previewNew));
-document.querySelectorAll('input[name="joinKind"]').forEach((r) => r.addEventListener("change", previewJoin));
+// The suggested place is only for a new folder. A folder you already have: you choose it yourself.
+function switchKind(form, preview) {
+  const box = $(form + "Place"), suggested = state.default_location;
+  if (kind(form) === "existing") { if (box.value.trim() === suggested) box.value = ""; }
+  else if (!box.value.trim()) box.value = suggested;
+  preview();
+}
+document.querySelectorAll('input[name="newKind"]').forEach((r) => r.addEventListener("change", () => switchKind("new", previewNew)));
+document.querySelectorAll('input[name="joinKind"]').forEach((r) => r.addEventListener("change", () => switchKind("join", previewJoin)));
 
 function askToSignIn() { $("signError").classList.remove("show"); $("signDlg").showModal(); }
 $("newTile").addEventListener("click", () => { if (needsSignIn()) return askToSignIn(); openForm("newDlg", "newPlace", "newName", "newError"); previewNew(); });
@@ -1449,11 +1568,11 @@ $("joinForm").addEventListener("submit", async (e) => {
   go.textContent = state.server.running || !state.server.can_start ? "Joining…" : "Starting server…";
   try {
     const joined = await call("/api/join", { code: $("joinCode").value.trim(), your_name: $("joinYou").value.trim(),
-                                             location: $("joinPlace").value.trim(), folder_name: $("joinFolder").value.trim(),
+                                             location: $("joinPlace").value.trim(),
                                              use_existing: kind("join") === "existing", agents: pickedAgents("joinAgents") });
     localStorage.setItem("relayName", $("joinYou").value.trim());
     rememberAgents(pickedAgents("joinAgents"));
-    $("joinDlg").close(); $("joinCode").value = ""; $("joinFolder").value = "";
+    $("joinDlg").close(); $("joinCode").value = "";
     if (joined.waiting) toast("Asked to join. You'll get a pop-up when the owner lets you in. Your agent is connected then.");
     else {
       const failed = (joined.agents || []).filter((r) => !r.ok);
@@ -1480,10 +1599,11 @@ $("madeOpen").addEventListener("click", () => call(`/api/projects/${madeId}/open
 
 // --- Start ---
 const params = new URLSearchParams(location.search);
-if (params.has("open")) openId = params.get("open");
+if (params.has("open")) { openId = params.get("open"); sessionStorage.setItem("relayEntered", "1"); }  // from a pop-up: straight to that project, if signed in
 if (params.has("signin")) {
   const said = params.get("signin");
-  setTimeout(() => toast(said === "ok" ? "Signed in with Google" : said), 300);
+  if (said === "ok") { sessionStorage.setItem("relayEntered", "1"); setTimeout(() => toast("Signed in with Google"), 300); }
+  else signInTrouble = said;  // shown on the welcome screen, under the button
 }
 if (params.toString()) history.replaceState(null, "", location.pathname);
 if (!TOKEN) lock(); else { refresh(); setInterval(refresh, 1500); setInterval(refreshProject, TEAM_EVERY); }
