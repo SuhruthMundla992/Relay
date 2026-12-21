@@ -2,7 +2,7 @@
 
 Each agent reads project MCP servers from its own file. We add one server, "relay", that
 runs `relay mcp --agent <name>`, and keep every other server already in the file. Then we
-add Relay's three hooks (`relay hook prompt / edit / stop --agent <key>`, see hooks.py) to
+add Relay's hooks (`relay hook prompt / edit / stop --agent <key>`, and `wait` for Claude Code; see hooks.py) to
 the agent's hook settings, keeping every other hook there.
 
 Connecting is personal (decided Dec 18, 2026): these files sit in the project folder, but
@@ -22,12 +22,13 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from relay_cli import hooks
+from relay_cli import hooks, waits
 
 SERVER_NAME = "relay"
 COMMAND = "relay"
 HOOK_NAME = "relay"  # Antigravity and Gemini CLI name each hook
 TIMEOUTS = {"prompt": 15, "edit": 10, "stop": 10}  # seconds; the prompt hook waits for the briefing
+WAIT_TIMEOUT = waits.MAX + 60  # seconds, for the hook that waits until a teammate's file is free
 
 
 class CantConnect(Exception):
@@ -56,7 +57,8 @@ AGENTS = {a.key: a for a in [
     AgentSetup("claude-code", ".mcp.json", ".", ".claude/settings.json", "claude",
                {"prompt": ("UserPromptSubmit", None),
                 "edit": ("PostToolUse", "Edit|Write|MultiEdit|NotebookEdit|Bash"),
-                "stop": ("Stop", None)},
+                "stop": ("Stop", None),
+                "wait": ("PostToolUse", "mcp__relay__claim")},  # in the background: wakes it when a file is free
                "Claude Code asks you once to allow the project's \"relay\" server, and runs Relay's hooks only "
                "once you trust this folder."),
     AgentSetup("cursor", ".cursor/mcp.json", "${workspaceFolder}", ".cursor/hooks.json", "cursor",
@@ -108,6 +110,27 @@ def entry(agent: AgentSetup) -> dict:
 
 def hook_command(agent: AgentSetup, event: str) -> str:
     return f"{COMMAND} hook {event} --agent {agent.key}"
+
+
+def _timeout(agent: AgentSetup, event: str) -> int:
+    waiting = event == "wait" or (event == "stop" and hooks.AGENTS[agent.key].wakes == "stop")
+    return WAIT_TIMEOUT if waiting else TIMEOUTS[event]
+
+
+def can_wake(folder: Path, name: str) -> bool:
+    """Do this agent's settings here have the hook that tells it a file is free? Not if it was
+    connected by an older Relay: connecting it again adds that."""
+    agent = next((a for a in AGENTS.values() if a.name == name), None)
+    wakes = hooks.AGENTS[agent.key].wakes if agent else ""
+    if not wakes:
+        return False
+    event = "wait" if wakes == "background" else "stop"
+    try:
+        groups = json.loads((folder / agent.hooks_file).read_text("utf-8"))["hooks"][agent.events[event][0]]
+        return any(f"hook {event} --agent {agent.key}" in h.get("command", "") and h.get("timeout", 0) >= waits.MAX
+                   for g in groups for h in g["hooks"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def plan(folder: Path, key: str) -> list[Change]:
@@ -258,40 +281,45 @@ def _ours(handler) -> bool:
 
 
 def _add_hooks(settings: dict, agent: AgentSetup) -> dict:
-    """Relay's three hooks, replacing any earlier Relay hooks and keeping everyone else's."""
+    """Relay's hooks, replacing any earlier Relay hooks and keeping everyone else's."""
     if agent.style == "antigravity":  # {"relay": {"PreInvocation": [handler], "PostToolUse": [{matcher, hooks}]}}
         ours = {}
         for event, (name, matcher) in agent.events.items():
-            handler = {"type": "command", "command": hook_command(agent, event), "timeout": TIMEOUTS[event]}
+            handler = {"type": "command", "command": hook_command(agent, event), "timeout": _timeout(agent, event)}
             ours[name] = [{"matcher": matcher, "hooks": [handler]} if matcher else handler]
         settings[HOOK_NAME] = ours
         return settings
     if agent.style in ("copilot", "cursor"):
         settings.setdefault("version", 1)
     events = _part(settings, "hooks", dict)
+    for name in dict.fromkeys(name for name, _ in agent.events.values()):  # once each: two of ours can share one
+        listed = _part(events, name, list)
+        if agent.style in ("copilot", "cursor"):
+            listed[:] = [h for h in listed if not _ours(h)]
+            continue
+        kept = []  # Claude Code's form, also used by Codex and Gemini CLI: groups of handlers
+        for group in listed:
+            if isinstance(group, dict) and isinstance(group.get("hooks"), list):
+                group = {**group, "hooks": [h for h in group["hooks"] if not _ours(h)]}
+                if not group["hooks"]:
+                    continue  # it held only Relay's hook
+            kept.append(group)
+        listed[:] = kept
     for event, (name, matcher) in agent.events.items():
         command = hook_command(agent, event)
-        listed = _part(events, name, list)
+        listed = events[name]
         if agent.style == "copilot":
-            listed[:] = [h for h in listed if not _ours(h)]
-            listed.append({"type": "command", "command": command, "timeoutSec": TIMEOUTS[event]})
+            listed.append({"type": "command", "command": command, "timeoutSec": _timeout(agent, event)})
         elif agent.style == "cursor":
-            listed[:] = [h for h in listed if not _ours(h)]
             listed.append({"command": command})
-        else:  # Claude Code's form, also used by Codex and Gemini CLI: groups of handlers
-            kept = []
-            for group in listed:
-                if isinstance(group, dict) and isinstance(group.get("hooks"), list):
-                    group = {**group, "hooks": [h for h in group["hooks"] if not _ours(h)]}
-                    if not group["hooks"]:
-                        continue  # it held only Relay's hook
-                kept.append(group)
+        else:
             handler = {"type": "command", "command": command,
-                       "timeout": TIMEOUTS[event] * 1000 if agent.ms else TIMEOUTS[event]}
+                       "timeout": _timeout(agent, event) * (1000 if agent.ms else 1)}
+            if event == "wait":
+                handler["asyncRewake"] = True
             if agent.ms:
                 handler = {"name": HOOK_NAME, **handler}
-            kept.append({"matcher": matcher, "hooks": [handler]} if matcher else {"hooks": [handler]})
-            listed[:] = kept
+            listed.append({"matcher": matcher, "hooks": [handler]} if matcher else {"hooks": [handler]})
     return settings
 
 
