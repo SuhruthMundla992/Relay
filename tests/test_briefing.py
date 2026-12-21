@@ -171,6 +171,17 @@ async def test_a_teammate_with_no_task_line_shows_the_task_they_hold_files_for(w
 
 
 @real_db
+async def test_an_answered_question_isnt_shown_as_open(w):
+    asked = await post(w, w.sam, w.s, "question", "Use data.json for the graphs?")
+    _, told = await prompt(w, w.alex, w.a)
+    assert f"Open question #{asked} from Sam: Use data.json for the graphs?" in told
+    await notes.respond(w.db, w.alex, w.a, asked, RespondToNote(action="answer", text="Yes, data.json."))
+    _, told = await prompt(w, w.alex, w.a)  # answering changed it, so it's shown again...
+    assert f"Question #{asked} from Sam, answered: Use data.json for the graphs? -> Yes, data.json." in told
+    assert "Open question" not in told  # ...but not as still open (Dec 20 re-test)
+
+
+@real_db
 async def test_a_teammates_change_says_when_it_was(w):
     sam_prompt, _ = await prompt(w, w.sam, w.s, "add GET /orders")
     await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=["api.py"]))

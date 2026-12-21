@@ -253,7 +253,8 @@ async def _relevant(conn, member: Member, session_id: UUID, files: list[str], ne
     # when asked (a claim's answer or an edit note; prompt briefings list decisions as "always").
     kinds = NOTE_KINDS + (("decision",) if decisions else ())
     for r in await conn.fetch(
-            f"""SELECT n.id, n.number, n.kind, n.status, n.title, n.body, n.updated_at, n.source, a.name AS author,
+            f"""SELECT n.id, n.number, n.kind, n.status, n.title, n.body, n.answer, n.updated_at, n.source,
+                       a.name AS author,
                        cm.name AS confirmed, t.name AS taken,
                        (SELECT array_agg(l.to_file) FROM note_links l WHERE l.note_id = n.id AND l.kind = 'about')
                          AS files
@@ -317,7 +318,8 @@ async def _new(conn, member: Member, session_id: UUID) -> list[Item]:
     "relevant" (seen or not) isn't repeated here."""
     items = []
     for r in await conn.fetch(
-            f"""SELECT n.id, n.number, n.kind, n.status, n.title, n.body, n.updated_at, n.source, a.name AS author,
+            f"""SELECT n.id, n.number, n.kind, n.status, n.title, n.body, n.answer, n.updated_at, n.source,
+                       a.name AS author,
                        cm.name AS confirmed, t.name AS taken,
                        (SELECT array_agg(l.to_file) FROM note_links l WHERE l.note_id = n.id AND l.kind = 'about')
                          AS files
@@ -399,7 +401,11 @@ def _note_line(r) -> str:
         state = f"taken by {r['taken']}" if r["status"] == "taken" else "open"
         return f"Task #{number}, {state}: {title}"
     if kind == "question":
-        return f"Open question #{number} from {who}: {title}"
+        if r["status"] == "open" or not r.get("answer"):
+            return f"Open question #{number} from {who}: {title}"
+        # Answering changes the note, so it's news again: it said "Open question" for one already
+        # answered, and agents thought a teammate was still waiting (Dec 20 test).
+        return f"Question #{number} from {who}, answered: {title} -> {_short(' '.join(r['answer'].split()), QUOTE)}"
     if kind == "idea":
         return f"Idea #{number} from {who}: {title} (not agreed yet)"
     if kind == "fact":

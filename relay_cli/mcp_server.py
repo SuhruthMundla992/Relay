@@ -69,7 +69,9 @@ what's waiting ("Sam's agent posted a problem with auth; fix that, or carry on?"
 them choose. Only approve, pin, or settle a flag when your person has told you to."""
 
 # "Nothing new" alone read as "no teammate activity" right before a hook showed some (Dec 20).
-NOTHING_NEW = "Nothing new since the last briefing Relay gave you. For the current state, call get_board."
+# "since the last briefing" then confused an agent that hadn't had one yet (Dec 20 re-test).
+NOTHING_NEW = ("Nothing new from your teammates that Relay hasn't already told you. "
+               "For the current state, call get_board.")
 OFFLINE = "Relay is offline, so coordination is paused. Carry on with your work."
 
 Alert = Callable[[str, str], None]

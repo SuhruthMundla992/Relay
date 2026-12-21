@@ -318,7 +318,7 @@ async def test_get_briefing_asks_for_this_session():
     assert await r.get_briefing() == api.briefing_text and api.briefed == [r.session_id]
     api.briefing_text = ""
     assert await r.get_briefing() == mcp_server.NOTHING_NEW
-    assert "since the last briefing" in mcp_server.NOTHING_NEW  # not "no teammate activity" (Dec 20)
+    assert "hasn't already told you" in mcp_server.NOTHING_NEW  # not "no teammate activity" (Dec 20)
 
 
 async def test_get_briefing_hands_over_a_briefing_waiting_for_the_next_tool_call(tmp_path, monkeypatch):
