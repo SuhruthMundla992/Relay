@@ -32,13 +32,15 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from relay_core.schemas import (PLAN_MAX, PLAN_MIN, STRUCTURE, ClaimReply, ClaimRequest, HeldClaim, Holder,
-                                Released, ReleaseRequest)
+                                RecentChange, Released, ReleaseRequest)
 from relay_server import sessions
 from relay_server.auth import Member, project_member
 from relay_server.db import Database
 from relay_server.sync import valid_path
 
 IDLE_AFTER = timedelta(minutes=20)  # a claim nobody has used for this long stops counting
+JUST_CHANGED = timedelta(minutes=15)  # an agent may have read the file before a change this new
+CHANGED_MAX = 10  # changed files named in one answer (a claimed folder can hold many)
 
 
 def active(offline: str, idle: str) -> str:
@@ -105,7 +107,27 @@ async def claim(db: Database, member: Member, session_id: UUID, body: ClaimReque
         # Everything the team knows about these files, so moving on to new files never misses it.
         from relay_server import briefing  # here: briefing.py imports this file
         context = await briefing.for_files(tx, member, session_id, [t for t in targets], nearby=True)
-    return ClaimReply(granted=True, targets=targets, task=task["number"], took_task=took, context=context)
+        changed = await _just_changed(tx, member, targets)
+    return ClaimReply(granted=True, targets=targets, task=task["number"], took_task=took, context=context,
+                      changed=changed)
+
+
+async def _just_changed(tx, member: Member, targets: list[str]) -> list[RecentChange]:
+    """Claimed files (or files in a claimed folder) whose newest version is a teammate's, from the
+    last few minutes. The agent may have read them before that: in the Dec 21 test Grok claimed a
+    file one second after Claude's edit, holding a copy from before it."""
+    rows = await tx.fetch(
+        """SELECT * FROM (
+               SELECT DISTINCT ON (ch.path) ch.path, ch.version, ch.kind, ch.author, ch.created_at, m.name
+               FROM changes ch JOIN members m ON m.id = ch.author
+               WHERE ch.project_id = $1
+                 AND EXISTS (SELECT 1 FROM unnest($2::text[]) t WHERE ch.path = t OR starts_with(ch.path, t || '/'))
+               ORDER BY ch.path, ch.version DESC) newest
+           WHERE author <> $3 AND created_at > now() - $4::interval
+           ORDER BY version DESC LIMIT $5""",
+        member.project_id, targets, member.id, JUST_CHANGED, CHANGED_MAX)
+    return [RecentChange(path=r["path"], name=r["name"], version=r["version"], at=r["created_at"],
+                         deleted=r["kind"] == "delete") for r in rows]
 
 
 async def _task(tx, member: Member, number: int):

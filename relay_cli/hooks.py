@@ -63,7 +63,7 @@ REQUEST_TIMEOUT = 3.0  # seconds, for each request
 STARTUP_WAIT = 3.0  # seconds the prompt hook waits for a relay mcp that's starting (note_starting)
 STARTING_MAX = 15.0  # seconds a "starting" note counts; after that relay mcp is stuck or gave up
 PAYLOADS_KEPT = 50  # saved payloads kept, when saving is on (save_payload)
-REPLY_MAX = 1_000_000  # bytes of a reply read at most (a briefing is capped at 3000 characters)
+REPLY_MAX = 1_000_000  # bytes of a reply read at most (a briefing is capped at 4000 characters)
 
 
 # --- What every adapter produces ---
@@ -91,6 +91,14 @@ class Agent:
     reply: Callable[[str, Outcome], str]  # (event, outcome) -> what to print, in this agent's format
     programs: tuple[str, ...] = ()  # its program's name, lower case, without ".exe" (see running_agent)
     notes_later: bool = False  # can't show a note after an edit: keep it for the next prompt event
+    brief_later: bool = False  # can't show a briefing at a prompt: keep it for the turn's first tool call
+
+
+# Said once a turn, before the first edit, to agents briefed at their first tool call (brief_later).
+# The server's reminder comes only after an unclaimed edit: in the Dec 20 two-computer test Grok
+# edited with no task or claim, so its teammate saw a changed file and no reason.
+CLAIM_FIRST = ("Relay: if you're going to edit files, first post a task with your plan and claim them "
+               "(skip this if you already have, or if you're only reading).")
 
 
 # --- The adapters (plan/relay_cli/hook_adapters.md) ---
@@ -280,6 +288,38 @@ def cursor_reply(event: str, outcome: Outcome) -> str:
     return ""
 
 
+# Grok Build (xAI): UserPromptSubmit, PostToolUse, Stop, in Claude Code's file format. Fields
+# are camelCase, with Claude's snake_case copies of some (session_id, tool_name, tool_input).
+# Its own edit tools are search_replace, hashline_edit and write; under its Cursor preset,
+# StrReplace and Write. A prompt hook's output never reaches the model (Grok's docs: "an
+# allowing hook's stdout / additionalContext is discarded"), so its agent calls get_briefing;
+# after an edit, hookSpecificOutput.additionalContext does reach it.
+GROK_EDIT_TOOLS = {"search_replace", "hashline_edit", "write", "StrReplace", "Write", "Edit", "MultiEdit"}
+
+
+def grok_read(event: str, data: dict) -> HookInput | None:
+    got = HookInput(conversation=_text(data.get("sessionId")) or _text(data.get("session_id"))
+                    or os.environ.get("GROK_SESSION_ID") or "default",
+                    folder=_text(data.get("cwd")) or _text(data.get("workspaceRoot"))
+                    or os.environ.get("GROK_WORKSPACE_ROOT"))
+    if event == "prompt":
+        got.prompt = _text(data.get("prompt"))
+        return got if got.prompt else None
+    if event == "edit":
+        if (_text(data.get("toolName")) or _text(data.get("tool_name"))) not in GROK_EDIT_TOOLS:
+            return got  # any other tool: no files, but it can carry the prompt's briefing (brief_later)
+        given = _dict(data.get("toolInput") if "toolInput" in data else data.get("tool_input"))
+        got.files = _path_in(given, "file_path", "path", "target_file", "filePath")
+        return got
+    return got
+
+
+def grok_reply(event: str, outcome: Outcome) -> str:
+    if event == "edit" and outcome.context:
+        return _context_json("PostToolUse", outcome)
+    return ""  # the prompt hook can't add context (its agent calls get_briefing); Stop: nothing
+
+
 AGENTS = {
     "claude-code": Agent("Claude Code", claude_code_read, claude_code_reply, programs=("claude",)),
     "codex": Agent("Codex", codex_read, codex_reply, programs=("codex",)),
@@ -288,6 +328,8 @@ AGENTS = {
                          notes_later=True),
     "copilot": Agent("GitHub Copilot", copilot_read, copilot_reply, programs=("copilot", "code")),
     "cursor": Agent("Cursor", cursor_read, cursor_reply, programs=("cursor",)),
+    # Grok Build installs as ~/.grok/bin/agent-host.exe (Windows, 2.0.25), with `grok` as its command.
+    "grok": Agent("Grok Build", grok_read, grok_reply, programs=("grok", "agent-host"), brief_later=True),
 }
 
 
@@ -307,8 +349,10 @@ def running_agent(me: int | None = None, processes: Callable | None = None) -> A
     found = agent_process_info(me, processes)
     if found is None:
         return None
-    name = re.split(r"[\s._-]", found[1].lower().rsplit("/", 1)[-1].rsplit("\\", 1)[-1], maxsplit=1)[0]
-    return next((a for a in AGENTS.values() if name in a.programs), None)
+    program = found[1].lower().rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    stem = program.removesuffix(".exe")  # a whole name with a dash, like Grok's "agent-host"
+    name = re.split(r"[\s._-]", program, maxsplit=1)[0]  # "codex-x86_64.exe" is Codex
+    return next((a for a in AGENTS.values() if stem in a.programs or name in a.programs), None)
 
 
 def agent_name(given: str) -> str:
@@ -362,7 +406,8 @@ def main(event: str, agent: str, stdin: str | None = None, env: dict | None = No
             # Another agent running this one's hooks (Copilot reads .claude/settings.json):
             # its own hooks record the prompt, under its own name.
             return found.reply(event, Outcome())
-        outcome = handle(root, event, found.name, got, env=env, notes_later=found.notes_later)
+        outcome = handle(root, event, found.name, got, env=env, notes_later=found.notes_later,
+                         brief_later=found.brief_later)
         return found.reply(event, outcome)
     except BaseException as e:  # noqa: BLE001  (never fail the agent, whatever went wrong)
         if root is not None:
@@ -371,12 +416,18 @@ def main(event: str, agent: str, stdin: str | None = None, env: dict | None = No
 
 
 def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None = None,
-           send: Callable | None = None, home: Path | None = None, notes_later: bool = False) -> Outcome:
+           send: Callable | None = None, home: Path | None = None, notes_later: bool = False,
+           brief_later: bool = False) -> Outcome:
     """Record the event in the outbox, then send what can be sent.
 
     notes_later: the agent can't show a note after an edit (Antigravity), so file notes wait
-    in the turn file and go out with its next prompt event, which runs before every model call."""
+    in the turn file and go out with its next prompt event, which runs before every model call.
+    brief_later: the agent can't show a briefing at a prompt (Grok Build drops that output), so
+    it waits in the turn file and goes out after the turn's first tool call, usually a read,
+    before the agent edits anything. Its "edit" hook runs after every tool, with no files
+    for tools that aren't edits."""
     outcome = Outcome()
+    briefing = ""  # brief_later: the prompt's briefing, taken from the turn file at a tool call
     turn_name = _turn_file(got.conversation)
     if event == "prompt" and got.repeats:
         heard = hashlib.sha256(got.prompt.encode("utf-8")).hexdigest()
@@ -399,10 +450,13 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
         prompt = {"client_id": str(client_id), "agent": agent, "session_id": str(session) if session else None,
                   "text": text, "sent_at": datetime.now(timezone.utc).isoformat()}
         heard = hashlib.sha256(got.prompt.encode("utf-8")).hexdigest()  # to spot the same prompt again
+        turn = {"client_id": str(client_id), "started": time.time(), "edited": [], "prompt_hash": heard}
+        if brief_later:  # so `relay mcp` (get_briefing) can find this agent's waiting briefing
+            turn["agent_pid"] = agent_process()
+            turn["remind"] = True  # CLAIM_FIRST is still to be said this turn
         with locked(root, turn_name):
             open_before = _load(root, turn_name)
-            _save(root, turn_name, {"client_id": str(client_id), "started": time.time(), "edited": [],
-                                    "prompt_hash": heard})
+            _save(root, turn_name, turn)
         if open_before and open_before.get("client_id"):
             # A prompt sent while the agent is still working joins the same turn (Claude Code gives
             # it the same prompt_id, and only one Stop comes). The earlier prompt ends here, or it
@@ -412,6 +466,8 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
         answer = "briefing"
     elif event == "edit":
         files = unique_paths(project_path(root, f) for f in got.files)
+        if brief_later:  # an edit already: the server's own reminder says it, if it's needed
+            outcome.context = _take_waiting(root, turn_name, remind=not files)
         if not files:
             return outcome
         # Several edit hooks can run at once (an agent editing files in parallel): the lock
@@ -426,8 +482,10 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
                 turn["edited"] = sorted(done | {same_file(f) for f in first_time})
                 _save(root, turn_name, turn)
         client_id = uuid.UUID(turn["client_id"])
+        briefing = outcome.context
+        running = _running_session(root, agent)
         # All files go up: the server works out which are new this turn and gives a note only for those.
-        mine = [queue(root, "edited", client_id, {"files": files[start:start + EDITED_BATCH]})
+        mine = [queue(root, "edited", client_id, {"files": files[start:start + EDITED_BATCH], **running})
                 for start in range(0, len(files), EDITED_BATCH)]
         answer = "note"
     else:  # stop
@@ -436,7 +494,7 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
             _state(root, turn_name).unlink(missing_ok=True)
         if not turn:
             return outcome
-        queue(root, "finished", uuid.UUID(turn["client_id"]), None)
+        queue(root, "finished", uuid.UUID(turn["client_id"]), _running_session(root, agent) or None)
         mine, answer = [], ""
     replies = dict.fromkeys(mine)
     send_outbox(root, send=send, home=home, replies=replies)
@@ -444,6 +502,15 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
     # (after being offline) is about a turn that's over, and a stale briefing is worse than none.
     found = [r.get(answer) for r in replies.values() if isinstance(r, dict) and answer]
     outcome.context = "\n\n".join(t.strip() for t in found if isinstance(t, str) and t.strip())
+    if event == "edit" and brief_later and briefing:
+        outcome.context = "\n\n".join(t for t in (briefing, outcome.context) if t)
+    if event == "prompt" and brief_later and outcome.context:
+        with locked(root, turn_name):
+            turn = _load(root, turn_name)
+            if turn and turn.get("client_id") == str(client_id):  # still this prompt's turn
+                turn["waiting"] = [*(turn.get("waiting") or []), outcome.context]
+                _save(root, turn_name, turn)
+        outcome.context = ""
     if event == "edit" and notes_later and outcome.context:
         with locked(root, turn_name):
             turn = _load(root, turn_name)
@@ -452,6 +519,56 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
                 _save(root, turn_name, turn)
         outcome.context = ""
     return outcome
+
+
+def take_waiting(root: Path, agent_pid: int | None) -> tuple[str, list[uuid.UUID]]:
+    """For `relay mcp`'s get_briefing: the briefing waiting for this agent's next tool call
+    (brief_later), handed over now instead, and removed so the hook doesn't show it again.
+    Without this, an agent that asked first heard "nothing new", then got the news a step later.
+
+    Also this agent's open prompts, oldest first, so the server can move them to the session
+    asking, with what they were shown. Prompts with nothing waiting count too: when the hook had
+    already shown the briefing, get_briefing repeated it (Dec 20 two-computer test)."""
+    if agent_pid is None:
+        return "", []
+    turns = []
+    for file in (root / STATE_DIR).glob("turn-*.json"):
+        turn = _load(root, file.name)
+        if turn and turn.get("agent_pid") == agent_pid:
+            turns.append((turn.get("started") or 0, file.name, turn.get("client_id")))
+    found, prompts = [], []
+    for _, name, client_id in sorted(turns, key=lambda t: t[:2]):
+        found.append(_take_waiting(root, name))
+        try:
+            prompts.append(uuid.UUID(client_id))
+        except (AttributeError, TypeError, ValueError):
+            pass
+    return "\n\n".join(t for t in found if t), prompts
+
+
+def _running_session(root: Path, agent: str) -> dict:
+    """{"session_id": ...} for the Relay session this agent process runs now, or {} if unclear.
+    Sent with edits and the turn's end: the session found at the prompt can be gone by then
+    (Grok Build's first MCP server only lists tools), and the server moves the prompt to this one."""
+    try:
+        found = find_session(root, agent)
+    except Exception:  # noqa: BLE001  (a hint for the server; never fail the hook over it)
+        return {}
+    return {"session_id": str(found)} if found else {}
+
+
+def _take_waiting(root: Path, turn_name: str, remind: bool = True) -> str:
+    """The text waiting in the turn file for the agent (brief_later), removed so it's shown once.
+    remind: add CLAIM_FIRST if it hasn't been said this turn. False: it's too late to say it."""
+    with locked(root, turn_name):
+        turn = _load(root, turn_name)
+        if not turn:
+            return ""
+        waiting = [w for w in (turn.pop("waiting", None) or []) if isinstance(w, str)]
+        unsaid = turn.pop("remind", False)
+        if waiting or unsaid:
+            _save(root, turn_name, turn)
+    return "\n\n".join([*waiting, *([CLAIM_FIRST] if unsaid and remind else [])])
 
 
 # --- Finding things on the laptop ---

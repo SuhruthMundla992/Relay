@@ -25,10 +25,10 @@ from uuid import UUID
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import ValidationError
 
-from relay_cli import history, hooks, popup
+from relay_cli import config, history, hooks, popup
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused
 from relay_cli.daemon import read_link
-from relay_cli.sync_engine import Offline
+from relay_cli.sync_engine import SYNC_FILE, Offline
 from relay_core.schemas import (SOURCE_MIN, STRUCTURE, WHY_MIN, Board, ClaimReply, NoteAction, NoteKind,
                                 NoteLine, NoteList, NotesFull, PostKind, PostNote, Recall, RespondToNote,
                                 RestoreRequest, RestoreScope)
@@ -68,6 +68,11 @@ Serve your own person first. Never drop what they asked to do blackboard work: t
 what's waiting ("Sam's agent posted a problem with auth; fix that, or carry on?") and let
 them choose. Only approve, pin, or settle a flag when your person has told you to."""
 
+# "Nothing new" alone read as "no teammate activity" right before a hook showed some (Dec 20).
+# "since the last briefing" then confused an agent that hadn't had one yet (Dec 20 re-test).
+NOTHING_NEW = ("Nothing new from your teammates that Relay hasn't already told you. "
+               "For the current state, call get_board.")
+DOWNLOAD_TRIES, DOWNLOAD_WAIT = 20, 0.25  # up to 5 seconds for a teammate's change to reach this folder
 OFFLINE = "Relay is offline, so coordination is paused. Carry on with your work."
 
 Alert = Callable[[str, str], None]
@@ -222,20 +227,46 @@ class Relay:
         except Refused as e:
             return f"Relay refused that: {e}"
         self._back_online()
-        return describe(board, self.session_id)
+        # The time it was read: a board read beside set_task looked current while it wasn't (Dec 20).
+        return f"As of {datetime.now(timezone.utc):%H:%M:%S} UTC:\n" + describe(board, self.session_id)
 
     async def get_briefing(self) -> str:
-        reply = await self._with_session(lambda: self.api.briefing(self.session_id))
-        if isinstance(reply, str):
-            return reply
-        return reply.text.strip() or "Nothing new from your teammates that touches your work."
+        waiting, prompts = "", []
+        if self.folder is not None:  # this turn's briefing, if the agent hasn't been shown it yet (Grok Build)
+            try:
+                waiting, prompts = hooks.take_waiting(self.folder, hooks.agent_process())
+            except Exception:  # noqa: BLE001  (a bonus; never fail the tool over it)
+                waiting, prompts = "", []
+        # Naming the prompt moves it to this session on the server, with what it was shown.
+        reply = await self._with_session(lambda: self.api.briefing(self.session_id, prompts[-1] if prompts else None))
+        text = reply if isinstance(reply, str) else reply.text.strip()
+        if waiting == hooks.CLAIM_FIRST and not text:
+            text, waiting = waiting, NOTHING_NEW  # only the reminder: still say there's no news
+        found = "\n\n".join(t for t in (waiting, text) if t)
+        return found or NOTHING_NEW
 
     async def claim(self, files: list[str], task: int) -> str:
         targets = [self.project_path(f) for f in files if f.strip()]
         if not targets:
             return "Name the files you want to claim."
         reply = await self._with_session(lambda: self.api.claim(self.session_id, targets, task))
-        return reply if isinstance(reply, str) else describe_claim(reply)
+        if isinstance(reply, str):
+            return reply
+        return describe_claim(reply, downloaded=await self._downloaded(reply))
+
+    async def _downloaded(self, reply: ClaimReply) -> bool:
+        """Wait a little until this folder has the changes the answer names, so that reading the
+        file again finds them. False: it doesn't yet (`relay up` is slow, offline, or not running)."""
+        if not reply.changed or self.folder is None:
+            return True
+        newest = max(c.version for c in reply.changed)
+        for attempt in range(DOWNLOAD_TRIES + 1):
+            with suppress(OSError):  # being replaced by `relay up` right now: look again
+                if config.load(self.folder, SYNC_FILE, {}).get("seen", 0) >= newest:
+                    return True
+            if attempt < DOWNLOAD_TRIES:
+                await self.sleep(DOWNLOAD_WAIT)
+        return False
 
     async def release(self, files: list[str] | None = None) -> str:
         targets = None if not files else [self.project_path(f) for f in files]
@@ -516,16 +547,28 @@ def describe_full(found: NotesFull, now: datetime | None = None) -> str:
     return f"{FRAME}\n\n" + "\n\n".join(parts)
 
 
-def describe_claim(reply: ClaimReply, now: datetime | None = None) -> str:
+def _changed_lines(reply: ClaimReply, now: datetime, downloaded: bool) -> str:
+    """The claimed files a teammate just changed: the agent's own copy may be from before that."""
+    said = "; ".join(f"{c.name} {'deleted' if c.deleted else 'changed'} {c.path} ({_ago(now, c.at)})"
+                     for c in reply.changed)
+    if downloaded:
+        return f"{said}. If you read it before that, read it again before you edit."
+    return (f"{said}. That hasn't reached this computer yet: wait a few seconds and read it again before you "
+            "edit. If it still hasn't come, ask your person whether `relay up` is running here.")
+
+
+def describe_claim(reply: ClaimReply, now: datetime | None = None, downloaded: bool = True) -> str:
     """A claim's answer, for a model to act on."""
+    now = now or datetime.now(timezone.utc)
     if reply.granted:
         took = f" You've also taken #{reply.task}." if reply.took_task else ""
         text = (f"Claimed for #{reply.task}: " + ", ".join(reply.targets) + "." + took + " Teammates' agents see "
                 f"#{reply.task}'s plan and stay off these. If the plan changes, update #{reply.task}. Finishing "
                 "the task releases them; or call release when you're done with some.")
+        if reply.changed:
+            text = _changed_lines(reply, now, downloaded) + "\n\n" + text
         # What the team knows about these files (the server frames it and leaves it empty if nothing's new).
         return text + "\n\n" + reply.context.strip() if reply.context.strip() else text
-    now = now or datetime.now(timezone.utc)
     lines = ["Nothing was claimed, because some of it is taken:"]
     for h in reply.taken:
         plan = f"plan: {h.intent}" if h.intent else "no plan given"

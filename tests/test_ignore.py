@@ -56,6 +56,7 @@ def test_env_files_are_secret(path):
 @pytest.mark.parametrize("path", [".mcp.json", ".claude/settings.json", ".claude/settings.local.json",
                                   ".cursor/hooks.json", ".codex/config.toml",
                                   ".gemini/settings.json", ".github/hooks/relay.json", ".\\.agents\\hooks.json",
+                                  ".grok/config.toml", ".grok/hooks/relay.json",
                                   ".MCP.json"])
 def test_coding_agents_settings_are_personal_and_never_sync(path):
     rules = load_rules("!.mcp.json\n!.claude/settings.json\n")  # .relayignore can't make them sync

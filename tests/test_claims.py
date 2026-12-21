@@ -112,6 +112,29 @@ async def test_a_taken_file_is_refused_with_who_and_their_plan(w):
 
 
 @real_db
+async def test_a_claim_names_files_a_teammate_just_changed(w):
+    alex, sam = await start(w, w.alex), await start(w, w.sam)
+    await w.publish(w.sam, "src/api.py", b"one\n")
+    await w.publish(w.sam, "src/api.py", b"two\n", 1)
+    await w.publish(w.sam, "srcfile.py", b"not in src\n")
+    await w.publish(w.alex, "src/mine.py", b"my own\n")
+    reply = await take(w, w.alex, alex, "src/api.py", "src/mine.py")
+    assert [(c.path, c.name, c.version, c.deleted) for c in reply.changed] == [("src/api.py", "Sam", 2, False)]
+    await claims.release(w.db, w.alex, alex, ReleaseRequest())
+    assert [c.path for c in (await take(w, w.alex, alex, "src")).changed] == ["src/api.py"]  # a folder: its files
+    await claims.release(w.db, w.alex, alex, ReleaseRequest())
+
+    refused_to = await take(w, w.sam, sam, "src/api.py")
+    assert refused_to.changed == []  # their own change
+    refused = await take(w, w.alex, alex, "src/api.py")
+    assert not refused.granted and refused.changed == []
+    await claims.release(w.db, w.sam, sam, ReleaseRequest())
+    async with w.db.transaction() as tx:
+        await tx.execute("UPDATE changes SET created_at = now() - interval '16 minutes'")
+    assert (await take(w, w.alex, alex, "src/api.py")).changed == []  # old news
+
+
+@real_db
 async def test_all_or_nothing(w):
     alex, sam = await start(w, w.alex), await start(w, w.sam)
     await take(w, w.alex, alex, "b.py")

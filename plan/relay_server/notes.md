@@ -29,3 +29,5 @@ A fact needs a **source** (how we know it, at least 10 characters; checked in `r
 
 ## Not yet (later steps in the plan)
 Topics, automatic links from synced changes, the "may be outdated" label, the blackboard on the board, briefings, summaries.
+
+**Result titles in lists (Dec 20):** a result's title is its text cut to 150 characters (the database's limit). Lists and briefings show the start of its text instead, up to 400 characters (`shown_title`); a note opened in full shows the title and the whole text as before. Raising the database limit would need a migration; this doesn't.

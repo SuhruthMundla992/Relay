@@ -208,6 +208,93 @@ async def test_finishing_links_the_tasks_and_notes_of_the_turn(w):
 
 
 @real_db
+async def test_a_prompt_whose_session_ended_moves_to_the_one_running_its_turn(w):
+    # Grok Build: an MCP server started only to list tools (the hook matched it), then the real one.
+    probe = await start(w, w.alex, agent="Grok Build")
+    client_id, saved = await send(w, w.alex, session_id=probe, agent="Grok Build")
+    assert saved.session_id == probe
+    await sessions.end(w.db, w.alex, probe)
+    real = await start(w, w.alex, agent="Grok Build")
+    await task_and_claim(w, w.alex, real, "api.py")
+    reply = await edit(w, w.alex, client_id, "api.py")
+    assert "without claiming" not in (reply.note or "")  # its own claim, not a teammate's
+    row = await w.row("SELECT session_id, session_match FROM prompts WHERE client_id = $1", client_id)
+    assert (row["session_id"], row["session_match"]) == (real, "guessed")
+
+
+@real_db
+async def test_finishing_also_moves_a_prompt_off_an_ended_session(w):
+    probe = await start(w, w.alex, agent="Grok Build")
+    client_id, _ = await send(w, w.alex, session_id=probe, agent="Grok Build")
+    await sessions.end(w.db, w.alex, probe)
+    real = await start(w, w.alex, agent="Grok Build")
+    number = await task_and_claim(w, w.alex, real, "api.py")
+    assert (await finish(w, w.alex, client_id)).tasks == [number]  # the real session's task is linked
+
+
+@real_db
+async def test_the_session_the_hook_names_wins_over_a_guess(w):
+    # Dec 20 re-test: a closed window's session still counted as online, so two sessions could
+    # be guessed at; the hook names the one running the turn.
+    old_window = await start(w, w.alex, agent="Grok Build")
+    probe = await start(w, w.alex, agent="Grok Build")
+    client_id, _ = await send(w, w.alex, session_id=probe, agent="Grok Build")
+    await sessions.end(w.db, w.alex, probe)
+    real = await start(w, w.alex, agent="Grok Build")
+    await task_and_claim(w, w.alex, real, "api.py")
+    reply = await feed.edited(w.db, w.alex, client_id, PromptEdited(files=["api.py"], session_id=real))
+    assert "without claiming" not in (reply.note or "")
+    row = await w.row("SELECT session_id, session_match FROM prompts WHERE client_id = $1", client_id)
+    assert (row["session_id"], row["session_match"]) == (real, "matched")
+    assert old_window != real
+
+
+@real_db
+async def test_a_named_session_that_isnt_yours_or_has_ended_is_ignored(w):
+    probe = await start(w, w.alex, agent="Grok Build")
+    client_id, _ = await send(w, w.alex, session_id=probe, agent="Grok Build")
+    await sessions.end(w.db, w.alex, probe)
+    sams = await start(w, w.sam, agent="Grok Build")
+    await feed.finished(w.db, w.alex, client_id, sams)  # someone else's: not used, and no guess to make
+    assert await w.val("SELECT session_id FROM prompts WHERE client_id = $1", client_id) == probe
+
+
+@real_db
+async def test_a_briefing_for_a_named_prompt_moves_it_and_doesnt_repeat_what_it_showed(w):
+    await notes.post(w.db, w.sam, await start(w, w.sam), PostNote(
+        kind="decision", title="Quantities are positive integers", body="zero and negatives are refused"))
+    probe = await start(w, w.alex, agent="Grok Build")
+    client_id, saved = await send(w, w.alex, session_id=probe, agent="Grok Build")
+    assert "Quantities are positive" in (saved.briefing or "")  # shown at the prompt, to the probe's session
+    await sessions.end(w.db, w.alex, probe)
+    real = await start(w, w.alex, agent="Grok Build")
+    told = await feed.briefing_now(w.db, w.alex, real, client_id)
+    assert "Quantities are positive" not in told.text  # already shown: the marks moved with the prompt
+    assert await w.val("SELECT session_id FROM prompts WHERE client_id = $1", client_id) == real
+
+
+@real_db
+async def test_a_prompt_stays_on_its_session_while_that_runs(w):
+    alex = await start(w, w.alex)
+    client_id, _ = await send(w, w.alex, session_id=alex)
+    await start(w, w.alex, agent="Grok Build")  # another agent's session: never a candidate anyway
+    await edit(w, w.alex, client_id, "a.py")
+    await finish(w, w.alex, client_id)
+    assert await w.val("SELECT session_id FROM prompts WHERE client_id = $1", client_id) == alex
+
+
+@real_db
+async def test_an_ended_session_with_two_live_ones_left_is_not_guessed(w):
+    alex = await start(w, w.alex)
+    client_id, _ = await send(w, w.alex, session_id=alex)
+    await sessions.end(w.db, w.alex, alex)
+    await start(w, w.alex)
+    await start(w, w.alex)  # two windows of the same agent: no guess beats a wrong one
+    await edit(w, w.alex, client_id, "a.py")
+    assert await w.val("SELECT session_id FROM prompts WHERE client_id = $1", client_id) == alex
+
+
+@real_db
 async def test_a_turn_that_ended_stops_collecting_changes(w):
     client_id, _ = await send(w, w.alex)
     await edit(w, w.alex, client_id, "a.py")

@@ -33,6 +33,8 @@ Checked in the server for every client, and in the database (`claims_need_a_task
 
 **The answer carries the files' context (Dec 17, 2026):** a granted claim's `context` is what the team knows about the claimed files (decisions, open work, results and facts however old, teammates working in the same folders), from `briefing.for_files`. Each thing is shown once per session.
 
+**"Read it again" (Dec 21, 2026):** a granted claim's `changed` lists claimed files (or files in a claimed folder, 10 at most) whose newest version is a teammate's, from the last 15 minutes. The agent's copy may be from before that: in the two-computer test Grok read `todo.py`, then claimed it one second after Claude's edit. `relay mcp` puts it first in the answer ("Main PC changed todo.py (just now). If you read it before that, read it again before you edit."), and first waits up to 5 seconds until this computer has downloaded that version (`seen` in `.relay/sync.json`). If it doesn't arrive, the answer says so. Older laptops ignore the field.
+
 **Lock order:** a claim may take its task, so it takes the claims lock, then the notes lock. `notes.py` never takes the claims lock, so the two can't deadlock.
 
 ## When something is taken

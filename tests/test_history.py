@@ -161,6 +161,7 @@ async def test_undoing_only_your_own_work_needs_nobodys_ok_and_keeps_history(w):
     versions = (await history.file_history(w.db, w.alex, "app.py")).versions
     assert [v.version for v in versions] == [3, 2, 1]  # a new version: nothing rewritten
     assert "Restored to version 1 (restore #1)" in versions[0].summary
+    assert versions[-1].summary == "saved without a conflict"  # not "No one else had changed it."
     assert len(w.events) == 1 and w.events[0][1].path == "app.py"  # everyone's laptop is told
 
 

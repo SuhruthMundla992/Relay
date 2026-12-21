@@ -23,7 +23,8 @@ the first edit of it in a turn) brings what's known about that file.
 Nothing new in any group: the briefing is empty, and the agent sees nothing. Each thing
 is shown once per session (briefing_seen); a note that changes counts as new, and so
 does a teammate's line when their task or their changed files change.
-The text is capped (about 750 tokens; raised from 500 on Dec 18, since each prompt now brings everything new). When it's full, what's cut is said in one line
+The text is capped (about 1000 tokens; raised from 500 on Dec 18, since each prompt now brings everything new,
+and from 750 on Dec 20 with longer quotes and lines, since agents in the Grok test missed cut-off plans). When it's full, what's cut is said in one line
 with how to get it (recall), and comes next time: new notes are cut first, then teammates'
 lines, then the oldest relevant ones. It's framed as information, never instructions: teammates' words are quoted.
 """
@@ -41,9 +42,9 @@ from relay_core.schemas import STRUCTURE
 from relay_server import claims, notes, sessions
 from relay_server.auth import Member
 
-CAP = 3000  # characters, about 750 tokens (a token is roughly 4 characters)
-QUOTE = 150  # characters of a teammate's prompt
-LINE = 240  # characters of any one line
+CAP = 4000  # characters, about 1000 tokens (a token is roughly 4 characters); 3000 until Dec 20
+QUOTE = 400  # characters of a teammate's prompt (150 until Dec 20: it cut requests agents needed whole)
+LINE = 500  # characters of any one line (240 until Dec 20: it cut a teammate's plan mid-word)
 FILES_MAX = 4  # changed files named on a teammate's line; the rest are counted
 DECISIONS_MAX = 8  # decisions per briefing; the rest come next time (or by recall)
 RECENT = timedelta(hours=2)  # teammates' prompts, and the agent's own edits, that still count as current
@@ -70,7 +71,7 @@ async def for_prompt(conn, member: Member, session_id: UUID, prompt: str | None)
     items += await _new(conn, member, session_id)
     now = datetime.now(timezone.utc)
     head = f"[Relay {now:%H:%M} UTC] {FRAME}"
-    foot = "Details: get_board() and recall(). Newer briefings replace older ones."
+    foot = "For more, if you need it: get_board() and recall(). Newer briefings replace older ones."
     return await _render(conn, session_id, items, head, foot, files)
 
 
@@ -229,7 +230,7 @@ async def _relevant(conn, member: Member, session_id: UUID, files: list[str], ne
 
     # Teammates' recent prompts about these files.
     for r in await conn.fetch(
-            """SELECT p.id, p.text, p.created_at, p.agent, m.name, s.doing,
+            """SELECT p.id, p.text, p.created_at, p.finished_at, p.agent, m.name, s.doing,
                       (SELECT array_agg(DISTINCT f) FROM (
                            SELECT c.target AS f FROM claims c WHERE c.session_id = p.session_id
                              AND c.released_at IS NULL
@@ -245,14 +246,17 @@ async def _relevant(conn, member: Member, session_id: UUID, files: list[str], ne
             continue
         said = f"\"{_short(' '.join(r['text'].split()), QUOTE)}\"" if r["text"] else \
             f"(prompt not shared; working on: {r['doing'] or 'no task set'})"
+        # Without "finished", a request already done read as one still open (Dec 20 test).
+        when = _ago(r["created_at"]) + (", finished" if r["finished_at"] else "")
         items.append(Item(f"prompt:{r['id']}", "relevant",
-                          f"{r['name']} asked their agent ({_ago(r['created_at'])}): {said}", r["created_at"]))
+                          f"{r['name']} asked their agent ({when}): {said}", r["created_at"]))
 
     # Notes about these files, however old: the latest results, facts, open work. Decisions too,
     # when asked (a claim's answer or an edit note; prompt briefings list decisions as "always").
     kinds = NOTE_KINDS + (("decision",) if decisions else ())
     for r in await conn.fetch(
-            f"""SELECT n.id, n.number, n.kind, n.status, n.title, n.updated_at, n.source, a.name AS author,
+            f"""SELECT n.id, n.number, n.kind, n.status, n.title, n.body, n.answer, n.updated_at, n.source,
+                       a.name AS author,
                        cm.name AS confirmed, t.name AS taken,
                        (SELECT array_agg(l.to_file) FROM note_links l WHERE l.note_id = n.id AND l.kind = 'about')
                          AS files
@@ -271,7 +275,7 @@ async def _relevant(conn, member: Member, session_id: UUID, files: list[str], ne
 
 async def _others(conn, member: Member, session_id: UUID) -> list[Item]:
     """One short line per teammate at work (prompt briefings only): their task, and the files
-    their agent changed in the last 2 hours, newest first. A teammate with neither is left out.
+    their agent changed in the last 2 hours, newest first, with when ("2 min ago"). A teammate with neither is left out.
     With no task line set, the task they hold claims for is shown instead (an agent that took a
     new task without set_task was shown as "no task set" in the Dec 18 test)."""
     items = []
@@ -282,6 +286,9 @@ async def _others(conn, member: Member, session_id: UUID) -> list[Item]:
                            FROM prompt_links l JOIN prompts p ON p.id = l.prompt_id
                            WHERE p.session_id = s.id AND l.kind = 'edited' AND p.created_at > now() - $4::interval
                            GROUP BY l.to_file) x) AS files,
+                      (SELECT max(l.created_at) FROM prompt_links l JOIN prompts p ON p.id = l.prompt_id
+                       WHERE p.session_id = s.id AND l.kind = 'edited' AND p.created_at > now() - $4::interval)
+                        AS last_change,
                       (SELECT '#' || t.number || ' ' || t.title FROM claims c JOIN notes t ON t.id = c.task_id
                        WHERE c.session_id = s.id AND c.released_at IS NULL
                        ORDER BY c.claimed_at DESC LIMIT 1) AS held
@@ -297,6 +304,8 @@ async def _others(conn, member: Member, session_id: UUID) -> list[Item]:
         if files:
             more = len(files) - FILES_MAX
             line += "; changed " + ", ".join(files[:FILES_MAX]) + (f" and {more} more" if more > 0 else "")
+            if r["last_change"] is not None:  # an old change read as news without it (Dec 20 test)
+                line += f" ({'last ' if len(files) > 1 else ''}{_ago(r['last_change'])})"
         # The changed files go in as a short fingerprint: briefing_seen keys are at most 200 characters.
         changed = hashlib.sha1("\n".join(sorted(files)).encode()).hexdigest()[:12] if files else ""
         key = f"session:{r['id']}:{_short(doing, 60)}:{changed}"
@@ -311,7 +320,8 @@ async def _new(conn, member: Member, session_id: UUID) -> list[Item]:
     "relevant" (seen or not) isn't repeated here."""
     items = []
     for r in await conn.fetch(
-            f"""SELECT n.id, n.number, n.kind, n.status, n.title, n.updated_at, n.source, a.name AS author,
+            f"""SELECT n.id, n.number, n.kind, n.status, n.title, n.body, n.answer, n.updated_at, n.source,
+                       a.name AS author,
                        cm.name AS confirmed, t.name AS taken,
                        (SELECT array_agg(l.to_file) FROM note_links l WHERE l.note_id = n.id AND l.kind = 'about')
                          AS files
@@ -386,14 +396,18 @@ async def _render(conn, session_id: UUID, items: list[Item], head: str, foot: st
 
 def _note_line(r) -> str:
     who = r["author"]
-    kind, number, title = r["kind"], r["number"], r["title"]
+    kind, number, title = r["kind"], r["number"], notes.shown_title(r["title"], r.get("body"))
     if kind == "decision":
         return f"Decision #{number} ({who}): {title}"
     if kind == "task":
         state = f"taken by {r['taken']}" if r["status"] == "taken" else "open"
         return f"Task #{number}, {state}: {title}"
     if kind == "question":
-        return f"Open question #{number} from {who}: {title}"
+        if r["status"] == "open" or not r.get("answer"):
+            return f"Open question #{number} from {who}: {title}"
+        # Answering changes the note, so it's news again: it said "Open question" for one already
+        # answered, and agents thought a teammate was still waiting (Dec 20 test).
+        return f"Question #{number} from {who}, answered: {title} -> {_short(' '.join(r['answer'].split()), QUOTE)}"
     if kind == "idea":
         return f"Idea #{number} from {who}: {title} (not agreed yet)"
     if kind == "fact":

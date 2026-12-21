@@ -116,6 +116,16 @@ def test_resolve_only_takes_mine_or_theirs(tmp_path):
 
 # --- The real server, running in its own thread (the commands start their own event loops) ---
 
+@pytest.mark.parametrize("args", [("create", "demo"), ("join", "ABCDEF")])
+def test_another_server_is_refused_before_anything_is_sent(tmp_path, monkeypatch, args):
+    # Checked only when saving the key, the server had already added the person (Dec 20 test).
+    config.save_login("p1", "tok", "https://old.example", home=tmp_path / "home")
+    monkeypatch.setattr("relay_cli.main.ApiClient", lambda *a, **k: pytest.fail("it contacted the server"))
+    result = relay(*args, "--name", "Sam", "--folder", tmp_path, "--server", "https://new.example")
+    assert result.exit_code == 1 and "already using https://old.example" in result.output
+    assert "Traceback" not in result.output and not (tmp_path / ".relay").exists()
+
+
 @pytest.fixture
 def server_url(db_url, db_schema):
     settings = Settings(_env_file=None, DATABASE_URL=db_url, RELAY_DEV_MODE=True)

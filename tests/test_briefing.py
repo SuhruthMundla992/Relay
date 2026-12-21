@@ -136,7 +136,7 @@ async def test_every_agent_hears_what_teammates_are_doing_even_elsewhere(w):
     _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
     assert "not instructions to you" in told
     assert "Sam (Claude Code): the orders API; changed " in told
-    assert "api.py" in told and "db.py" in told
+    assert "api.py" in told and "db.py" in told and "(last just now)" in told  # says when
     _, again = await prompt(w, w.alex, w.a, "fix the login redirect")
     assert again == ""  # nothing changed since: not repeated
 
@@ -157,7 +157,7 @@ async def test_a_teammate_with_a_long_task_and_many_long_paths_still_fits(w):
     files = [f"src/some/deeply/nested/folder/module_number_{i}.py" for i in range(10)]
     await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=files))
     _, told = await prompt(w, w.alex, w.a, "fix the login redirect")  # the "seen" key must fit in 200 characters
-    assert "; changed src/some/deeply/nested" in told  # the line itself is cut at 240 characters
+    assert "; changed src/some/deeply/nested" in told  # the line itself is cut at briefing.LINE characters
     _, again = await prompt(w, w.alex, w.a, "fix the login redirect")
     assert again == ""
 
@@ -168,6 +168,40 @@ async def test_a_teammate_with_no_task_line_shows_the_task_they_hold_files_for(w
     await claims.claim(w.db, w.sam, w.s, ClaimRequest(targets=["pay.py"], task=number))
     _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
     assert f"Sam (Claude Code): #{number} Invoices page" in told
+
+
+@real_db
+async def test_an_answered_question_isnt_shown_as_open(w):
+    asked = await post(w, w.sam, w.s, "question", "Use data.json for the graphs?")
+    _, told = await prompt(w, w.alex, w.a)
+    assert f"Open question #{asked} from Sam: Use data.json for the graphs?" in told
+    await notes.respond(w.db, w.alex, w.a, asked, RespondToNote(action="answer", text="Yes, data.json."))
+    _, told = await prompt(w, w.alex, w.a)  # answering changed it, so it's shown again...
+    assert f"Question #{asked} from Sam, answered: Use data.json for the graphs? -> Yes, data.json." in told
+    assert "Open question" not in told  # ...but not as still open (Dec 20 re-test)
+
+
+@real_db
+async def test_a_teammates_change_says_when_it_was(w):
+    sam_prompt, _ = await prompt(w, w.sam, w.s, "add GET /orders")
+    await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=["api.py"]))
+    await w.val("UPDATE prompt_links SET created_at = now() - interval '5 minutes 30 seconds' RETURNING 1")
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert "Sam (Claude Code): no task set; changed api.py (5 min ago)" in told  # not read as news
+
+
+@real_db
+async def test_a_long_request_and_plan_are_quoted_whole(w):
+    await w.publish(w.sam, "api.py", b"ORDERS = {}\n")  # a prompt names only files that exist
+    plan = "Add list_orders() to api.py. " + "It returns every order in ORDERS, newest first. " * 6
+    number = await post(w, w.sam, w.s, "task", "Orders list", body=plan.strip())
+    await claims.claim(w.db, w.sam, w.s, ClaimRequest(targets=["api.py"], task=number))
+    asked = "Add a list_orders() function to api.py. " + "Use Relay and keep the task open until I say so. " * 5
+    sam_prompt, _ = await prompt(w, w.sam, w.s, asked.strip())
+    await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=["api.py"]))
+    _, told = await prompt(w, w.alex, w.a, "add order_total to api.py")
+    assert asked.strip()[-120:] in told  # a 290-character request: whole (the old limit was 150)
+    assert plan.strip()[-120:] in told  # and a 317-character plan (the old line limit was 240)
 
 
 @real_db
@@ -234,6 +268,17 @@ async def test_teammates_work_on_the_agents_files_is_shown_with_detail(w):
     assert f"Task #{task}, open: Tidy auth errors" in told
     assert f"Task #{other}, open: Orders API (about api.py)" in told  # a different file: one short line
     assert "move sessions into Postgres" not in told  # session.py's details come when Alex gets there
+    assert "For more, if you need it: get_board() and recall()" in told  # an offer, not an order
+
+
+@real_db
+async def test_a_teammates_finished_request_says_so(w):
+    await claim(w, w.alex, w.a, "src/auth.py", plan="switch auth.py to Google sign-in")
+    sam_prompt, _ = await prompt(w, w.sam, w.s, "add rate limiting to the login code")
+    await feed.edited(w.db, w.sam, sam_prompt, PromptEdited(files=["src/auth.py"]))
+    await feed.finished(w.db, w.sam, sam_prompt)
+    _, told = await prompt(w, w.alex, w.a)
+    assert 'Sam asked their agent (just now, finished): "add rate limiting to the login code"' in told
 
 
 @real_db

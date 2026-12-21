@@ -284,10 +284,12 @@ class ApiClient:
         return PromptLinks.model_validate_json(
             await self._send("POST", f"{self._project()}/prompts/{client_id}/finished"))
 
-    async def briefing(self, session_id: UUID) -> Briefing:
-        """What this session should know from teammates, now (empty text: nothing new)."""
+    async def briefing(self, session_id: UUID, prompt: UUID | None = None) -> Briefing:
+        """What this session should know from teammates, now (empty text: nothing new).
+        prompt: the turn whose waiting briefing relay mcp just handed over (moved to this session)."""
+        params = {"prompt": str(prompt)} if prompt else None
         return Briefing.model_validate_json(
-            await self._send("GET", f"{self._project()}/sessions/{session_id}/briefing"))
+            await self._send("GET", f"{self._project()}/sessions/{session_id}/briefing", params=params))
 
     async def prompt_sharing(self) -> PromptSharing:
         return PromptSharing.model_validate_json(await self._send("GET", f"{self._project()}/prompt-sharing"))

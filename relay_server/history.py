@@ -107,6 +107,12 @@ def moment_from(version: int | None, time: datetime | None, before_prompt: int |
 
 # --- Looking back: only reading ---
 
+def _shown(summary: str) -> str:
+    """A change's summary, as history shows it. "No one else had changed it" answers the person who
+    just saved; beside every version in a list it read as "nobody changed this file" (Dec 20 test)."""
+    return "saved without a conflict" if summary == sync.NO_ONE_ELSE else summary
+
+
 async def file_history(db: Database, member: Member, path: str, limit: int = HISTORY_LIMIT) -> FileHistory:
     path = _path(path)
     async with db.connection() as conn:
@@ -122,7 +128,7 @@ async def file_history(db: Database, member: Member, path: str, limit: int = HIS
         raise HTTPException(404, f"{path} has no history: it was never synced.")
     return FileHistory(path=path, more=len(rows) > limit, versions=[
         FileVersion(version=r["version"], kind=r["kind"], hash=r["hash"], size=r["size"], author=r["name"],
-                    summary=r["summary"], at=r["created_at"], prompt=r["prompt"])
+                    summary=_shown(r["summary"]), at=r["created_at"], prompt=r["prompt"])
         for r in rows[:limit]])
 
 

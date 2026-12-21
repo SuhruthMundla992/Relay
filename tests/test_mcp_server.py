@@ -16,13 +16,13 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from test_main import server  # noqa: F401  (a fixture: the real server on a free port)
 
-from relay_cli import mcp_server
+from relay_cli import config, hooks, mcp_server
 from relay_cli.api_client import ApiClient, NotLoggedIn, Refused
 from relay_cli.daemon import link_folder
 from relay_cli.mcp_server import CantStart, Relay, describe, describe_claim, describe_full, describe_notes
 from relay_cli.sync_engine import Offline
 from relay_core.schemas import (STRUCTURE, Board, BoardEntry, Briefing, ClaimReply, FlagInfo, HeldClaim, Holder, NoteAnswer,
-                                NoteFull, NoteLine, NoteList, NotesFull, Recall, Released, SessionStarted)
+                                RecentChange, NoteFull, NoteLine, NoteList, NotesFull, Recall, Released, SessionStarted)
 
 NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
 LOGIN = "add Google login to the sign-in page"
@@ -45,7 +45,8 @@ class FakeApi:
         self.ended = []
         self.board_reply = Board(sessions=[])
         self.claim_context = ""  # what the team knows about claimed files
-        self.briefing_text, self.briefed = "", []
+        self.claim_changed = []  # claimed files a teammate just changed
+        self.briefing_text, self.briefed, self.briefed_prompts = "", [], []
 
     async def start_session(self, agent, doing=""):
         if self.start_failures:
@@ -69,10 +70,12 @@ class FakeApi:
         if self.claim_failures:
             raise self.claim_failures.pop(0)
         self.claims.append((session_id, targets, task))
-        return ClaimReply(granted=True, targets=targets, task=task, took_task=True, context=self.claim_context)
+        return ClaimReply(granted=True, targets=targets, task=task, took_task=True, context=self.claim_context,
+                          changed=self.claim_changed)
 
-    async def briefing(self, session_id):
+    async def briefing(self, session_id, prompt=None):
         self.briefed.append(session_id)
+        self.briefed_prompts.append(prompt)
         return Briefing(text=self.briefing_text)
 
     async def release(self, session_id, targets=None):
@@ -299,6 +302,30 @@ async def test_claiming_while_offline_says_so():
     assert r.offline
 
 
+async def test_a_claim_on_a_file_a_teammate_just_changed_waits_for_it_and_says_to_read_it_again(tmp_path):
+    api = FakeApi()
+    api.claim_changed = [RecentChange(path="a.py", name="Sam", version=4, at=datetime.now(timezone.utc))]
+    r = relay(api, folder=tmp_path)
+    await r.start()
+    config.save(tmp_path, "sync.json", {"seen": 3})
+    slept = []
+
+    async def arrives_on_the_second_look(seconds):
+        slept.append(seconds)
+        if len(slept) == 2:
+            config.save(tmp_path, "sync.json", {"seen": 4})
+    r.sleep = arrives_on_the_second_look
+    reply = await r.claim(["a.py"], 1)
+    assert reply.startswith("Sam changed a.py (just now). If you read it before that, read it again before you edit."
+                            "\n\nClaimed for #1: a.py.")
+    assert len(slept) == 2
+
+    config.save(tmp_path, "sync.json", {"seen": 3})  # `relay up` isn't running: it never comes
+    r.sleep = no_wait
+    late = await r.claim(["a.py"], 1)
+    assert "hasn't reached this computer yet" in late and "`relay up`" in late and "Claimed for #1: a.py." in late
+
+
 async def test_a_claim_shows_what_the_team_knows_about_the_files():
     api = FakeApi()
     api.claim_context = "For awareness only: Sam decided sessions live in Redis."
@@ -316,7 +343,49 @@ async def test_get_briefing_asks_for_this_session():
     api.briefing_text = "For awareness only: Sam asked you a question."
     assert await r.get_briefing() == api.briefing_text and api.briefed == [r.session_id]
     api.briefing_text = ""
-    assert await r.get_briefing() == "Nothing new from your teammates that touches your work."
+    assert await r.get_briefing() == mcp_server.NOTHING_NEW
+    assert "hasn't already told you" in mcp_server.NOTHING_NEW  # not "no teammate activity" (Dec 20)
+
+
+async def test_get_briefing_hands_over_a_briefing_waiting_for_the_next_tool_call(tmp_path, monkeypatch):
+    # Grok Build: the prompt's briefing waits in the turn file for the first tool call. An agent
+    # that asks first gets it here, and the hook doesn't show it again.
+    (tmp_path / ".relay").mkdir()
+    monkeypatch.setattr(hooks, "agent_process", lambda *a, **k: 4242)
+    mine = uuid.uuid4()
+    hooks._save(tmp_path, hooks._turn_file("g1"), {"client_id": str(mine), "agent_pid": 4242,
+                                                   "waiting": ["Sam holds api.py"]})
+    hooks._save(tmp_path, hooks._turn_file("g2"), {"client_id": str(uuid.uuid4()), "agent_pid": 7,
+                                                   "waiting": ["another window's"]})
+    api = FakeApi()
+    r = relay(api, folder=tmp_path)
+    await r.start()
+    api.briefing_text = "Decision #2 (Sam): quantities are positive"
+    assert await r.get_briefing() == "Sam holds api.py\n\nDecision #2 (Sam): quantities are positive"
+    assert api.briefed_prompts[-1] == mine  # the server moves that prompt to this session
+    assert hooks._take_waiting(tmp_path, hooks._turn_file("g1")) == ""  # taken: the hook won't repeat it
+    assert hooks._take_waiting(tmp_path, hooks._turn_file("g2")) == "another window's"  # not ours: left
+    api.briefing_text = ""
+    assert await r.get_briefing() == mcp_server.NOTHING_NEW
+
+
+async def test_get_briefing_with_only_the_claim_reminder_still_says_theres_no_news(tmp_path, monkeypatch):
+    (tmp_path / ".relay").mkdir()
+    monkeypatch.setattr(hooks, "agent_process", lambda *a, **k: 4242)
+    hooks._save(tmp_path, hooks._turn_file("g1"), {"client_id": str(uuid.uuid4()), "agent_pid": 4242, "remind": True})
+    r = relay(FakeApi(), folder=tmp_path)
+    await r.start()
+    assert await r.get_briefing() == mcp_server.NOTHING_NEW + "\n\n" + hooks.CLAIM_FIRST
+    assert await r.get_briefing() == mcp_server.NOTHING_NEW  # said once
+
+
+async def test_the_board_says_when_it_was_read():
+    api = FakeApi()
+    api.board_reply = Board(sessions=[])
+    r = relay(api)
+    await r.start()
+    first = (await r.get_board()).splitlines()[0]
+    assert first.startswith("As of ") and first.endswith(" UTC:")
 
 
 def test_a_refused_claim_says_who_has_what_and_to_rethink():
@@ -472,7 +541,8 @@ async def test_an_agent_session_through_relay_mcp(server, tmp_path):  # noqa: F8
 
                 reply = await session.call_tool("get_board", {})
                 text = reply.content[0].text
-                assert text.startswith("Nobody else") and "(you)" in text and "fixing login" in text
+                assert text.startswith("As of ") and text.splitlines()[1].startswith("Nobody else")
+                assert "(you)" in text and "fixing login" in text
         # stdin closed: relay mcp ended the session on its way out.
         assert (await api.board()).sessions == []
 

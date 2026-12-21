@@ -15,7 +15,7 @@ import typer
 
 from relay_cli import account, config, history, popup
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused, TooManyTries
-from relay_cli.daemon import NotLinked, link_folder, read_link, run_folder
+from relay_cli.daemon import NotLinked, link_folder, read_link, relay_home, run_folder
 from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
 from relay_core.schemas import ProjectSettings, ResolveConflict, RestoreAnswer, RestoreRequest, RestoreScope
 
@@ -282,7 +282,7 @@ def settings(decisions: str = typer.Option(None, "--decisions",
 
 
 @app.command()
-def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cursor, antigravity, gemini or copilot."),
+def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cursor, antigravity, gemini, copilot or grok."),
             folder: Path = FOLDER,
             yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask; just make the changes.")) -> None:
     """Connect a coding agent: add Relay's MCP server and its hooks to the agent's settings here."""
@@ -320,7 +320,7 @@ def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cu
 
 
 @app.command()
-def disconnect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cursor, antigravity, gemini or copilot."),
+def disconnect(agents: list[str] = typer.Argument(..., help="claude-code, codex, cursor, antigravity, gemini, copilot or grok."),
                folder: Path = FOLDER,
                yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask; just make the changes.")) -> None:
     """Disconnect a coding agent: take Relay's MCP server and its hooks out of the agent's settings here."""
@@ -507,7 +507,7 @@ def mcp(folder: Path = FOLDER,
 def hook(event: str = typer.Argument("", help="prompt, edit or stop."),
          agent: str = typer.Option("claude-code", "--agent",
                                    help="Which agent runs this hook: claude-code, codex, gemini, antigravity, "
-                                        "copilot or cursor.")) -> None:
+                                        "copilot, cursor or grok.")) -> None:
     """Records each prompt, file edit and turn end for the team. The agent runs this, not you."""
     from relay_cli import hooks  # here, not at the top: the agent waits for this, so load little
 
@@ -549,6 +549,7 @@ async def _as_account(server, work):
 
 
 async def _create(server, project, name):
+    config.check_same_server(server, relay_home())  # before the server makes anything
     if await _uses_google(server):
         return await _as_account(server, lambda api: api.create_owned_project(project, name))
     async with ApiClient(server) as api:
@@ -556,6 +557,7 @@ async def _create(server, project, name):
 
 
 async def _join(server, code, name):
+    config.check_same_server(server, relay_home())  # before the server adds the person
     if not await _uses_google(server):
         async with ApiClient(server) as api:
             return await api.join(code, name)
