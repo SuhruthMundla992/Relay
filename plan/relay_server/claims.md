@@ -40,6 +40,8 @@ Checked in the server for every client, and in the database (`claims_need_a_task
 ## When something is taken
 Nothing is granted. The reply lists each taken file with the holder's name, agent, plan and task, and the tool tells the agent to rethink with that context (leave those files, build on the other plan, or pick others) and claim again with only what's free. The agent repeats until it settles.
 
+**Since Dec 21, 2026** Claude Code, Codex and Grok Build are told when the file is free, so they finish by themselves: see `plan/relay_cli/waits.md`.
+
 ## The race, and why there's a lock
 Two agents claim the same free file at the same instant. Without care, both check "is it free?", both see yes, and both insert a claim: a **race condition**. So each claim first takes the project's claims lock, a Postgres **advisory lock** (`pg_advisory_xact_lock`, a named lock the database holds until the transaction ends). Claims in one project take turns; claims in different projects don't wait for each other. A unique index couldn't do it alone, because whether a claim counts depends on the time.
 

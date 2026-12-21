@@ -8,7 +8,9 @@ is shared by every agent:
 - prompt: remove secrets (relay_core/scrub.py), give the prompt a new client_id,
   remember it as this conversation's current turn, and send it.
 - edit:   send the edited files (as project paths) for the current turn.
-- stop:   send "the turn finished" and forget the turn.
+- stop:   send "the turn finished" and forget the turn. If the agent is waiting for a file a
+  teammate holds, the turn stays open instead, until the file is free (waits.py).
+- wait:   (Claude Code only) watch for that file in the background, and wake the agent.
 
 Rules, because the agent waits for us and reads what we print:
 - Fast: short timeouts, and no work beyond what this event needs. It also loads
@@ -63,6 +65,7 @@ REQUEST_TIMEOUT = 3.0  # seconds, for each request
 STARTUP_WAIT = 3.0  # seconds the prompt hook waits for a relay mcp that's starting (note_starting)
 STARTING_MAX = 15.0  # seconds a "starting" note counts; after that relay mcp is stuck or gave up
 PAYLOADS_KEPT = 50  # saved payloads kept, when saving is on (save_payload)
+FREE_NOW = "[Relay] Free now:"  # how the message that wakes a waiting agent starts (waits.py)
 REPLY_MAX = 1_000_000  # bytes of a reply read at most (a briefing is capped at 4000 characters)
 
 
@@ -74,6 +77,7 @@ class HookInput:
     folder: str | None = None  # where the agent says it's working
     prompt: str | None = None  # prompt: what the person typed
     files: list[str] = field(default_factory=list)  # edit: the files changed, as the agent gave them
+    quitting: bool = False  # stop: the session is closing, not only the turn
     repeats: bool = False  # prompt: sent before every model call, so the same prompt comes again in a turn
 
 
@@ -92,6 +96,9 @@ class Agent:
     programs: tuple[str, ...] = ()  # its program's name, lower case, without ".exe" (see running_agent)
     notes_later: bool = False  # can't show a note after an edit: keep it for the next prompt event
     brief_later: bool = False  # can't show a briefing at a prompt: keep it for the turn's first tool call
+    # How a waiting agent hears its file is free (waits.py): "background", a hook that can wake it
+    # when it's idle; "stop", its Stop hook waits and keeps the turn going; "", it can't be told.
+    wakes: str = ""
 
 
 # Said once a turn, before the first edit, to agents briefed at their first tool call (brief_later).
@@ -134,6 +141,11 @@ def _path_in(args: dict, *keys: str) -> list[str]:
 def _context_json(event_name: str, outcome: Outcome) -> str:
     """The `hookSpecificOutput.additionalContext` form (Claude Code, Codex, Gemini CLI)."""
     return json.dumps({"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": outcome.context}})
+
+
+def _keep_going(outcome: Outcome) -> str:
+    """Stop, for Codex and Grok Build: don't end the turn, carry on with this. Nothing: it ends."""
+    return json.dumps({"decision": "block", "reason": outcome.context}) if outcome.context else ""
 
 
 # Claude Code: UserPromptSubmit, PostToolUse, Stop.
@@ -197,7 +209,7 @@ def codex_read(event: str, data: dict) -> HookInput | None:
 
 def codex_reply(event: str, outcome: Outcome) -> str:
     if not outcome.context or event == "stop":
-        return ""  # Codex's Stop expects JSON or nothing: print nothing
+        return _keep_going(outcome) if event == "stop" else ""  # Stop expects JSON or nothing
     # Always JSON: Codex reads any output starting with "{" or "[" as JSON (looks_like_json in
     # codex-rs/hooks/src/engine/output_parser.rs), and a briefing starts with "[Relay 12:00 UTC]".
     return _context_json("UserPromptSubmit" if event == "prompt" else "PostToolUse", outcome)
@@ -311,25 +323,30 @@ def grok_read(event: str, data: dict) -> HookInput | None:
         given = _dict(data.get("toolInput") if "toolInput" in data else data.get("tool_input"))
         got.files = _path_in(given, "file_path", "path", "target_file", "filePath")
         return got
+    got.quitting = _text(data.get("reason")) not in ("", "end_turn")  # it also stops as the session closes
     return got
 
 
 def grok_reply(event: str, outcome: Outcome) -> str:
     if event == "edit" and outcome.context:
         return _context_json("PostToolUse", outcome)
-    return ""  # the prompt hook can't add context (its agent calls get_briefing); Stop: nothing
+    if event == "stop":
+        return _keep_going(outcome)
+    return ""  # the prompt hook can't add context (its agent calls get_briefing)
 
 
 AGENTS = {
-    "claude-code": Agent("Claude Code", claude_code_read, claude_code_reply, programs=("claude",)),
-    "codex": Agent("Codex", codex_read, codex_reply, programs=("codex",)),
+    "claude-code": Agent("Claude Code", claude_code_read, claude_code_reply, programs=("claude",),
+                         wakes="background"),
+    "codex": Agent("Codex", codex_read, codex_reply, programs=("codex",), wakes="stop"),
     "gemini": Agent("Gemini CLI", gemini_read, gemini_reply, programs=("gemini",)),
     "antigravity": Agent("Antigravity", antigravity_read, antigravity_reply, programs=("antigravity",),
                          notes_later=True),
     "copilot": Agent("GitHub Copilot", copilot_read, copilot_reply, programs=("copilot", "code")),
     "cursor": Agent("Cursor", cursor_read, cursor_reply, programs=("cursor",)),
     # Grok Build installs as ~/.grok/bin/agent-host.exe (Windows, 2.0.25), with `grok` as its command.
-    "grok": Agent("Grok Build", grok_read, grok_reply, programs=("grok", "agent-host"), brief_later=True),
+    "grok": Agent("Grok Build", grok_read, grok_reply, programs=("grok", "agent-host"), brief_later=True,
+                  wakes="stop"),
 }
 
 
@@ -367,7 +384,7 @@ def agent_name(given: str) -> str:
 # --- The command ---
 
 def cli(args: list[str]) -> int:
-    """`relay hook EVENT --agent NAME`, from entry.py. Always exit code 0."""
+    """`relay hook EVENT --agent NAME`, from entry.py. Always exit code 0 (but see `wait`)."""
     event, agent, rest = "", "claude-code", list(args)
     while rest:
         word = rest.pop(0)
@@ -377,6 +394,10 @@ def cli(args: list[str]) -> int:
             agent = word.split("=", 1)[1]
         elif not word.startswith("-") and not event:
             event = word
+    if event == "wait":
+        from relay_cli import waits
+
+        return waits.cli(agent)  # the one hook that may exit with 2: that wakes the agent
     printed = main(event, agent)
     if printed:
         sys.stdout.write(printed + "\n")
@@ -407,7 +428,7 @@ def main(event: str, agent: str, stdin: str | None = None, env: dict | None = No
             # its own hooks record the prompt, under its own name.
             return found.reply(event, Outcome())
         outcome = handle(root, event, found.name, got, env=env, notes_later=found.notes_later,
-                         brief_later=found.brief_later)
+                         brief_later=found.brief_later, wakes=found.wakes)
         return found.reply(event, outcome)
     except BaseException as e:  # noqa: BLE001  (never fail the agent, whatever went wrong)
         if root is not None:
@@ -417,7 +438,7 @@ def main(event: str, agent: str, stdin: str | None = None, env: dict | None = No
 
 def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None = None,
            send: Callable | None = None, home: Path | None = None, notes_later: bool = False,
-           brief_later: bool = False) -> Outcome:
+           brief_later: bool = False, wakes: str = "") -> Outcome:
     """Record the event in the outbox, then send what can be sent.
 
     notes_later: the agent can't show a note after an edit (Antigravity), so file notes wait
@@ -425,8 +446,11 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
     brief_later: the agent can't show a briefing at a prompt (Grok Build drops that output), so
     it waits in the turn file and goes out after the turn's first tool call, usually a read,
     before the agent edits anything. Its "edit" hook runs after every tool, with no files
-    for tools that aren't edits."""
+    for tools that aren't edits.
+    wakes: how the agent hears that a file it waits for is free (Agent.wakes)."""
     outcome = Outcome()
+    if event == "prompt" and _wakes_us(got.prompt):
+        return outcome  # our own message waking the agent, not its person's prompt: the turn goes on
     briefing = ""  # brief_later: the prompt's briefing, taken from the turn file at a tool call
     turn_name = _turn_file(got.conversation)
     if event == "prompt" and got.repeats:
@@ -489,6 +513,17 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
                 for start in range(0, len(files), EDITED_BATCH)]
         answer = "note"
     else:  # stop
+        if wakes and not got.quitting:
+            from relay_cli import waits
+
+            if waits.mine(root):  # it was refused a file: the turn isn't over, only paused
+                if wakes == "background":
+                    _hold_turn(root, turn_name)
+                    return outcome
+                send_outbox(root, send=send, home=home)
+                outcome.context = waits.until_free(root)
+                if outcome.context:
+                    return outcome
         with locked(root, turn_name):
             turn = _load(root, turn_name)
             _state(root, turn_name).unlink(missing_ok=True)
@@ -519,6 +554,56 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
                 _save(root, turn_name, turn)
         outcome.context = ""
     return outcome
+
+
+def _wakes_us(prompt: str) -> bool:
+    """Is this "prompt" our own message (waits.py)? Claude Code sends it through the prompt hook too,
+    inside its own <task-notification> tags. A person quoting it in a prompt is still a person's prompt."""
+    return prompt.startswith(FREE_NOW) or (prompt.lstrip().startswith("<task-notification>") and FREE_NOW in prompt)
+
+
+def _hold_turn(root: Path, turn_name: str) -> None:
+    """Keep the turn open: edits made after the agent is woken still belong to its person's prompt."""
+    with locked(root, turn_name):
+        turn = _load(root, turn_name)
+        if turn:
+            _save(root, turn_name, {**turn, "held": agent_process() or True})
+
+
+def resume_held_turn(root: Path, turn_name: str) -> None:
+    """The agent is being woken: its next Stop ends the turn as usual."""
+    with locked(root, turn_name):
+        turn = _load(root, turn_name)
+        if turn and turn.pop("held", False):
+            _save(root, turn_name, turn)
+
+
+def end_held_turn(root: Path, turn_name: str, agent: str, send: Callable | None = None) -> None:
+    """The wait is over without the file (it took too long): if the agent stopped meanwhile, its turn
+    ends now. Not if it waits for another file, or is working (then its Stop ends the turn)."""
+    from relay_cli import waits
+
+    if waits.mine(root):
+        return
+    with locked(root, turn_name):
+        turn = _load(root, turn_name)
+        if not turn or not turn.get("held"):
+            return
+        _state(root, turn_name).unlink(missing_ok=True)
+    queue(root, "finished", uuid.UUID(turn["client_id"]), _running_session(root, agent) or None)
+    send_outbox(root, send=send)
+
+
+def close_held_turns(root: Path) -> None:
+    """`relay mcp` calls this as it quits: this agent's paused turns won't go on. Sent by the next hook."""
+    mine = agent_process()
+    for file in (root / STATE_DIR).glob("turn-*.json") if mine else ():
+        with locked(root, file.name):
+            turn = _load(root, file.name)
+            if not turn or turn.get("held") != mine:
+                continue
+            file.unlink(missing_ok=True)
+        queue(root, "finished", uuid.UUID(turn["client_id"]), None)
 
 
 def take_waiting(root: Path, agent_pid: int | None) -> tuple[str, list[uuid.UUID]]:
@@ -912,12 +997,18 @@ class Sender:
 
     def __call__(self, path: str, body: dict | None) -> dict | None:
         """The server's JSON reply (None if it isn't JSON)."""
-        data = json.dumps(body).encode("utf-8") if body is not None else b""
+        return self._ask("POST", path, body)
+
+    def get(self, path: str) -> dict | None:
+        return self._ask("GET", path, None)
+
+    def _ask(self, method: str, path: str, body: dict | None) -> dict | None:
+        data = json.dumps(body).encode("utf-8") if body is not None else (b"" if method == "POST" else None)
         headers = {"Authorization": f"Bearer {self.token}"}
         if body is not None:
             headers["Content-Type"] = "application/json"
         try:
-            with self.opener.open(request.Request(self.base + path, data=data, headers=headers, method="POST"),
+            with self.opener.open(request.Request(self.base + path, data=data, headers=headers, method=method),
                                   timeout=self.timeout) as answer:
                 raw = answer.read(REPLY_MAX)
         except error.HTTPError as e:

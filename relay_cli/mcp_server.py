@@ -25,7 +25,7 @@ from uuid import UUID
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import ValidationError
 
-from relay_cli import config, history, hooks, popup
+from relay_cli import config, connect, history, hooks, popup, waits
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused
 from relay_cli.daemon import read_link
 from relay_cli.sync_engine import SYNC_FILE, Offline
@@ -49,6 +49,8 @@ why), then claim the files for that task, so two agents never edit the same file
 and others can work around you. If your plan changes, update the task (respond "update")
 so teammates see the new plan. Finishing or dropping the task releases its files. Before
 laying out the project's folders, frameworks or skeleton, claim {STRUCTURE}.
+If a file you need is taken, claim it anyway instead of only checking the board: the answer
+says who has it, their plan, and whether Relay will tell you when it's free.
 
 The team shares notes: tasks, questions, ideas, decisions, results and facts. Before
 editing, recall what's known about those files and follow the team's decisions. Post
@@ -165,6 +167,8 @@ class Relay:
         if self.folder is not None:
             with suppress(OSError):
                 hooks.remove_session_note(self.folder)
+            self._waits(waits.drop)
+            self._waits(hooks.close_held_turns)
         with suppress(Exception):
             await asyncio.wait_for(self.api.end_session(self.session_id), END_TIMEOUT)
 
@@ -252,7 +256,26 @@ class Relay:
         reply = await self._with_session(lambda: self.api.claim(self.session_id, targets, task))
         if isinstance(reply, str):
             return reply
+        if not reply.granted:
+            return describe_claim(reply, wakes=self._wait_for(reply, task))
+        self._waits(lambda root: waits.got(root, reply.targets))
         return describe_claim(reply, downloaded=await self._downloaded(reply))
+
+    def _wait_for(self, reply: ClaimReply, task: int) -> bool:
+        """Leave the note that makes a hook tell this agent when these files are free (waits.py).
+        False: this agent can't be told, so it isn't promised that."""
+        taken = {h.target: h.name for h in reply.taken}
+        return bool(self._waits(lambda root: connect.can_wake(root, self.agent)
+                                and waits.add(root, self.session_id, task, taken)))
+
+    def _waits(self, change: Callable[[Path], bool | None]) -> bool | None:
+        if self.folder is None:
+            return None
+        try:
+            return change(self.folder)
+        except Exception as e:  # noqa: BLE001  (a bonus; never fail the tool over it)
+            log.warning("Couldn't update what this agent is waiting for: %s", e)
+            return None
 
     async def _downloaded(self, reply: ClaimReply) -> bool:
         """Wait a little until this folder has the changes the answer names, so that reading the
@@ -301,6 +324,8 @@ class Relay:
         reply = await self._with_session(lambda: self.api.respond_to_note(self.session_id, note, response))
         if isinstance(reply, str):
             return reply
+        if action in ("finish", "drop"):
+            self._waits(lambda root: waits.drop(root, note))  # done, whatever it was waiting for
         if BOARD_CLEARED in reply.message:  # the server cleared our line: a new session mustn't bring it back
             self.doing = ""
         return reply.message
@@ -557,8 +582,9 @@ def _changed_lines(reply: ClaimReply, now: datetime, downloaded: bool) -> str:
             "edit. If it still hasn't come, ask your person whether `relay up` is running here.")
 
 
-def describe_claim(reply: ClaimReply, now: datetime | None = None, downloaded: bool = True) -> str:
-    """A claim's answer, for a model to act on."""
+def describe_claim(reply: ClaimReply, now: datetime | None = None, downloaded: bool = True,
+                   wakes: bool = False) -> str:
+    """A claim's answer, for a model to act on. wakes: Relay will tell this agent when the files are free."""
     now = now or datetime.now(timezone.utc)
     if reply.granted:
         took = f" You've also taken #{reply.task}." if reply.took_task else ""
@@ -574,6 +600,15 @@ def describe_claim(reply: ClaimReply, now: datetime | None = None, downloaded: b
         plan = f"plan: {h.intent}" if h.intent else "no plan given"
         lines.append(f"- {h.target}: {h.name} ({h.agent}) since {_ago(now, h.since)}, {plan}"
                      + (f" (working on: {h.doing})" if h.doing else ""))
+    if wakes:
+        files = ", ".join(sorted({h.target for h in reply.taken}))
+        lines.append(f"Relay will wake you as soon as {files} can be claimed, even after your turn ends. So keep "
+                     "your task and do any part of it that doesn't need what's taken (claim again with only what's "
+                     "free). Then end your turn, telling your person you're waiting and will finish by yourself. "
+                     "Don't keep checking, don't ask your person to tell you when it's free, and don't build the "
+                     "same thing in another file just to avoid waiting. If the holder's plan already covers your "
+                     "work, or you no longer need these files, finish or drop your task instead.")
+        return "\n".join(lines)
     lines.append("Rethink with this in mind: leave those to them, build on their plan, or pick other files. "
                  "Then call claim again with only what's free.")
     return "\n".join(lines)
@@ -659,7 +694,7 @@ def build_server(folder: Path, agent: str = AGENT, home: Path | None = None,
         task's plan) before laying out the project's folders, frameworks or skeleton.
 
         All or nothing: if anything is taken, nothing is claimed and you're told who has it and
-        their plan. Then rethink and claim again with only what's free. Claiming a file you
+        their plan, and whether Relay will wake you when it's free. Claiming a file you
         already hold renews it. Finishing or dropping the task releases its files."""
         return await _relay(ctx).claim(files, task)
 

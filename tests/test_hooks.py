@@ -145,7 +145,8 @@ def test_codex_replies():
     prompt = json.loads(hooks.codex_reply("prompt", note))  # always JSON: see the next test
     assert prompt == {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": note.context}}
     assert json.loads(hooks.codex_reply("edit", note))["hookSpecificOutput"]["additionalContext"] == note.context
-    assert hooks.codex_reply("stop", note) == ""  # Codex's Stop takes JSON or nothing
+    assert hooks.codex_reply("stop", hooks.Outcome()) == ""  # Codex's Stop takes JSON or nothing
+    assert json.loads(hooks.codex_reply("stop", note)) == {"decision": "block", "reason": note.context}  # waits.py
 
 
 def test_a_codex_briefing_starting_with_a_bracket_is_still_valid_json():
@@ -213,7 +214,10 @@ def test_grok():
     assert hooks.grok_reply("prompt", note) == ""  # Grok drops a prompt hook's output: its agent calls get_briefing
     assert json.loads(hooks.grok_reply("edit", note)) == {
         "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "news"}}
-    assert hooks.grok_reply("stop", note) == "" and hooks.grok_reply("edit", hooks.Outcome()) == ""
+    assert json.loads(hooks.grok_reply("stop", note)) == {"decision": "block", "reason": "news"}  # waits.py
+    assert hooks.grok_read("stop", {"sessionId": "g1", "reason": "shutdown"}).quitting
+    assert not hooks.grok_read("stop", {"sessionId": "g1", "reason": "end_turn"}).quitting
+    assert hooks.grok_reply("stop", hooks.Outcome()) == "" and hooks.grok_reply("edit", hooks.Outcome()) == ""
 
 
 def test_grok_falls_back_to_its_environment(monkeypatch):

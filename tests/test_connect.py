@@ -124,6 +124,26 @@ def test_claude_code_hooks_have_explicit_timeouts(tmp_path):
     assert "matcher" not in events["Stop"][0]
 
 
+def test_the_hooks_that_tell_a_waiting_agent_its_file_is_free(tmp_path):
+    assert not connect.can_wake(tmp_path, "Claude Code")
+    connect.connect(tmp_path, "claude-code")
+    connect.connect(tmp_path, "claude-code")  # twice: still one of each
+    after_tool = read(tmp_path / ".claude" / "settings.json")["hooks"]["PostToolUse"]
+    assert [g["matcher"] for g in after_tool] == ["Edit|Write|MultiEdit|NotebookEdit|Bash", "mcp__relay__claim"]
+    assert after_tool[1]["hooks"] == [{"type": "command", "command": "relay hook wait --agent claude-code",
+                                       "timeout": connect.WAIT_TIMEOUT, "asyncRewake": True}]
+    for key, file in (("codex", ".codex/hooks.json"), ("grok", ".grok/hooks/relay.json")):
+        connect.connect(tmp_path, key)
+        assert read(tmp_path / file)["hooks"]["Stop"][0]["hooks"][0]["timeout"] == connect.WAIT_TIMEOUT
+    connect.connect(tmp_path, "gemini")
+    assert [connect.can_wake(tmp_path, a.name) for a in connect.AGENTS.values()] == [
+        a.key in ("claude-code", "codex", "grok") for a in connect.AGENTS.values()]
+
+    old = tmp_path / ".codex" / "hooks.json"  # connected by an older Relay: its Stop hook is cut off after 10 s
+    old.write_text(old.read_text().replace(str(connect.WAIT_TIMEOUT), "10"))
+    assert not connect.can_wake(tmp_path, "Codex")
+
+
 def test_other_hooks_and_settings_are_kept(tmp_path):
     (tmp_path / ".claude").mkdir()
     theirs = {"permissions": {"allow": ["Bash(ls)"]}, "hooks": {
