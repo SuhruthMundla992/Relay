@@ -3,6 +3,7 @@
 Wiring only: no decisions about projects or files belong here.
 
 Run it:   relay-server            (or: python -m relay_server.main)
+Once:     relay-server make-key   (adds the key that seals files and prompts to .env)
 """
 
 from __future__ import annotations
@@ -17,8 +18,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from relay_server import (accounts, admin, claims, conflicts, feed, history, hub, notes, people, projects, sessions,
-                          sync)
-from relay_server.config import Settings
+                          sync, vault)
+from relay_server.config import ENV_FILE, Settings
 from relay_server.db import Database
 from relay_server.monitor import Monitor
 
@@ -35,6 +36,7 @@ class AdminLogin(RuntimeError):
 
 def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAPI:
     settings = settings or Settings()
+    vault.use(settings.vault)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -50,6 +52,14 @@ def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAP
                     "DATABASE_URL logs in as an admin (it " + ", ".join(powers) + "). Use the relay_app login "
                     "from migration 012 (see relay_server/migrations/012_security.md); only testing "
                     "(RELAY_DEV_MODE=1) may use the admin.")
+        try:
+            if settings.data_key is None and not settings.dev_mode:
+                raise vault.CantStart("There's no RELAY_DATA_KEY, so files and prompts would be saved unprotected. "
+                                      "Make one with `relay-server make-key`, then start again.")
+            await vault.prepare(app.state.db)
+        except vault.CantStart:
+            await app.state.db.close()
+            raise
         try:
             yield
         finally:
@@ -100,8 +110,13 @@ def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAP
 
 
 def run() -> None:
+    import sys
+
     import uvicorn
 
+    if sys.argv[1:] == ["make-key"]:
+        print(vault.make_key(ENV_FILE))
+        return
     logging.basicConfig(level=logging.INFO)
     settings = Settings()
     uvicorn.run(create_app(settings), host=settings.host, port=PORT, proxy_headers=False)

@@ -10,6 +10,7 @@ import asyncpg
 import pytest
 from dotenv import dotenv_values
 
+from relay_server import vault
 from relay_server.db import Database
 
 ROOT = Path(__file__).parent.parent
@@ -21,7 +22,12 @@ SCHEMA_MENTIONS = {"001_initial.sql": 3, "002_accounts.sql": 1, "003_sessions.sq
                    "009_prompts.sql": 1,
                    "010_briefings.sql": 1,
                    "011_restores.sql": 1,
-                   "012_security.sql": 6, "013_people.sql": 1}
+                   "012_security.sql": 6, "013_people.sql": 1, "014_sealed_data.sql": 1}
+
+# Tests run sealed, like a real server. This key protects nothing: it's only for throwaway test tables.
+os.environ["RELAY_DATA_KEY"] = "dGVzdHMtb25seS1rZXktbm90LWEtc2VjcmV0LTAxMjM="
+os.environ.pop("RELAY_OLD_DATA_KEYS", None)
+vault.use(vault.Vault(vault.read_key(os.environ["RELAY_DATA_KEY"])))
 
 
 def pytest_addoption(parser):

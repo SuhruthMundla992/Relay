@@ -7,6 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from relay_server.vault import Vault, read_key
+
 ENV_FILE = Path(__file__).parent.parent / ".env"  # found wherever the server is started from
 ENCRYPTED = ("require", "verify-ca", "verify-full")
 THIS_COMPUTER = ("127.0.0.1", "localhost", "::1")
@@ -22,6 +24,9 @@ class Settings(BaseSettings):
     # Act as this database login after connecting (SET ROLE). Tests use "relay_app", so the server's code
     # runs with exactly the rights a real server has. A real server logs in as relay_app and leaves it unset.
     database_role: str | None = Field(None, validation_alias="RELAY_DB_ROLE")
+    # Seals (encrypts) files and prompts before they're saved: `relay-server make-key`. Required outside dev mode.
+    data_key: SecretStr | None = Field(None, validation_alias="RELAY_DATA_KEY")
+    old_data_keys: SecretStr | None = Field(None, validation_alias="RELAY_OLD_DATA_KEYS")  # comma-separated
     dev_mode: bool = Field(False, validation_alias="RELAY_DEV_MODE")  # joining with project codes
     # Where the server listens. The default is this computer only; a hosted server sets 0.0.0.0.
     host: str = Field("127.0.0.1", validation_alias="RELAY_HOST")
@@ -32,6 +37,22 @@ class Settings(BaseSettings):
 
     # The Google accounts (comma-separated emails) that may open the operator's dev page. Empty: nobody.
     admin_emails: str = Field("", validation_alias="RELAY_ADMIN_EMAILS")
+
+    @property
+    def vault(self) -> Vault | None:
+        if self.data_key is None:
+            return None
+        old = self.old_data_keys.get_secret_value().split(",") if self.old_data_keys else []
+        return Vault(read_key(self.data_key.get_secret_value()), tuple(read_key(k) for k in old if k.strip()))
+
+    @field_validator("data_key", "old_data_keys")
+    @classmethod
+    def _real_keys(cls, value: SecretStr | None) -> SecretStr | None:
+        text = value.get_secret_value().strip() if value else ""
+        for key in text.split(","):
+            if key.strip():
+                read_key(key)  # raises a ValueError that doesn't show it
+        return SecretStr(text) if text else None
 
     @property
     def admins(self) -> set[str]:

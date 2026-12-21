@@ -11,6 +11,7 @@ dependencies = [
     "jinja2",
     "supabase",
     "asyncpg",
+    "cryptography",  # sealing files and prompts (relay_server/vault.py)
     "httpx",
     "websockets",
     "watchdog",

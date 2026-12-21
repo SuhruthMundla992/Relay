@@ -44,7 +44,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from relay_core.schemas import (PROMPT_MAX, Briefing, PromptEdited, PromptFinished, PromptIn, PromptLinks, PromptSaved,
                                 PromptSharing)
-from relay_server import briefing, claims, sessions
+from relay_server import briefing, claims, sessions, vault
 from relay_server.auth import Member, project_member
 from relay_server.db import Database
 
@@ -69,12 +69,12 @@ async def add(db: Database, member: Member, body: PromptIn) -> PromptSaved:
         await tx.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"relay-prompts:{member.project_id}")
         await tx.execute(
             """INSERT INTO prompts (project_id, number, client_id, member_id, session_id, session_match, agent,
-                                    text, sent_at)
+                                    text, sealed_text, key_id, sent_at)
                VALUES ($1, (SELECT coalesce(max(number), 0) + 1 FROM prompts WHERE project_id = $1),
-                       $2, $3, $4, $5, $6, $7, least($8, now()))   -- a laptop clock ahead: now
+                       $2, $3, $4, $5, $6, $7, $8, $9, least($10, now()))   -- a laptop clock ahead: now
                ON CONFLICT (project_id, client_id) DO NOTHING""",
             member.project_id, body.client_id, member.id, session_id, match, agent,
-            text if share else None, body.sent_at)
+            *vault.seal_prompt(text if share else None, member.project_id, body.client_id), body.sent_at)
         saved = await _saved(tx, member, body.client_id)
         if saved.session_id is None:
             return saved  # no session to brief (and to remember what it was shown)
@@ -150,7 +150,7 @@ async def _saved(tx, member: Member, client_id: UUID) -> PromptSaved | None:
     if row["member_id"] != member.id:
         raise HTTPException(409, "That prompt id is already used by someone else's prompt.")
     return PromptSaved(prompt_id=row["id"], number=row["number"], session_id=row["session_id"],
-                       session_match=row["session_match"], shared=row["text"] is not None)
+                       session_match=row["session_match"], shared=row["text"] is not None or row["sealed_text"] is not None)
 
 
 # --- What it led to ---

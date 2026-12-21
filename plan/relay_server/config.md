@@ -15,3 +15,5 @@ The server won't start with a missing or broken address. Errors and printouts ne
 
 ## Later
 Supabase keys (with accounts), and limits such as a storage quota and how long claims last, are added with the features that use them.
+
+**The data key (Dec 21, 2026):** `RELAY_DATA_KEY` (required outside dev mode) and `RELAY_OLD_DATA_KEYS` (comma-separated, only while changing the key). See `vault.md`.

@@ -38,7 +38,7 @@ from relay_core.schemas import (
     ServerEvent,
     publish_result,
 )
-from relay_server import storage
+from relay_server import storage, vault
 from relay_server.auth import Member, project_member
 from relay_server.db import Database
 
@@ -151,7 +151,8 @@ async def publish(
             reply, event = await _decide(tx, project_id, member, change, current)
             await tx.execute(
                 "INSERT INTO publish_replies (request_id, project_id, reply) VALUES ($1, $2, $3::jsonb)",
-                change.request_id, project_id, reply.model_dump_json())
+                change.request_id, project_id,
+                vault.seal_reply(reply.model_dump_json(), project_id, change.request_id))
     except Exception:
         log.exception("Publish failed for %s", change.path)
         return Failed(reason=FailReason.SERVER_ERROR, retryable=True,
@@ -206,9 +207,8 @@ async def _decide(tx, project_id: UUID, member: Member, change: PublishChange, c
     conflict_id = await tx.fetchval(
         """INSERT INTO conflicts (project_id, path, live_version, live_author, held_by, base_version,
                                   held_hash, regions)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb) RETURNING id""",
-        project_id, path, latest["version"], latest["author_id"], member.id, change.base_version, held_hash,
-        "[" + ",".join(r.model_dump_json() for r in verdict.regions) + "]")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, '[]'::jsonb) RETURNING id""",  # not the lines: they're file contents
+        project_id, path, latest["version"], latest["author_id"], member.id, change.base_version, held_hash)
     other = Person(name=latest["author"])
     reply = Conflict(conflict_id=conflict_id, live_version=latest["version"], other=other,
                      regions=verdict.regions, summary=f"You and {other.name} both changed {path}.")
@@ -251,7 +251,7 @@ async def _stored_reply(conn, project_id: UUID, request_id: UUID) -> PublishResu
     text = await conn.fetchval(
         "SELECT reply::text FROM publish_replies WHERE request_id = $1 AND project_id = $2",
         request_id, project_id)
-    return publish_result.validate_json(text) if text else None
+    return publish_result.validate_json(vault.open_reply(text, project_id, request_id)) if text else None
 
 
 def _failed(reason: FailReason, message: str) -> Failed:

@@ -39,7 +39,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from relay_core.schemas import STRUCTURE
-from relay_server import claims, notes, sessions
+from relay_server import claims, notes, sessions, vault
 from relay_server.auth import Member
 
 CAP = 4000  # characters, about 1000 tokens (a token is roughly 4 characters); 3000 until Dec 20
@@ -230,7 +230,7 @@ async def _relevant(conn, member: Member, session_id: UUID, files: list[str], ne
 
     # Teammates' recent prompts about these files.
     for r in await conn.fetch(
-            """SELECT p.id, p.text, p.created_at, p.finished_at, p.agent, m.name, s.doing,
+            """SELECT p.id, p.text, p.sealed_text, p.key_id, p.project_id, p.client_id, p.created_at, p.finished_at, p.agent, m.name, s.doing,
                       (SELECT array_agg(DISTINCT f) FROM (
                            SELECT c.target AS f FROM claims c WHERE c.session_id = p.session_id
                              AND c.released_at IS NULL
@@ -240,11 +240,12 @@ async def _relevant(conn, member: Member, session_id: UUID, files: list[str], ne
                WHERE p.project_id = $1 AND p.session_id IS DISTINCT FROM $2 AND p.created_at > now() - $3::interval
                ORDER BY p.created_at DESC""", member.project_id, session_id, RECENT):
         about = set(r["files"] or [])
-        if r["text"]:
-            about |= await _named(conn, member.project_id, r["text"])
+        text = vault.prompt_text(r)
+        if text:
+            about |= await _named(conn, member.project_id, text)
         if not _touches(sorted(about), files):
             continue
-        said = f"\"{_short(' '.join(r['text'].split()), QUOTE)}\"" if r["text"] else \
+        said = f"\"{_short(' '.join(text.split()), QUOTE)}\"" if text else \
             f"(prompt not shared; working on: {r['doing'] or 'no task set'})"
         # Without "finished", a request already done read as one still open (Dec 20 test).
         when = _ago(r["created_at"]) + (", finished" if r["finished_at"] else "")
