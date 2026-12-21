@@ -598,6 +598,7 @@ const canEnter = () => Boolean(state.account) || noSignIn();
 // A server without Google sign-in (testing) has nobody to sign in. If it can't be asked now: what it said last time.
 const noSignIn = () => state.google === false || (state.google === null && localStorage.getItem("relaySignIn") === "no");
 const whichScreen = () => sessionStorage.getItem("relayEntered") && canEnter() ? "app" : "welcome";
+let signOutGoing = false;  // the server is being told; the button waits for that
 let signInTrouble = "";  // why the last sign-in didn't work
 
 function renderView() {
@@ -608,11 +609,11 @@ function renderView() {
   const name = a && (a.name || a.email).trim();
   const ready = canEnter() || state.google === true;
   const down = !ready && !s.running && !s.starting && Boolean(s.problem || !s.can_start);  // else: on its way
-  setHtml($("startG"), a ? `<span class="avatar">${esc(name[0].toUpperCase())}</span>` : noSignIn() ? "→" : GOOGLE_G);
-  $("startText").textContent = a ? `Continue as ${name}` : noSignIn() ? "Open Relay" : "Sign in to get started";
-  if (!signIn.going) $("startBtn").disabled = !ready;
+  setHtml($("startG"), a && !signIn.going && !signOutGoing ? `<span class="avatar">${esc(name[0].toUpperCase())}</span>` : noSignIn() ? "→" : GOOGLE_G);
+  $("startText").textContent = signIn.going ? "Opening Google…" : signOutGoing ? "Signing out…" : a ? `Continue as ${name}` : noSignIn() ? "Open Relay" : "Sign in to get started";
+  if (!signIn.going) $("startBtn").disabled = !ready || signOutGoing;
   $("startNote").classList.toggle("bad", Boolean(signInTrouble) || down);
-  setHtml($("startNote"), signInTrouble ? esc(signInTrouble)
+  setHtml($("startNote"), signIn.going || signOutGoing ? "" : signInTrouble ? esc(signInTrouble)
     : a ? `Signed in with ${esc(a.email)}. <button type="button" id="startOther">Use another account</button>`
     : noSignIn() ? "This Relay server doesn't use sign-in."
     : ready ? (count ? `Your ${count === 1 ? "project keeps" : `${count} projects keep`} syncing while you're signed out.`
@@ -621,19 +622,25 @@ function renderView() {
     : `Can't reach the Relay server. <button type="button" id="startWhy">See what's wrong</button>`);
 }
 function enter() { sessionStorage.setItem("relayEntered", "1"); render(); scrollTo(0, 0); }
+// Back from Google with the browser's Back button: the page is as it was left, so let them try again.
+window.addEventListener("pageshow", (e) => { if (e.persisted) { signIn.going = false; refresh(); } });
 $("startBtn").addEventListener("click", (e) => canEnter() ? enter() : signIn(e.currentTarget));
 $("startNote").addEventListener("click", async (e) => {
   if (e.target.id === "startWhy") $("server").click();
   if (e.target.id !== "startOther") return;
-  e.target.disabled = true;
-  try { await call("/api/sign-out", {}); await refresh(); } catch (err) { signInTrouble = err.message; renderView(); return; }
-  signIn($("startBtn"));
+  signIn($("startBtn"), true);
 });
 
-async function signIn(button) {
+// another: sign out here first, and have Google ask which account.
+async function signIn(button, another = false) {
   if (button) button.disabled = true;
   signIn.going = true; signInTrouble = "";
-  try { const { url } = await call("/api/sign-in", {}); location.href = url; }
+  renderView();  // says so straight away
+  try {
+    if (another) await call("/api/sign-out", {});
+    const { url } = await call("/api/sign-in", { choose: another });
+    location.href = url;
+  }
   catch (err) { signIn.going = false; if (whichScreen() === "welcome") { signInTrouble = err.message; renderView(); } else if ($("signDlg").open) showError("signError", err.message); else toast(err.message); if (button) button.disabled = false; }
 }
 document.addEventListener("click", (e) => { const b = e.target.closest("[data-signin]"); if (b) signIn(b); });
@@ -643,8 +650,12 @@ $("account").addEventListener("click", (e) => {
   $("accountDlg").showModal();
 });
 $("signOut").addEventListener("click", async () => {
-  try { await call("/api/sign-out", {}); sessionStorage.removeItem("relayEntered"); toast("Signed out"); } catch (err) { toast(err.message); }
-  $("accountDlg").close(); $("pClose").click(); refresh();
+  // Off the projects straight away; the server is told while the welcome screen is already up.
+  sessionStorage.removeItem("relayEntered");
+  $("accountDlg").close(); $("pClose").click();
+  signOutGoing = true; renderView();
+  try { await call("/api/sign-out", {}); toast("Signed out"); } catch (err) { toast(err.message); }
+  signOutGoing = false; refresh();
 });
 
 // --- Waiting to join (the owner hasn't answered) ---

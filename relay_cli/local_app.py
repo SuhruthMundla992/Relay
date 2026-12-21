@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 
 from pydantic import ValidationError
 
-from relay_cli import account, config, connect, history, popup
+from relay_cli import account, config, connect, history, popup, tls
 from relay_cli.api_client import ApiClient, NotLoggedIn, Refused, TooManyTries
 from relay_cli.daemon import SETTINGS_FILE, link_folder, relay_home, run_folder
 from relay_cli.main import DEFAULT_SERVER
@@ -282,7 +282,7 @@ class LocalServer:
 
     async def answering(self) -> bool:
         try:
-            async with httpx.AsyncClient(timeout=1.0) as client:
+            async with httpx.AsyncClient(timeout=1.0, verify=tls.context(self.url)) as client:
                 return (await client.get(f"{self.url}/health")).status_code == 200
         except httpx.HTTPError:
             return False
@@ -370,6 +370,10 @@ def _existing_folder(place: Path) -> Path:
     if Path.home().is_relative_to(place):  # the home folder, or anything it sits in: C:\\Users, the whole drive
         raise Problem("Choose a folder for this project, not your whole home folder or drive.")
     return place
+
+
+class StartSignIn(BaseModel):
+    choose: bool = False  # "Use another account": Google asks which one
 
 
 class ConnectAgent(BaseModel):
@@ -689,6 +693,7 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
     async def lifespan(_app):
         opening = asyncio.create_task(open_relay())  # in the background, so the page opens straight away
         watching = asyncio.create_task(watch_account() if check_every else asyncio.sleep(0))
+        asyncio.get_running_loop().run_in_executor(None, tls.load)  # ready before anyone signs in
         yield
         for task in (opening, watching):
             task.cancel()
@@ -768,7 +773,7 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
     # --- Google sign-in ---
 
     @app.post("/api/sign-in")
-    async def start_sign_in(request: Request):
+    async def start_sign_in(request: Request, body: StartSignIn | None = None):
         await server.ensure()
         url = server.url
         found = await setup(url)
@@ -787,7 +792,8 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         # Always 127.0.0.1, the address the page was opened on, so Supabase's allowed list needs one entry.
         port = f":{request.url.port}" if request.url.port else ""
         back = f"http://127.0.0.1{port}/sign-in/done/{state_key}"
-        return {"url": account.authorize_url(found.supabase_url, back, challenge)}
+        return {"url": account.authorize_url(found.supabase_url, back, challenge,
+                                             choose=bool(body and body.choose))}
 
     @app.get("/sign-in/done/{state_key}")
     async def sign_in_done(state_key: str, code: str = "", error: str = "", error_description: str = ""):
