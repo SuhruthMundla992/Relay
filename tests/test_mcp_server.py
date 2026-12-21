@@ -343,6 +343,16 @@ async def test_get_briefing_hands_over_a_briefing_waiting_for_the_next_tool_call
     assert await r.get_briefing() == mcp_server.NOTHING_NEW
 
 
+async def test_get_briefing_with_only_the_claim_reminder_still_says_theres_no_news(tmp_path, monkeypatch):
+    (tmp_path / ".relay").mkdir()
+    monkeypatch.setattr(hooks, "agent_process", lambda *a, **k: 4242)
+    hooks._save(tmp_path, hooks._turn_file("g1"), {"client_id": str(uuid.uuid4()), "agent_pid": 4242, "remind": True})
+    r = relay(FakeApi(), folder=tmp_path)
+    await r.start()
+    assert await r.get_briefing() == mcp_server.NOTHING_NEW + "\n\n" + hooks.CLAIM_FIRST
+    assert await r.get_briefing() == mcp_server.NOTHING_NEW  # said once
+
+
 async def test_the_board_says_when_it_was_read():
     api = FakeApi()
     api.board_reply = Board(sessions=[])

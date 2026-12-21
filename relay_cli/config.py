@@ -72,15 +72,24 @@ def load_token(project_id: str, home: Path | None = None) -> tuple[str, str] | N
     return server_url, login["projects"][project_id]
 
 
+def check_same_server(server_url: str, home: Path | None = None) -> None:
+    """Raise DifferentServer if this computer's saved tokens are for another server.
+
+    Ask before creating or joining a project, not only when saving its token: checked too late,
+    the server has already added the person, who then can't get in (Dec 20 two-computer test)."""
+    server_url = check_server_url(server_url)
+    saved_url = (load(home or Path.home(), LOGIN_FILE, None) or {}).get("server_url")
+    if saved_url and saved_url != server_url:
+        # Switching would send the tokens already saved to a new server.
+        raise DifferentServer(f"You're already using {saved_url}, so Relay didn't switch to {server_url}.")
+
+
 def save_login(project_id: str, token: str, server_url: str, home: Path | None = None) -> None:
     """Add (or replace) one project's token, keeping the others."""
     home = home or Path.home()
     server_url = check_server_url(server_url)
+    check_same_server(server_url, home)
     login = load(home, LOGIN_FILE, None) or {}
-    saved_url = login.get("server_url")
-    if saved_url and saved_url != server_url:
-        # Changing it here would send the tokens already saved to a new server.
-        raise DifferentServer(f"You're already using {saved_url}, so Relay didn't switch to {server_url}.")
     projects = {**login.get("projects", {}), project_id: token}
     path = _state_path(home, LOGIN_FILE)
     _write_json(home, path, {"server_url": server_url, "projects": projects})

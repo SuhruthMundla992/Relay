@@ -15,7 +15,7 @@ import typer
 
 from relay_cli import account, config, history, popup
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused, TooManyTries
-from relay_cli.daemon import NotLinked, link_folder, read_link, run_folder
+from relay_cli.daemon import NotLinked, link_folder, read_link, relay_home, run_folder
 from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
 from relay_core.schemas import ProjectSettings, ResolveConflict, RestoreAnswer, RestoreRequest, RestoreScope
 
@@ -469,6 +469,7 @@ async def _as_account(server, work):
 
 
 async def _create(server, project, name):
+    config.check_same_server(server, relay_home())  # before the server makes anything
     if await _uses_google(server):
         return await _as_account(server, lambda api: api.create_owned_project(project, name))
     async with ApiClient(server) as api:
@@ -476,6 +477,7 @@ async def _create(server, project, name):
 
 
 async def _join(server, code, name):
+    config.check_same_server(server, relay_home())  # before the server adds the person
     if not await _uses_google(server):
         async with ApiClient(server) as api:
             return await api.join(code, name)

@@ -303,7 +303,8 @@ def test_the_briefing_comes_after_the_first_tool_call(tmp_path):
     root = project(tmp_path)
     send = FakeSend(reply=answers)
     assert grok(root, send, "prompt", prompt="fix it") == ""  # Grok wouldn't show it here
-    assert grok(root, send, "edit") == "Briefing for: fix it"  # a read: no files, but the briefing
+    # a read: no files, but the briefing, and the reminder while there's still time to claim
+    assert grok(root, send, "edit") == "Briefing for: fix it\n\n" + hooks.CLAIM_FIRST
     assert grok(root, send, "edit") == ""  # once
     assert send.kinds() == ["prompts"]  # a tool that isn't an edit sends nothing
 
@@ -322,7 +323,28 @@ def test_a_briefing_never_shown_is_dropped_with_its_turn(tmp_path):
     grok(root, send, "stop")
     assert grok(root, send, "edit") == ""  # no turn, nothing waiting
     grok(root, send, "prompt", prompt="next")
-    assert grok(root, send, "edit") == "Briefing for: next"  # only the new turn's
+    assert grok(root, send, "edit") == "Briefing for: next\n\n" + hooks.CLAIM_FIRST  # only the new turn's
+
+
+def test_the_claim_reminder_comes_before_the_first_edit_even_with_no_news(tmp_path):
+    root = project(tmp_path)
+    send = FakeSend()  # nothing to brief
+    grok(root, send, "prompt", prompt="fix it")
+    assert grok(root, send, "edit") == hooks.CLAIM_FIRST
+    assert grok(root, send, "edit") == ""  # once a turn
+    grok(root, send, "prompt", prompt="next")
+    assert grok(root, send, "edit", files=["a.py"]) == ""  # an edit already: the server's reminder covers it
+    assert grok(root, send, "edit") == ""
+
+
+def test_get_briefing_names_the_prompt_even_after_the_hook_showed_its_briefing(tmp_path, monkeypatch):
+    root = project(tmp_path)
+    send = FakeSend(reply=answers)
+    monkeypatch.setattr(hooks, "agent_process", lambda *a, **k: 4242)
+    grok(root, send, "prompt", prompt="fix it")
+    grok(root, send, "edit")  # the hook shows it first
+    sent = uuid.UUID(send.sent[0][1]["client_id"])
+    assert hooks.take_waiting(root, 4242) == ("", [sent])  # so the server doesn't repeat it
 
 
 def test_a_waiting_briefing_names_its_agent_process_for_get_briefing(tmp_path, monkeypatch):
@@ -331,7 +353,7 @@ def test_a_waiting_briefing_names_its_agent_process_for_get_briefing(tmp_path, m
     grok(root, FakeSend(reply=answers), "prompt", prompt="fix it")
     assert hooks.take_waiting(root, 7) == ("", [])  # another agent process: not ours
     text, prompts = hooks.take_waiting(root, 4242)
-    assert text == "Briefing for: fix it" and len(prompts) == 1
+    assert text == "Briefing for: fix it\n\n" + hooks.CLAIM_FIRST and len(prompts) == 1
     assert grok(root, FakeSend(reply=answers), "edit") == ""  # handed over already: not shown twice
 
 

@@ -239,6 +239,8 @@ class Relay:
         # Naming the prompt moves it to this session on the server, with what it was shown.
         reply = await self._with_session(lambda: self.api.briefing(self.session_id, prompts[-1] if prompts else None))
         text = reply if isinstance(reply, str) else reply.text.strip()
+        if waiting == hooks.CLAIM_FIRST and not text:
+            text, waiting = waiting, NOTHING_NEW  # only the reminder: still say there's no news
         found = "\n\n".join(t for t in (waiting, text) if t)
         return found or NOTHING_NEW
 

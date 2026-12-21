@@ -100,6 +100,14 @@ def test_a_different_server_is_refused(tmp_path):
     assert config.load_token("p2", home=tmp_path) is None
 
 
+def test_asking_first_whether_this_computer_can_use_a_server(tmp_path):
+    config.check_same_server("https://x", home=tmp_path)  # nothing saved yet: any server
+    config.save_login("p1", "tok", "https://x", home=tmp_path)
+    config.check_same_server("https://x/", home=tmp_path)
+    with pytest.raises(config.DifferentServer):
+        config.check_same_server("https://other", home=tmp_path)
+
+
 @pytest.mark.parametrize("url", [
     "http://relay.example", "http://localhost.evil.example", "http://localhost@evil.example",
     "ws://relay.example", "relay.example", "https://", "",

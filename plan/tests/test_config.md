@@ -8,3 +8,4 @@
 - **Safety:** odd names (`../x.json`, `a/b.json`, `.hidden`, empty) are refused; no temp files are left in `.relay/tmp/`.
 - **Login:** no token before joining; one token per project; joining again replaces it; a different server or an unencrypted address is refused (this laptop may use HTTP); the file is private (macOS/Linux).
 - **One daemon per folder:** none running; a claim records pid, port and a 32-character token; a second claim is refused; a leftover from a crashed process doesn't block a new daemon; release removes the claim (twice is fine); a damaged `daemon.json` counts as not running.
+- **Another server (Dec 20):** `check_same_server` refuses it before anything is saved.

@@ -94,6 +94,13 @@ class Agent:
     brief_later: bool = False  # can't show a briefing at a prompt: keep it for the turn's first tool call
 
 
+# Said once a turn, before the first edit, to agents briefed at their first tool call (brief_later).
+# The server's reminder comes only after an unclaimed edit: in the Dec 20 two-computer test Grok
+# edited with no task or claim, so its teammate saw a changed file and no reason.
+CLAIM_FIRST = ("Relay: if you're going to edit files, first post a task with your plan and claim them "
+               "(skip this if you already have, or if you're only reading).")
+
+
 # --- The adapters (plan/relay_cli/hook_adapters.md) ---
 # Parse defensively: a missing key, an extra key or an odd type must never fail the hook.
 # Facts marked "unconfirmed" in hook_adapters.md are read from several likely keys; turn on
@@ -446,6 +453,7 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
         turn = {"client_id": str(client_id), "started": time.time(), "edited": [], "prompt_hash": heard}
         if brief_later:  # so `relay mcp` (get_briefing) can find this agent's waiting briefing
             turn["agent_pid"] = agent_process()
+            turn["remind"] = True  # CLAIM_FIRST is still to be said this turn
         with locked(root, turn_name):
             open_before = _load(root, turn_name)
             _save(root, turn_name, turn)
@@ -457,9 +465,9 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
         mine = [queue(root, "prompt", client_id, prompt)]
         answer = "briefing"
     elif event == "edit":
-        if brief_later:
-            outcome.context = _take_waiting(root, turn_name)
         files = unique_paths(project_path(root, f) for f in got.files)
+        if brief_later:  # an edit already: the server's own reminder says it, if it's needed
+            outcome.context = _take_waiting(root, turn_name, remind=not files)
         if not files:
             return outcome
         # Several edit hooks can run at once (an agent editing files in parallel): the lock
@@ -517,18 +525,24 @@ def take_waiting(root: Path, agent_pid: int | None) -> tuple[str, list[uuid.UUID
     """For `relay mcp`'s get_briefing: the briefing waiting for this agent's next tool call
     (brief_later), handed over now instead, and removed so the hook doesn't show it again.
     Without this, an agent that asked first heard "nothing new", then got the news a step later.
-    Also the prompts it belonged to, so the server can move them to the session asking."""
+
+    Also this agent's open prompts, oldest first, so the server can move them to the session
+    asking, with what they were shown. Prompts with nothing waiting count too: when the hook had
+    already shown the briefing, get_briefing repeated it (Dec 20 two-computer test)."""
     if agent_pid is None:
         return "", []
-    found, prompts = [], []
-    for file in sorted((root / STATE_DIR).glob("turn-*.json")):
+    turns = []
+    for file in (root / STATE_DIR).glob("turn-*.json"):
         turn = _load(root, file.name)
-        if turn and turn.get("agent_pid") == agent_pid and turn.get("waiting"):
-            found.append(_take_waiting(root, file.name))
-            try:
-                prompts.append(uuid.UUID(turn["client_id"]))
-            except (KeyError, TypeError, ValueError):
-                pass
+        if turn and turn.get("agent_pid") == agent_pid:
+            turns.append((turn.get("started") or 0, file.name, turn.get("client_id")))
+    found, prompts = [], []
+    for _, name, client_id in sorted(turns, key=lambda t: t[:2]):
+        found.append(_take_waiting(root, name))
+        try:
+            prompts.append(uuid.UUID(client_id))
+        except (AttributeError, TypeError, ValueError):
+            pass
     return "\n\n".join(t for t in found if t), prompts
 
 
@@ -543,14 +557,18 @@ def _running_session(root: Path, agent: str) -> dict:
     return {"session_id": str(found)} if found else {}
 
 
-def _take_waiting(root: Path, turn_name: str) -> str:
-    """The text waiting in the turn file for the agent (brief_later), removed so it's shown once."""
+def _take_waiting(root: Path, turn_name: str, remind: bool = True) -> str:
+    """The text waiting in the turn file for the agent (brief_later), removed so it's shown once.
+    remind: add CLAIM_FIRST if it hasn't been said this turn. False: it's too late to say it."""
     with locked(root, turn_name):
         turn = _load(root, turn_name)
-        waiting = [w for w in (turn.pop("waiting", None) or []) if isinstance(w, str)] if turn else []
-        if waiting:
+        if not turn:
+            return ""
+        waiting = [w for w in (turn.pop("waiting", None) or []) if isinstance(w, str)]
+        unsaid = turn.pop("remind", False)
+        if waiting or unsaid:
             _save(root, turn_name, turn)
-    return "\n\n".join(waiting)
+    return "\n\n".join([*waiting, *([CLAIM_FIRST] if unsaid and remind else [])])
 
 
 # --- Finding things on the laptop ---
