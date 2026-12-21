@@ -16,13 +16,13 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from test_main import server  # noqa: F401  (a fixture: the real server on a free port)
 
-from relay_cli import hooks, mcp_server
+from relay_cli import config, hooks, mcp_server
 from relay_cli.api_client import ApiClient, NotLoggedIn, Refused
 from relay_cli.daemon import link_folder
 from relay_cli.mcp_server import CantStart, Relay, describe, describe_claim, describe_full, describe_notes
 from relay_cli.sync_engine import Offline
 from relay_core.schemas import (STRUCTURE, Board, BoardEntry, Briefing, ClaimReply, FlagInfo, HeldClaim, Holder, NoteAnswer,
-                                NoteFull, NoteLine, NoteList, NotesFull, Recall, Released, SessionStarted)
+                                RecentChange, NoteFull, NoteLine, NoteList, NotesFull, Recall, Released, SessionStarted)
 
 NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
 LOGIN = "add Google login to the sign-in page"
@@ -45,6 +45,7 @@ class FakeApi:
         self.ended = []
         self.board_reply = Board(sessions=[])
         self.claim_context = ""  # what the team knows about claimed files
+        self.claim_changed = []  # claimed files a teammate just changed
         self.briefing_text, self.briefed, self.briefed_prompts = "", [], []
 
     async def start_session(self, agent, doing=""):
@@ -69,7 +70,8 @@ class FakeApi:
         if self.claim_failures:
             raise self.claim_failures.pop(0)
         self.claims.append((session_id, targets, task))
-        return ClaimReply(granted=True, targets=targets, task=task, took_task=True, context=self.claim_context)
+        return ClaimReply(granted=True, targets=targets, task=task, took_task=True, context=self.claim_context,
+                          changed=self.claim_changed)
 
     async def briefing(self, session_id, prompt=None):
         self.briefed.append(session_id)
@@ -298,6 +300,30 @@ async def test_claiming_while_offline_says_so():
     await r.start()
     assert "offline" in await r.claim(["a.py"], 1)
     assert r.offline
+
+
+async def test_a_claim_on_a_file_a_teammate_just_changed_waits_for_it_and_says_to_read_it_again(tmp_path):
+    api = FakeApi()
+    api.claim_changed = [RecentChange(path="a.py", name="Sam", version=4, at=datetime.now(timezone.utc))]
+    r = relay(api, folder=tmp_path)
+    await r.start()
+    config.save(tmp_path, "sync.json", {"seen": 3})
+    slept = []
+
+    async def arrives_on_the_second_look(seconds):
+        slept.append(seconds)
+        if len(slept) == 2:
+            config.save(tmp_path, "sync.json", {"seen": 4})
+    r.sleep = arrives_on_the_second_look
+    reply = await r.claim(["a.py"], 1)
+    assert reply.startswith("Sam changed a.py (just now). If you read it before that, read it again before you edit."
+                            "\n\nClaimed for #1: a.py.")
+    assert len(slept) == 2
+
+    config.save(tmp_path, "sync.json", {"seen": 3})  # `relay up` isn't running: it never comes
+    r.sleep = no_wait
+    late = await r.claim(["a.py"], 1)
+    assert "hasn't reached this computer yet" in late and "`relay up`" in late and "Claimed for #1: a.py." in late
 
 
 async def test_a_claim_shows_what_the_team_knows_about_the_files():

@@ -399,6 +399,16 @@ class Holder(Message):
     task: int | None = None  # the task they claimed it for
 
 
+class RecentChange(Message):
+    """A teammate's newest change to a file you just claimed: a copy you read before it is old."""
+
+    path: str
+    name: str
+    version: int
+    at: datetime
+    deleted: bool = False
+
+
 class ClaimReply(Message):
     granted: bool
     targets: list[str]  # granted: everything asked for, now yours. Refused: empty
@@ -406,6 +416,7 @@ class ClaimReply(Message):
     task: int | None = None  # the task they were claimed for
     took_task: bool = False  # claiming took the task for you (it was open, and yours)
     context: str = ""  # granted: what the team knows about these files (empty if nothing new)
+    changed: list[RecentChange] = []  # granted: claimed files a teammate changed last, minutes ago
 
 
 class ReleaseRequest(Message):
