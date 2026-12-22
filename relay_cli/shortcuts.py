@@ -3,8 +3,8 @@
 `relay shortcut on` (the installer runs it) adds:
 - a **Relay** shortcut: Start menu and desktop on Windows, ~/Applications on a Mac, the app menu on Linux.
   It starts Relay quietly (if it isn't running) and opens its page.
-- the **relay://** link, so a Start Relay button on a web page can start it, like Zoom's "Open Zoom".
-  The browser asks first. The link's text is never used: it can only start Relay, nothing else.
+- the **relay://** link, so the website's Start Relay and Sign in buttons can start it, like Zoom's
+  "Open Zoom". The browser asks first. A link can only start Relay and open Relay's own page (page_for).
 """
 
 from __future__ import annotations
@@ -25,8 +25,39 @@ def shortcut_command() -> list[str]:
     return [python(), "-m", "relay_cli.main", "app", "--background", "--open"]
 
 
+def page_for(link: str) -> str | None:
+    """Which page of Relay a relay:// link opens once Relay runs: "" for none, None if it isn't a relay link.
+
+    relay://start   Start Relay: just start it (the website then signs in, or shows Relay is on).
+    relay://signin?server=<website>   Sign in: start Relay, then open /start?signin=1 there, which checks
+                    this computer uses that server before going to Google. The server is only passed on for
+                    that check (/start shows a mismatch, it never acts on it), and only as a plain web address.
+    Anything else in the link is ignored.
+    """
+    from urllib.parse import parse_qs, quote, urlsplit
+
+    if not link.lower().startswith(f"{SCHEME}:"):
+        return None
+    try:
+        parts = urlsplit(link[:2000])
+    except ValueError:
+        return ""
+    action = (parts.netloc or parts.path.strip("/")).lower()
+    if action != "signin":
+        return ""
+    page = "/start?signin=1"
+    server = (parse_qs(parts.query).get("server") or [""])[0][:300]
+    try:
+        address = urlsplit(server)
+        if address.scheme in ("http", "https") and address.hostname:
+            page += "&server=" + quote(f"{address.scheme}://{address.netloc}", safe="")
+    except ValueError:
+        pass
+    return page
+
+
 def link_command() -> list[str]:
-    """What relay:// runs. The page that was clicked brings itself back, so no new tab is opened."""
+    """What relay:// runs; the link itself is added after, and page_for reads it."""
     return [python(), "-m", "relay_cli.main", "app", "--background"]
 
 

@@ -541,12 +541,17 @@ def open_app(no_browser: bool = typer.Option(False, "--no-browser", help="Print 
     """Open Relay in your browser: make, join and sync projects without the terminal."""
     from relay_cli import background as quiet
 
+    page = "/start"
     if link is not None:
-        # Started from a relay:// link (a Start Relay button). Its text is never used: it only starts Relay.
-        if not link.lower().startswith("relay:"):
+        # Started from a relay:// link: the website's Start Relay or Sign in button. It can only start Relay
+        # and open Relay's own page; see shortcuts.page_for.
+        from relay_cli import shortcuts
+
+        page = shortcuts.page_for(link)
+        if page is None:
             typer.echo("Unexpected argument. Run:  relay app", err=True)
             raise typer.Exit(2)
-        background, open_page = True, False  # the page that was clicked brings itself back
+        background, open_page = True, page != ""
 
     if stop and background:
         typer.echo("Choose one:  relay app --stop  or  relay app --background", err=True)
@@ -567,7 +572,7 @@ def open_app(no_browser: bool = typer.Option(False, "--no-browser", help="Print 
         if open_page:
             import webbrowser
 
-            webbrowser.open(quiet.LOCAL + "/start")
+            webbrowser.open(quiet.LOCAL + page)
         return
     from relay_cli import local_app  # here, not at the top: local_app imports this file
 
