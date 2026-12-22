@@ -203,6 +203,7 @@ class Folders:
     def __init__(self, alert=None) -> None:
         self.syncing: dict[str, Syncing] = {}
         self.alert = alert  # alert(project_id, title, text): a pop-up on the screen
+        self.paused = False  # Pause in the page: nothing syncs until Resume (saves power)
 
     def get(self, project_id: str) -> Syncing:
         folder = Path(_find(project_id)["folder"])
@@ -212,6 +213,8 @@ class Folders:
         return current
 
     def start(self, project_id: str) -> None:
+        if self.paused:
+            return
         s = self.get(project_id)
         if s.running:
             return
@@ -675,6 +678,9 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
 
     async def watch_account() -> None:
         while True:
+            if folders.paused:  # paused: no checks either, so Relay stays quiet
+                await asyncio.sleep(check_every)
+                continue
             for check in (check_account, check_restores):
                 try:
                     await check()
@@ -691,6 +697,8 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
                 pass  # shown under Server on the page; folders still start and wait for it
         for entry in known_projects():
             folders.start(entry["project_id"])
+
+    folders.paused = _paused_file().exists()  # still paused after a restart, until Resume
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -856,6 +864,7 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         me = known["me"] if account else None
         return {
             "server": await server.describe(),
+            "paused": folders.paused,
             "default_location": str(Path.home()),  # each project is its own folder here
             "agent_choices": [{"key": a.key, "name": a.name, "file": a.file}
                               for a in (connect.AGENTS[key] for key in connect.OFFERED)],
@@ -1047,8 +1056,34 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         }])
         return {"waiting": True, "request_id": str(answer.request_id)}
 
+    # --- Pause, Resume, Quit: the buttons at the top of the page ---
+
+    @app.post("/api/pause")
+    async def pause():
+        """Stop all syncing (waiting changes are sent first) and the background checks, until Resume."""
+        folders.paused = True
+        _paused_file().touch()
+        await folders.stop_all()
+        return {"paused": True}
+
+    @app.post("/api/resume")
+    async def resume():
+        folders.paused = False
+        _paused_file().unlink(missing_ok=True)
+        for entry in known_projects():
+            folders.start(entry["project_id"])
+        return {"paused": False}
+
+    @app.post("/api/quit")
+    async def quit_from_page():
+        """Quit Relay: syncing stops (waiting changes are sent first) and the program ends."""
+        app.state.quit()
+        return {"ok": True}
+
     @app.post("/api/projects/{project_id}/start")
     async def start(project_id: str):
+        if folders.paused:
+            raise Problem("Relay is paused. Click Resume syncing at the top first.")
         folders.start(project_id)
         return {"ok": True}
 
@@ -1300,6 +1335,14 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
 
 def _update_join(request_id: str, **changes) -> None:
     _save_joins([{**j, **changes} if j["request_id"] == request_id else j for j in waiting_joins()])
+
+
+
+def _paused_file() -> Path:
+    """Saved while Relay is paused, so it stays paused after a restart."""
+    folder = relay_home() / ".relay"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / "paused"
 
 
 # --- The Sign in link's checks (see /start) ---

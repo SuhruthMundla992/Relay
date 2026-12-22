@@ -7,6 +7,7 @@ and prints the result in plain words.
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import time
 from pathlib import Path
 from uuid import UUID
@@ -534,9 +535,18 @@ def open_app(no_browser: bool = typer.Option(False, "--no-browser", help="Print 
              background: bool = typer.Option(False, "--background",
                                              help="Run quietly, with no window to keep open (what the installer does)."),
              stop: bool = typer.Option(False, "--stop", help="Stop the Relay running on this computer."),
-             hidden: bool = typer.Option(False, "--hidden", hidden=True)) -> None:  # set by --background
+             hidden: bool = typer.Option(False, "--hidden", hidden=True),  # set by --background
+             open_page: bool = typer.Option(False, "--open", help="With --background: then open Relay's page."),
+             link: str = typer.Argument(None, hidden=True)) -> None:  # a relay:// link (see shortcuts.py)
     """Open Relay in your browser: make, join and sync projects without the terminal."""
     from relay_cli import background as quiet
+
+    if link is not None:
+        # Started from a relay:// link (a Start Relay button). Its text is never used: it only starts Relay.
+        if not link.lower().startswith("relay:"):
+            typer.echo("Unexpected argument. Run:  relay app", err=True)
+            raise typer.Exit(2)
+        background, open_page = True, False  # the page that was clicked brings itself back
 
     if stop and background:
         typer.echo("Choose one:  relay app --stop  or  relay app --background", err=True)
@@ -554,10 +564,34 @@ def open_app(no_browser: bool = typer.Option(False, "--no-browser", help="Print 
             raise typer.Exit(1)
         typer.echo("Relay is running." if result == "running"
                    else "Relay is running in the background. Stop it with:  relay app --stop")
+        if open_page:
+            import webbrowser
+
+            webbrowser.open(quiet.LOCAL + "/start")
         return
     from relay_cli import local_app  # here, not at the top: local_app imports this file
 
     local_app.run(open_browser=not no_browser, hidden=hidden)
+
+
+@app.command("shortcut")
+def shortcut(choice: str = typer.Argument(..., help="on, off, or status")) -> None:
+    """A Relay shortcut (Start menu and desktop, Applications, or app menu) and Start Relay buttons (relay://)."""
+    from relay_cli import shortcuts
+
+    choice = choice.lower()
+    if choice not in ("on", "off", "status"):
+        typer.echo("Use:  relay shortcut on   (or off, or status)", err=True)
+        raise typer.Exit(2)
+    if choice != "status":
+        try:
+            shortcuts.shortcuts(choice == "on")
+        except (OSError, subprocess.SubprocessError) as e:
+            typer.echo(f"Couldn't change it: {e}", err=True)
+            raise typer.Exit(1) from None
+    on = shortcuts.shortcuts_present()
+    typer.echo("Open Relay from its shortcut, or a Start Relay button." if on
+               else "No Relay shortcut. Start Relay with:  relay app")
 
 
 @app.command("autostart")

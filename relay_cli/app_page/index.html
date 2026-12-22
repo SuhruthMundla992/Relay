@@ -206,6 +206,20 @@
   body:not([data-view="welcome"]) > .welcome, body:not([data-view="loading"]) > .loading { display: none; }
   .loading { min-height: 100vh; display: grid; place-content: center; color: var(--muted); }
 
+  /* Pause, Resume, Quit: always in sight at the top */
+  .power { display: flex; gap: 8px; margin-left: 12px; }
+  .power button, .quit-small { display: inline-flex; align-items: center; gap: 7px; border-radius: 18px; padding: 7px 14px; font-weight: 600; font-size: 13px; white-space: nowrap; }
+  .pausebtn { border: 1.5px solid var(--warn); background: #fff8ec; color: var(--warn); }
+  .pausebtn.paused { border-color: var(--ok); background: #e6f4ea; color: var(--ok); }
+  .quitbtn, .quit-small { border: 1.5px solid var(--bad); background: #fdecea; color: var(--bad); }
+  .power button:hover, .quit-small:hover { filter: brightness(.95); }
+  .power svg, .quit-small svg { width: 14px; height: 14px; }
+  .quit-small { margin-left: auto; font-size: 13px; }
+  .pausedbar { display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap; background: #fff4e0; color: #7a4a00; border-bottom: 1px solid #f3dfb8; padding: 10px 24px; font-weight: 500; position: sticky; top: 57px; z-index: 4; }
+  .pausedbar button { border: 0; border-radius: 16px; background: var(--ok); color: #fff; padding: 6px 14px; font-weight: 600; }
+  .pausedbar[hidden] { display: none; }  /* its display rule would otherwise win */
+  @media (max-width: 640px) { .power button span { display: none; } }  /* words until phone size */
+
   /* The welcome screen */
   .welcome { min-height: 100vh; display: flex; flex-direction: column; }
   .welcome .top { display: flex; align-items: center; gap: 12px; padding: 20px 32px; font-size: 20px; font-weight: 500; }
@@ -281,6 +295,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11l-3-3M20 17H9l3 3"/></svg>
     </div>
     Relay
+    <button class="quit-small" id="quitWelcome" title="Stop syncing and close Relay"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 3v9"/><path d="M6.3 7.5a8 8 0 1 0 11.4 0"/></svg>Quit Relay</button>
   </div>
   <div class="hero">
     <div>
@@ -317,8 +332,13 @@
   <h1>Relay</h1>
   <div class="search"><input id="search" type="search" placeholder="Search your projects" aria-label="Search your projects"></div>
   <button class="server" id="server" title="The Relay server this computer uses"></button>
+  <div class="power">
+    <button class="pausebtn" id="pauseBtn" title="Stop syncing to save power, until you resume"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg><span id="pauseText">Pause syncing</span></button>
+    <button class="quitbtn" id="quitBtn" title="Stop syncing and close Relay"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 3v9"/><path d="M6.3 7.5a8 8 0 1 0 11.4 0"/></svg><span>Quit Relay</span></button>
+  </div>
   <div class="account" id="account"></div>
 </header>
+<div class="pausedbar" id="pausedBar" hidden>Relay is paused. Nothing syncs, and your teammates' changes wait, until you resume. <button id="resumeBtn">Resume syncing</button></div>
 
 <main id="main">
   <section class="band">
@@ -560,8 +580,18 @@ function status(p) {
 const folderIcon = (color) => `<svg viewBox="0 0 24 24" fill="${color}"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`;
 
 // --- Drawing ---
+const PAUSE_ICON = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>`;
+const PLAY_ICON = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"/></svg>`;
+function renderPower() {
+  $("pauseBtn").querySelector("svg").outerHTML = state.paused ? PLAY_ICON : PAUSE_ICON;
+  $("pauseBtn").classList.toggle("paused", state.paused);
+  $("pauseText").textContent = state.paused ? "Resume syncing" : "Pause syncing";
+  $("pausedBar").hidden = !state.paused;
+}
+
 function render() {
   renderView();
+  renderPower();
   renderServer();
   renderAccount();
   renderWaiting();
@@ -843,11 +873,53 @@ function mainHtml(p) {
 }
 
 async function refresh() {
+  if (relayOff) return;
   try { state = await call("/api/state"); render(); }
   catch (e) {
+    if (e instanceof TypeError) { showOff(); return; }  // no answer at all: Relay was quit or stopped
     if (document.body.dataset.view === "loading") $("loading").textContent = "Relay isn't running. Start it again with: relay app";
     else if (!$("main").hidden) toast(e.message);
   }
+}
+
+// --- Pause, Resume, Quit, and the page shown while Relay is off ---
+let relayOff = false;
+async function setPaused(paused) {
+  $("pauseBtn").disabled = $("resumeBtn").disabled = true;
+  try {
+    await call(paused ? "/api/pause" : "/api/resume", {});
+    toast(paused ? "Paused. Nothing syncs until you resume." : "Syncing again.");
+    await refresh();
+  } catch (e) { toast(e.message); }
+  $("pauseBtn").disabled = $("resumeBtn").disabled = false;
+}
+$("pauseBtn").addEventListener("click", () => setPaused(!state.paused));
+$("resumeBtn").addEventListener("click", () => setPaused(false));
+
+async function quitRelay() {
+  if (!confirm("Quit Relay? Syncing stops until you start Relay again. Changes waiting to send are sent first.")) return;
+  try { await call("/api/quit", {}); } catch (e) { if (!(e instanceof TypeError)) { toast(e.message); return; } }
+  showOff();
+}
+$("quitBtn").addEventListener("click", quitRelay);
+$("quitWelcome").addEventListener("click", quitRelay);
+
+async function goWhenClosed(url) {
+  // Wait (up to 15 s) until Relay has really closed, so the landing page doesn't still find it running.
+  for (let i = 0; i < 30; i++) {
+    try { await fetch("/hello", { cache: "no-store" }); } catch (e) { break; }
+    await new Promise((done) => setTimeout(done, 500));
+  }
+  location.href = url;
+}
+
+function showOff() {
+  // Relay was quit or stopped: go to the website's landing page, where Start Relay is, next to the steps.
+  if (relayOff) return;
+  relayOff = true;
+  const server = state && state.server && state.server.url;
+  if (server) goWhenClosed(server.replace(/\/$/, "") + "/");
+  else $("loading").textContent = "Relay is off. Open Relay from the Start menu or Applications, or run: relay app";
 }
 
 // --- Working now: the agents in the open project, asked from the server only while its panel is open ---
@@ -1623,7 +1695,7 @@ async function followWebsite() {
   if (!fromWebsite || signIn.going) return;
   if (state.account) { fromWebsite = false; enter(); }
   else if (state.google === true) { fromWebsite = false; signIn($("startBtn")); }
-  else if (state.google === false) fromWebsite = false;  // nobody to sign in to: the welcome screen says so
+  else if (state.google === false) { fromWebsite = false; enter(); }  // nobody to sign in to: straight in
 }
 if (params.toString()) history.replaceState(null, "", location.pathname);
 if (!TOKEN) lock(); else { refresh().then(followWebsite); setInterval(() => refresh().then(followWebsite), 1500); setInterval(refreshProject, TEAM_EVERY); }

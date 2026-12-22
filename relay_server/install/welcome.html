@@ -33,6 +33,10 @@
   .line { display: flex; align-items: center; gap: 10px; }
   .line code { flex: 1; min-width: 0; white-space: nowrap; overflow-x: auto; }
   .line code::before { content: "> "; color: #7ee2a8; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .startbtn { display: inline-flex; align-items: center; gap: 8px; height: 50px; box-sizing: border-box; background: var(--ok); color: #fff; text-decoration: none; border-radius: 8px; padding: 0 22px; font-size: 16px; font-weight: 600; }
+  .startbtn:hover { filter: brightness(1.08); }
+  .start.off { opacity: .45; cursor: not-allowed; filter: grayscale(.6); }
   .copy { border: 1px solid #4a5058; background: none; color: #e6e8eb; border-radius: 6px; padding: 3px 10px; font: 12px "Segoe UI", system-ui, sans-serif; }
 
   /* The Sign in button: a plain link, so the browser always lets it through */
@@ -93,13 +97,17 @@
           <div class="comment"># 1. Install Relay. It starts now, and whenever you log in.</div>
           <div class="line" data-os="win"><code id="win">irm __SERVER__/install.ps1 | iex</code><button class="copy" data-copy="win">Copy</button></div>
           <div class="line" data-os="nix" hidden><code id="nix">curl -fsSL __SERVER__/install.sh | sh</code><button class="copy" data-copy="nix">Copy</button></div>
-          <div class="comment"># 2. Come back here and sign in.</div>
+          <div class="comment"># 2. Then click Start Relay below, and Sign in.</div>
         </div>
       </div>
 
-      <a class="start" id="signIn" href="#"><span class="g" aria-hidden="true"><svg viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.6c-.5 2.9-2.2 5.4-4.7 7.1l7.6 5.9c4.4-4.1 7-10.1 7-17.5z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C.9 16.6 0 20.2 0 24s.9 7.4 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg></span><span id="signInText">Sign in with Google</span></a>
+      <div class="buttons">
+      <a class="startbtn" id="startRelay" href="relay://start"><span aria-hidden="true">&#9654;</span> Start Relay</a>
+      <a class="start off" id="signIn" href="#" aria-disabled="true"><span class="g" aria-hidden="true"><svg viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.6c-.5 2.9-2.2 5.4-4.7 7.1l7.6 5.9c4.4-4.1 7-10.1 7-17.5z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C.9 16.6 0 20.2 0 24s.9 7.4 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg></span><span id="signInText">Sign in with Google</span></a>
+      </div>
       <p class="start-note" id="note" role="status"></p>
-      <p class="help">If the browser says it can't connect, Relay isn't running: run <code>relay app</code> in a terminal, then click Sign in again.
+      <p class="help">Start Relay asks your browser to open Relay (allow it). If the browser says it can't connect after you
+         sign in, Relay is off: click <b>Start Relay</b> again, or open <b>Relay</b> from the Start menu or Applications.
          Read the install scripts first if you like: <a href="__SERVER__/install.ps1">Windows</a>, <a href="__SERVER__/install.sh">Mac and Linux</a>.</p>
     </div>
     <div class="sample" aria-hidden="true">
@@ -133,6 +141,40 @@ const $ = (id) => document.getElementById(id);
 // then opens its own page and Google sign-in. Browsers let a click through, unlike a page's background request.
 $("signIn").href = LOCAL + "/start?signin=1&server=" + encodeURIComponent(SERVER);
 
+// Sign in stays off until Relay is on: found by the quiet check, or a few seconds after Start Relay is
+// clicked (many browsers block the quiet check, so it alone can't be what turns Sign in on).
+function signInOn(on) {
+  $("signIn").classList.toggle("off", !on);
+  $("signIn").setAttribute("aria-disabled", String(!on));
+}
+$("signIn").addEventListener("click", async (e) => {
+  if ($("signIn").classList.contains("off")) {
+    e.preventDefault();
+    note("warn", "Start Relay first: click the green Start Relay button.");
+    return;
+  }
+  if (found) return;  // Relay answered just now: go
+  // Not seen yet: look once more before leaving, so an off Relay gets a clear message, not a blank
+  // "can't connect" page. Some browsers block this look even when Relay runs, so "Sign in anyway" stays.
+  e.preventDefault();
+  if (await relayAnswers()) { location.href = $("signIn").href; return; }
+  note("warn", "Relay is off. Open <b>Relay</b> from the Start menu or Applications (or click Start Relay), " +
+       "then click Sign in again. <a href=\"" + $("signIn").href + "\" id=\"anyway\">Relay is on? Sign in anyway</a>");
+});
+
+async function relayAnswers() {
+  try {
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 2500);
+    const hello = await (await fetch(LOCAL + "/hello", { cache: "no-store", signal: stop.signal })).json();
+    return Boolean(hello && hello.app === "relay");
+  } catch (e) { return false; }
+}
+$("startRelay").addEventListener("click", () => {
+  note("", "Starting Relay… If the browser asks, choose Open Relay.");
+  setTimeout(() => { signInOn(true); if (!found) note("", "Relay should be on now. Click Sign in."); }, 4000);
+});
+
 function note(kind, html) {
   $("note").className = "start-note " + kind;
   $("note").innerHTML = html;
@@ -146,7 +188,11 @@ async function check() {
     const reply = await fetch(LOCAL + "/hello", { cache: "no-store" });
     hello = await reply.json();
   } catch (e) {
-    note("", "Run the command above first. When it says Relay is running, click Sign in.");
+    if (found) signInOn(false);  // it was on and now it's gone (quit)
+    found = false;
+    $("signInText").textContent = "Sign in with Google";
+    if (!$("signIn").classList.contains("off")) return;  // Start Relay was clicked: leave Sign in on
+    note("", "Installed already? Click Start Relay. If not, run the command above first.");
     return;
   }
   if (!hello || hello.app !== "relay") return;
@@ -156,12 +202,13 @@ async function check() {
     return;
   }
   note("ok", "Relay is running on this computer.");
+  signInOn(true);
   $("signInText").textContent = hello.signed_in ? "Open Relay" : "Sign in with Google";
 }
 
 function pick(os) {
   for (const tab of document.querySelectorAll(".tab")) tab.setAttribute("aria-selected", String(tab.dataset.os === os));
-  for (const line of document.querySelectorAll(".line")) line.hidden = line.dataset.os !== os;
+  for (const line of document.querySelectorAll(".line[data-os]")) line.hidden = line.dataset.os !== os;
 }
 for (const tab of document.querySelectorAll(".tab")) tab.addEventListener("click", () => pick(tab.dataset.os));
 pick(/Win/i.test(navigator.platform || navigator.userAgent) ? "win" : "nix");
@@ -178,7 +225,7 @@ for (const button of document.querySelectorAll("button[data-copy]")) {
   });
 }
 check();
-setInterval(() => { if (!found) check(); }, 4000);
+setInterval(check, 4000);  // keeps up as Relay starts and quits
 window.addEventListener("focus", check);  // back from the terminal: look again
 </script>
 </body>

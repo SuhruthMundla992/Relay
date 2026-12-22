@@ -24,8 +24,9 @@ echo ""
 same_server=yes
 relay use-server "$server" || same_server=no
 
-# Run Relay now, quietly, and whenever you log in: no window to keep open.
+# Run Relay now, quietly, and whenever you log in: no window to keep open. And a shortcut to start it.
 relay autostart on >/dev/null 2>&1 || true
+relay shortcut on >/dev/null 2>&1 || true  # a Relay shortcut, and Start Relay buttons
 started=yes
 relay app --background || started=no
 

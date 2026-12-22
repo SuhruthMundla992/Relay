@@ -3,6 +3,7 @@
 The page's buttons are pressed by sending what the page sends. The real-server cases run with: pytest --db
 """
 
+import asyncio
 import socket
 import sys
 import time
@@ -957,3 +958,110 @@ def test_relay_app_prefers_the_port_the_website_looks_at():
 def test_the_page_follows_the_websites_sign_in():
     page = local_app.PAGE.read_text(encoding="utf-8")
     assert 'params.get("go") === "signin"' in page and "followWebsite" in page
+    # A server without sign-in goes straight in too: no second welcome page with Open Relay (Dec 22 bug).
+    assert 'else if (state.google === false) { fromWebsite = false; enter(); }' in page
+
+
+# --- Pause, Resume, Quit (the buttons at the top of the page) ---
+
+def test_pause_stops_syncing_and_resume_starts_it_again(server_url, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    with client() as c:
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path / "a")}).json()
+        assert c.get("/api/state").json()["projects"][0]["syncing"]
+        assert c.post("/api/pause", json={}).json() == {"paused": True}
+        state = c.get("/api/state").json()
+        assert state["paused"] and not state["projects"][0]["syncing"]
+        # While paused, nothing starts: not a project's own Start button...
+        refused = c.post(f"/api/projects/{made['id']}/start", json={})
+        assert refused.status_code == 400 and "paused" in refused.json()["error"]
+        assert not c.get("/api/state").json()["projects"][0]["syncing"]
+        assert c.post("/api/pause", json={}).json() == {"paused": True}  # twice is fine
+        assert c.post("/api/resume", json={}).json() == {"paused": False}
+        state = c.get("/api/state").json()
+        assert not state["paused"] and state["projects"][0]["syncing"]
+        assert c.post("/api/resume", json={}).json() == {"paused": False}  # twice is fine
+
+
+def _arrives(path, seconds=20):
+    for _ in range(int(seconds * 4)):
+        if path.exists():
+            return path.read_text()
+        time.sleep(0.25)
+    return None
+
+
+def test_changes_around_a_pause_are_never_lost(server_url, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("RELAY_SERVER", server_url)
+    with client() as c:
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Alex", "location": str(tmp_path / "a")}).json()
+        folder = Path(made["folder"])
+        time.sleep(1)
+        (folder / "seen.txt").write_text("noticed before the pause")
+        time.sleep(2)  # Relay has noticed it: pausing sends it first
+        (folder / "late.txt").write_text("written the same moment as Pause")
+        assert c.post("/api/pause", json={}).status_code == 200
+        (folder / "paused.txt").write_text("written while paused")
+        time.sleep(1)
+        monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home2"))
+        with client() as other:  # a teammate's computer
+            joined = other.post("/api/join", json={"code": made["code"], "your_name": "Sam",
+                                                   "location": str(tmp_path / "b")}).json()
+            theirs = Path(joined["folder"])
+            assert _arrives(theirs / "seen.txt") == "noticed before the pause"
+            assert not (theirs / "paused.txt").exists()  # paused means paused
+            monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home"))
+            assert c.post("/api/resume", json={}).status_code == 200
+            # Resume looks over the folder, so nothing written around or during the pause is lost.
+            assert _arrives(theirs / "late.txt") == "written the same moment as Pause"
+            assert _arrives(theirs / "paused.txt") == "written while paused"
+
+
+def test_paused_stays_paused_after_a_restart():
+    with client() as c:
+        c.post("/api/pause", json={})
+    started = []
+    with client() as c:  # Relay starting again (at log-in, say)
+        assert c.get("/api/state").json()["paused"]
+        c.app.state.folders.start = started.append  # nothing should even try
+        assert c.post("/api/resume", json={}).status_code == 200
+    with client() as c:
+        assert not c.get("/api/state").json()["paused"]
+
+
+def test_pause_resume_and_quit_need_the_pages_secret():
+    app = local_app.create_app(TOKEN, None, never_starts_a_server(), alert=lambda *p: None, check_every=None)
+    quits = []
+    app.state.quit = lambda: quits.append(1)
+    stranger = TestClient(app)
+    for path in ("/api/pause", "/api/resume", "/api/quit"):
+        assert stranger.post(path, json={}).status_code == 403, path
+    assert quits == [] and not app.state.folders.paused
+    assert TestClient(app, headers={"X-Relay-Token": TOKEN}).post("/api/quit", json={}).json() == {"ok": True}
+    assert quits == [1]
+
+
+def test_paused_folders_never_start():
+    folders = local_app.Folders()
+    folders.paused = True
+    folders.start("not-even-a-known-project")  # doesn't look it up, doesn't start
+    assert folders.syncing == {}
+
+
+async def test_paused_relay_skips_the_background_checks(monkeypatch):
+    app = local_app.create_app(TOKEN, None, never_starts_a_server(), alert=lambda *p: None, check_every=0.01)
+    app.state.folders.paused = True
+    asked = []
+    monkeypatch.setattr(local_app, "known_projects", lambda: asked.append(1) or [])
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0.15)
+    assert len(asked) <= 1  # at most open_relay's one look; never the repeated checks
+
+
+def test_the_page_has_pause_quit_and_start_buttons():
+    page = local_app.PAGE.read_text(encoding="utf-8")
+    for needed in ('id="pauseBtn"', 'id="quitBtn"', 'id="quitWelcome"', 'id="pausedBar"', 'id="resumeBtn"',
+                   '"/api/pause"', '"/api/resume"', '"/api/quit"', "state.server.url"):
+        assert needed in page, needed
+    assert 'id="off"' not in page  # no separate "off" page: Quit goes to the website, where Start Relay is
+    assert ".pausedbar[hidden] { display: none; }" in page  # hidden until needed (Dec 22 bug)
