@@ -1,4 +1,4 @@
-"""Tests for relay_server/projects.py. See plan/tests/test_projects.md.
+"""Tests for relay_server/projects.py. See planning/plan/tests/test_projects.md.
 
 The database tests run with: pytest --db
 """

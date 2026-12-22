@@ -1,4 +1,4 @@
-"""Agent sessions and the board. See plan/relay_server/sessions.md.
+"""Agent sessions and the board. See planning/plan/relay_server/sessions.md.
 
 A session is one agent launch. relay mcp starts it when the agent starts,
 sends a heartbeat every HEARTBEAT_EVERY seconds, and ends it when the agent

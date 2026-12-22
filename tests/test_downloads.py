@@ -1,5 +1,5 @@
 """Tests for relay_server/downloads.py and the hosting settings: the Get Relay page, the install scripts and
-the package. See plan/tests/test_downloads.md. No database needed: these routes never touch it."""
+the package. See planning/plan/tests/test_downloads.md. No database needed: these routes never touch it."""
 
 import httpx
 import pytest

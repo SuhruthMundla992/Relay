@@ -1,4 +1,4 @@
-"""Tests for relay_cli/env_share.py. See plan/tests/test_env_share.md."""
+"""Tests for relay_cli/env_share.py. See planning/plan/tests/test_env_share.md."""
 
 from relay_cli.env_share import add_missing, blank_env, build_share
 

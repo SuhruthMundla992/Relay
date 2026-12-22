@@ -1,4 +1,4 @@
-"""File history, snapshots and restores, on the laptop. See plan/relay_cli/history.md.
+"""File history, snapshots and restores, on the laptop. See planning/plan/relay_cli/history.md.
 
 The server does the work (relay_server/history.py). This file is what `relay mcp`'s
 file_history and restore tools and the terminal commands (relay history, relay copy,

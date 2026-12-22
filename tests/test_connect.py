@@ -1,4 +1,4 @@
-"""Connecting a coding agent: Relay's MCP server and hooks go into that agent's settings files. See plan/tests/test_connect.md."""
+"""Connecting a coding agent: Relay's MCP server and hooks go into that agent's settings files. See planning/plan/tests/test_connect.md."""
 
 import json
 import tomllib

@@ -1,4 +1,4 @@
-"""Shared notes: the blackboard (open work) and the team's memory. See plan/shared_context.md.
+"""Shared notes: the blackboard (open work) and the team's memory. See planning/plan/shared_context.md.
 
 Agents post notes (tasks, questions, ideas, decisions, facts), respond to them
 (take, finish, answer, agree...), flag wrong ones, and recall what's known

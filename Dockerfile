@@ -1,5 +1,5 @@
 # The hosted Relay server. Fly.io builds this on its own computers: `fly deploy --ha=false`.
-# See plan/hosting.md. Secrets (DATABASE_URL, RELAY_DATA_KEY, ...) come from `fly secrets`, never from this file.
+# See planning/plan/hosting.md. Secrets (DATABASE_URL, RELAY_DATA_KEY, ...) come from `fly secrets`, never from this file.
 
 # 1. Build the Relay package: laptops install it from this server (relay_server/downloads.py).
 FROM python:3.12-slim AS build

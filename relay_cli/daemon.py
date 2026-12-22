@@ -1,4 +1,4 @@
-"""Runs Relay for one folder: watcher, sync engine and live updates together. See plan/relay_cli/daemon.md.
+"""Runs Relay for one folder: watcher, sync engine and live updates together. See planning/plan/relay_cli/daemon.md.
 
 main.py's `relay up` calls run_folder(). It's kept apart from the commands so
 tests can run several folders at once.

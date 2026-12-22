@@ -1,4 +1,4 @@
-"""Tests for relay_server/conflicts.py, against real Postgres. See plan/tests/test_conflicts.md.
+"""Tests for relay_server/conflicts.py, against real Postgres. See planning/plan/tests/test_conflicts.md.
 
 Run with: pytest --db
 """

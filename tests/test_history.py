@@ -1,4 +1,4 @@
-"""Tests for relay_server/history.py: file history, snapshots and restores. See plan/tests/test_history.md.
+"""Tests for relay_server/history.py: file history, snapshots and restores. See planning/plan/tests/test_history.md.
 
 The database tests run with: pytest --db
 """

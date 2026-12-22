@@ -1,5 +1,5 @@
 """The database's safety rules (migration 012) and the server's refusal to log in as an admin.
-See plan/tests/test_security.md.
+See planning/plan/tests/test_security.md.
 
 The database tests run with: pytest --db
 """

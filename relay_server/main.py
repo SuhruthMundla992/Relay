@@ -1,4 +1,4 @@
-"""Starts the server and plugs every part into it. See plan/relay_server/main.md.
+"""Starts the server and plugs every part into it. See planning/plan/relay_server/main.md.
 
 Wiring only: no decisions about projects or files belong here.
 

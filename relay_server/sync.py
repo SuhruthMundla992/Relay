@@ -1,4 +1,4 @@
-"""Publish and pull: ordered three-way merging into the main version. See plan/relay_server/sync.md.
+"""Publish and pull: ordered three-way merging into the main version. See planning/plan/relay_server/sync.md.
 
 One writer per project: every publish runs in one transaction that starts with
 `SELECT ... FOR UPDATE` on the project's row. A second publish to the same

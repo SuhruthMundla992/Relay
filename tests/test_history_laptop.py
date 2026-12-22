@@ -1,6 +1,6 @@
 """Tests for file history and restores on the laptop: relay_cli/history.py, the relay mcp tools
 file_history and restore, the api_client methods, and the relay history / copy / restore
-commands. See plan/tests/test_history_laptop.md.
+commands. See planning/plan/tests/test_history_laptop.md.
 
 The real-server cases run with: pytest --db
 """

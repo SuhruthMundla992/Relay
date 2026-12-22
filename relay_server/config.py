@@ -1,4 +1,4 @@
-"""Server settings from environment variables. See plan/relay_server/config.md."""
+"""Server settings from environment variables. See planning/plan/relay_server/config.md."""
 
 import re
 from pathlib import Path

@@ -1,4 +1,4 @@
-"""db.py, storage.py, auth.py and sync.py against real Postgres. See plan/tests/test_database.md.
+"""db.py, storage.py, auth.py and sync.py against real Postgres. See planning/plan/tests/test_database.md.
 
 Run with: pytest --db
 """

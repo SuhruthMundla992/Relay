@@ -1,5 +1,5 @@
 """Tests for relay_cli/account.py and the sign-in commands: relay login, logout, create, join, requests,
-accept and decline. See plan/tests/test_login.md.
+accept and decline. See planning/plan/tests/test_login.md.
 
 Google and Supabase are never called: a pretend browser follows the sign-in address, and the server's
 check_sign_in maps pretend tokens to people. The database tests run with: pytest --db

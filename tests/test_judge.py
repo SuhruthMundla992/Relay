@@ -1,4 +1,4 @@
-"""Tests for judge() and valid_path() in relay_server/sync.py. No database. See plan/tests/test_judge.md."""
+"""Tests for judge() and valid_path() in relay_server/sync.py. No database. See planning/plan/tests/test_judge.md."""
 
 import pytest
 

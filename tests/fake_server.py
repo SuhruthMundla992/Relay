@@ -1,6 +1,6 @@
-"""An in-memory stand-in for the Relay server, for daemon tests. See plan/tests/fake_server.md.
+"""An in-memory stand-in for the Relay server, for daemon tests. See planning/plan/tests/fake_server.md.
 
-It follows the publish contract in plan/relay_core/schemas.md and really merges
+It follows the publish contract in planning/plan/relay_core/schemas.md and really merges
 (with relay_core/merge.py), so tests can run several laptops against it.
 The real server (relay_server/sync.py) must behave the same way.
 """

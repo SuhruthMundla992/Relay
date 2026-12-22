@@ -1,4 +1,4 @@
-"""Sharing .env on purpose: with its values, or as a blank copy. See plan/relay_cli/env_share.md.
+"""Sharing .env on purpose: with its values, or as a blank copy. See planning/plan/relay_cli/env_share.md.
 
 These helpers are pure (no disk, no network). The daemon reads the .env bytes,
 calls build_share() after the person picks an option, and sends the result.

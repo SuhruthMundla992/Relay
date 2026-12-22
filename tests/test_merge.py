@@ -1,4 +1,4 @@
-"""Tests for relay_core/merge.py. See plan/tests/test_merge.md."""
+"""Tests for relay_core/merge.py. See planning/plan/tests/test_merge.md."""
 
 import time
 

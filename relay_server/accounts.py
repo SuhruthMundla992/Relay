@@ -1,4 +1,4 @@
-"""Google sign-in (through Supabase), owned projects, and asking to join. See plan/relay_server/accounts.md.
+"""Google sign-in (through Supabase), owned projects, and asking to join. See planning/plan/relay_server/accounts.md.
 
 Signing in: the laptop does the Google sign-in with Supabase and sends us
 Supabase's access token. We ask Supabase who it belongs to (so a token we

@@ -1,4 +1,4 @@
-"""Tests for relay_cli/ws_client.py. See plan/tests/test_ws_client.md.
+"""Tests for relay_cli/ws_client.py. See planning/plan/tests/test_ws_client.md.
 
 Most cases use a tiny stand-in hub, so they need no database. The real-server
 case runs with: pytest --db

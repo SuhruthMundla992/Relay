@@ -1,4 +1,4 @@
-"""Tests for relay_server/limits.py and the sign-in limit. See plan/tests/test_limits.md. No database needed."""
+"""Tests for relay_server/limits.py and the sign-in limit. See planning/plan/tests/test_limits.md. No database needed."""
 
 import httpx
 import pytest

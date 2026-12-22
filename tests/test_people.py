@@ -1,5 +1,5 @@
 """Tests for relay_server/people.py: who is in a project, and the owner's controls.
-See plan/tests/test_people.md.
+See planning/plan/tests/test_people.md.
 
 A real server (Google sign-in on, dev mode off, acting as relay_app); Supabase is never called.
 The database tests run with: pytest --db

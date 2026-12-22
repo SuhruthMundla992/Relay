@@ -1,4 +1,4 @@
-"""Deciding a conflict, and asking what was decided. See plan/relay_server/conflicts.md.
+"""Deciding a conflict, and asking what was decided. See planning/plan/relay_server/conflicts.md.
 
 sync.py opens conflicts. While one is open, nobody can publish that file, so the
 live version can't change before someone decides. The first decision wins.

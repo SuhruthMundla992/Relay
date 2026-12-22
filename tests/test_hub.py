@@ -1,4 +1,4 @@
-"""Tests for relay_server/hub.py. See plan/tests/test_hub.md.
+"""Tests for relay_server/hub.py. See planning/plan/tests/test_hub.md.
 
 FastAPI's TestClient runs the app in its own thread, so events are sent with
 client.portal.call(...), which runs them inside the app.

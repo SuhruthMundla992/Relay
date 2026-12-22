@@ -1,5 +1,5 @@
 """Who is in a project, and the owner's controls: remove a member, revoke a laptop, leave, delete the project.
-See plan/relay_server/people.md.
+See planning/plan/relay_server/people.md.
 
 Every route is for a member of the project (their laptop's key, like every project route). What only the
 owner may do is checked here: removing someone, revoking someone else's laptop, and deleting the project.

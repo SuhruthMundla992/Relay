@@ -1,4 +1,4 @@
-"""Google sign-in, shared by the terminal (`relay login`) and the relay app page. See plan/relay_cli/account.md.
+"""Google sign-in, shared by the terminal (`relay login`) and the relay app page. See planning/plan/relay_cli/account.md.
 
 Sign-in goes through Supabase with PKCE: the browser does the Google part and comes back to this computer
 (127.0.0.1) with a one-time code. Only a sign-in started here counts: its `state` is random and used once,

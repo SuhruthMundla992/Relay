@@ -1,4 +1,4 @@
-"""Content hashing (fingerprints). See plan/relay_core/hashing.md."""
+"""Content hashing (fingerprints). See planning/plan/relay_core/hashing.md."""
 
 import hashlib
 

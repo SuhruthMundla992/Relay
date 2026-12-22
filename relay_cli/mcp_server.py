@@ -6,7 +6,7 @@ stdin/stdout. It talks to relay-server over HTTPS through api_client.py.
 The session is ours, not the model's: it starts at launch, heartbeats in the
 background, and ends when stdin closes (the agent quit). The model gets
 set_task, get_board, claim and release, the shared notes: post, respond,
-recall and flag (plan/shared_context.md), and file_history and restore (history.py).
+recall and flag (planning/plan/shared_context.md), and file_history and restore (history.py).
 
 stdout belongs to MCP: everything else goes to stderr (logging) or a pop-up.
 """

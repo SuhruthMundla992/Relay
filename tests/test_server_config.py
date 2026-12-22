@@ -1,4 +1,4 @@
-"""Tests for relay_server/config.py. See plan/tests/test_server_config.md."""
+"""Tests for relay_server/config.py. See planning/plan/tests/test_server_config.md."""
 
 import pytest
 from pydantic import ValidationError

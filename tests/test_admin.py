@@ -1,5 +1,5 @@
 """Tests for the operator's dev page: relay_server/admin.py, monitor.py, and the relay app's /admin.
-See plan/tests/test_admin.md.
+See planning/plan/tests/test_admin.md.
 
 Supabase is never called: each test swaps in its own check_sign_in. The database tests run with: pytest --db
 """

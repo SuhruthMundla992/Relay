@@ -1,4 +1,4 @@
-"""Three folders stay byte-identical through one real server. See plan/tests/test_integration.md.
+"""Three folders stay byte-identical through one real server. See planning/plan/tests/test_integration.md.
 
 This is the "done" test for syncing: the real server, three real daemons
 (watcher, sync engine, live updates), real files, and waiting on real time.

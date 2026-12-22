@@ -1,4 +1,4 @@
-"""Live updates: tells every connected laptop in a project what just happened. See plan/relay_server/hub.md.
+"""Live updates: tells every connected laptop in a project what just happened. See planning/plan/relay_server/hub.md.
 
 Each laptop keeps one WebSocket open to /ws/projects/{id}. When sync.py or
 conflicts.py commits something, they call broadcast(), and the hub sends it to

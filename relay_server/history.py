@@ -1,4 +1,4 @@
-"""File history, snapshots and restores. See history.md and plan/shared_context.md
+"""File history, snapshots and restores. See history.md and planning/plan/shared_context.md
 ("File history, snapshots and restores").
 
 Relay already keeps everything: `changes` lists every change ever synced, and `blobs`

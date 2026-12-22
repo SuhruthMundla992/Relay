@@ -1,4 +1,4 @@
-"""Tests for relay_cli/hooks.py (`relay hook`). See plan/tests/test_hooks.md.
+"""Tests for relay_cli/hooks.py (`relay hook`). See planning/plan/tests/test_hooks.md.
 
 Most cases need no server: a fake `send` records what would go out. The
 real-server cases (pytest --db) send through the real routes.

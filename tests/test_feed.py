@@ -1,4 +1,4 @@
-"""Tests for relay_server/feed.py: prompts and what they led to. See plan/tests/test_feed.md.
+"""Tests for relay_server/feed.py: prompts and what they led to. See planning/plan/tests/test_feed.md.
 
 The database tests run with: pytest --db
 """

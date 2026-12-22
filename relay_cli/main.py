@@ -1,4 +1,4 @@
-"""The relay terminal commands. See plan/relay_cli/main.md.
+"""The relay terminal commands. See planning/plan/relay_cli/main.md.
 
 Short on purpose: each command reads what it needs, calls one part of Relay,
 and prints the result in plain words.

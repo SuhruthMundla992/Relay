@@ -1,4 +1,4 @@
-"""Create a project, join one, and list its files. See plan/relay_server/projects.md.
+"""Create a project, join one, and list its files. See planning/plan/relay_server/projects.md.
 
 Creating and joining with a plain code is only for our own testing (dev_mode).
 Google sign-in and the owner's approval replace it before anyone else uses Relay.
