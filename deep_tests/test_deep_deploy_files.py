@@ -25,7 +25,7 @@ def test_fly_is_one_small_sleeping_machine():
     assert FLY["vm"][0]["memory"] == "512mb" and FLY["vm"][0]["size"] == "shared-cpu-1x"
     assert FLY["http_service"]["min_machines_running"] == 0
     assert FLY["http_service"]["auto_stop_machines"] in ("stop", "suspend")
-    assert FLY["primary_region"] == "ord"
+    assert FLY["primary_region"] == "iad"  # ord is closed to new machines (Dec 2026)
 
 
 def test_fly_never_turns_on_dev_mode_or_holds_secrets():
