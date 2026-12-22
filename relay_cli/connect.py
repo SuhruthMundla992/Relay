@@ -1,7 +1,7 @@
 """Connect a coding agent to a Relay project: its MCP server and its hooks, in one step. See connect.md.
 
-Each agent reads project MCP servers from its own file. We add one server, "relay", that
-runs `relay mcp --agent <name>`, and keep every other server already in the file. Then we
+Each agent reads project MCP servers from its own file. We add one server, "relay" (in Cursor,
+"relay-<folder>-<id>": see server_name), that runs `relay mcp --agent <name>`, and keep every other server already in the file. Then we
 add Relay's hooks (`relay hook prompt / edit / stop --agent <key>`, and `wait` for Claude Code; see hooks.py) to
 the agent's hook settings, keeping every other hook there.
 
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import tomllib
@@ -71,7 +72,7 @@ AGENTS = {a.key: a for a in [
                # notes about edits wait for it (hooks.py: brief_later, notes_later).
                {"prompt": ("beforeSubmitPrompt", None), "edit": ("afterFileEdit", None), "stop": ("stop", None),
                 "tool": ("postToolUse", None)},
-               "Turn on \"relay\" in its MCP settings (Customize) if it's off, and choose \"allow\" when it asks "
+               "Turn on Relay's server (\"relay-\" and this project's name) in its MCP settings (Customize) if it's off, and choose \"allow\" when it asks "
                "before Relay's tools, or its agent can't post or claim. It can't show teammates' news when you "
                "send a prompt, so Relay adds it after the agent's first step instead (usually reading a file)."),
     AgentSetup("codex", ".codex/config.toml", ".", ".codex/hooks.json", "claude",
@@ -146,6 +147,22 @@ def entry(agent: AgentSetup) -> dict:
     return {"command": relay_program(), "args": ["mcp", "--folder", agent.folder, "--agent", agent.name]}
 
 
+def server_name(agent: AgentSetup, folder: Path) -> str:
+    """The name of Relay's server in this agent's settings. Cursor (and Grok Build's app window, which is
+    Cursor's) runs one server per name for all its windows: with two projects open, the second window
+    used the first project's "relay" server, and its claims and tasks went to the wrong project (Dec 22).
+    So there each project's server has its own name. Elsewhere it's "relay"."""
+    if agent.style != "cursor":
+        return SERVER_NAME
+    from relay_cli import config
+
+    project = str(config.load(folder, hooks.SETTINGS_FILE, {}).get("project_id") or "")
+    if not project:
+        return SERVER_NAME
+    words = re.sub(r"[^a-z0-9]+", "-", folder.name.lower()).strip("-")[:24].strip("-")
+    return f"{SERVER_NAME}-{words}-{project[:4]}" if words else f"{SERVER_NAME}-{project[:8]}"
+
+
 def _ours_server(server) -> bool:
     """A server entry Relay wrote: `relay mcp ...`, by name or full path."""
     if not isinstance(server, dict):
@@ -209,8 +226,9 @@ def plan(folder: Path, key: str) -> list[Change]:
     if agent.file.endswith(".toml"):
         texts[agent.file] = _mcp_toml(current(agent.file), agent)
     else:
-        texts[agent.file] = _edit_json(current(agent.file), agent.file, lambda s: _add_server(s, agent),
-                                       f"Add this to its \"mcpServers\": \"{SERVER_NAME}\": {json.dumps(entry(agent))}")
+        name = server_name(agent, folder)
+        texts[agent.file] = _edit_json(current(agent.file), agent.file, lambda s: _add_server(s, agent, name),
+                                       f"Add this to its \"mcpServers\": \"{name}\": {json.dumps(entry(agent))}")
     texts[agent.hooks_file] = _edit_json(current(agent.hooks_file), agent.hooks_file,
                                          lambda s: _add_hooks(s, agent),
                                          "Add Relay's hooks to it: " + json.dumps(_add_hooks({}, agent)))
@@ -287,7 +305,8 @@ def connected(folder: Path) -> dict[str, bool]:
             if agent.file.endswith(".toml"):
                 server = SERVER_NAME in tomllib.loads(text).get("mcp_servers", {})
             else:
-                server = SERVER_NAME in json.loads(text).get("mcpServers", {})
+                servers = json.loads(text).get("mcpServers", {})
+                server = SERVER_NAME in servers or any(_ours_server(v) for v in servers.values())
             hooked = hook_command(agent, "prompt") in (folder / agent.hooks_file).read_text("utf-8")
             found[key] = server and hooked
         except (OSError, ValueError, AttributeError):
@@ -325,11 +344,13 @@ def _part(settings: dict, key: str, kind: type):
     return value
 
 
-def _add_server(settings: dict, agent: AgentSetup) -> None:
+def _add_server(settings: dict, agent: AgentSetup, name: str = SERVER_NAME) -> None:
     servers = _part(settings, "mcpServers", dict)
-    if agent.shares_mcp and SERVER_NAME in servers:
+    if agent.shares_mcp and name in servers:
         return  # another agent's entry: relay mcp tells the agents apart by which program started it
-    servers[SERVER_NAME] = entry(agent)
+    for old in [k for k, v in servers.items() if k != name and _ours_server(v)]:
+        del servers[old]  # Relay's entry under another name (Cursor's was "relay" before Dec 22): one per file
+    servers[name] = entry(agent)
 
 
 def _ours(handler) -> bool:
@@ -421,6 +442,8 @@ def _remove_server(settings: dict) -> None:
     servers = settings.get("mcpServers")
     if isinstance(servers, dict):
         servers.pop(SERVER_NAME, None)
+        for name in [k for k, v in servers.items() if _ours_server(v)]:
+            del servers[name]  # under a project's own name (Cursor)
         if not servers:
             del settings["mcpServers"]
 

@@ -1137,3 +1137,32 @@ def test_relays_own_keep_going_messages_are_not_its_persons_prompts(tmp_path):
     for message in (WAITING, hooks.FREE_NOW + " a.py is free", hooks.STOPPED_WAITING + " #8 was taken"):
         assert prompt(root, send, message) == ""
     assert turn(root)["client_id"] == before and send.kinds() == ["prompts"]
+
+
+# --- Which project an agent really works in (Dec 22: Grok's tools tied to the old project) ---
+
+def test_relay_knows_which_project_an_agent_works_in(tmp_path):
+    old, new, home = project(tmp_path / "old"), project(tmp_path / "new"), tmp_path / "home"
+    hooks.note_working(old, agent_pid=7, now=1000, home=home)
+    assert hooks.working_elsewhere(old, 7, now=1010, home=home) is None
+    hooks.note_working(new, agent_pid=7, now=2000, home=home)  # the person moved to the new project
+    assert hooks.working_elsewhere(old, 7, now=2010, home=home) == hooks.same_file(str(new.resolve()))
+    assert hooks.working_elsewhere(new, 7, now=2010, home=home) is None
+    assert hooks.working_elsewhere(old, 8, now=2010, home=home) is None  # another agent process: unknown
+    assert hooks.working_elsewhere(old, None, now=2010, home=home) is None
+    # Two windows used in turn: both are "here".
+    hooks.note_working(old, agent_pid=7, now=2100, home=home)
+    assert hooks.working_elsewhere(old, 7, now=2110, home=home) is None
+    assert hooks.working_elsewhere(new, 7, now=2110, home=home) is None
+    # Long quiet: nothing to go on, so nothing is refused.
+    assert hooks.working_elsewhere(old, 7, now=2100 + hooks.WORKING_RECENT + 1, home=home) is None
+
+
+def test_every_hook_but_stop_notes_where_the_agent_works(tmp_path, monkeypatch):
+    root = project(tmp_path)
+    monkeypatch.setattr(hooks, "agent_process", lambda *a, **k: 4242)
+    monkeypatch.setattr(hooks, "running_agent", lambda *a, **k: None)
+    monkeypatch.setattr(hooks, "send_outbox", lambda *a, **k: 0)
+    hooks.main("prompt", "claude-code", json.dumps({"session_id": "c1", "cwd": str(root), "prompt": "hi"}), env={})
+    seen = json.loads((hooks._relay_home() / ".relay" / "working-4242.json").read_text())
+    assert list(seen["folders"]) == [hooks.same_file(str(root.resolve()))]
