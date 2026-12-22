@@ -873,6 +873,11 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
             "google": None if found is None else found.google,  # None: the server can't be reached yet
             "account": {"email": account["email"], "name": account["name"]} if account else None,
             "asking": [a.model_dump(mode="json") for a in me.asking] if me else [],
+            # Projects are the account's, not the computer's: the ones not set up here yet, to set up in one
+            # click (a member joining again needs nobody's OK). Dec 22: a new laptop showed none.
+            "elsewhere": [{"id": str(p.id), "name": p.name, "code": p.code, "owner": p.owner}
+                          for p in (me.projects if me else [])
+                          if str(p.id) not in {e["project_id"] for e in known_projects()}],
             "waiting": [{k: j[k] for k in ("request_id", "code", "asked_at", "status", "problem", "location")}
                         for j in waiting_joins() if j["server_url"] == url],
         }

@@ -546,7 +546,7 @@ def open_app(no_browser: bool = typer.Option(False, "--no-browser", help="Print 
 
     page = "/start"
     if link is not None:
-        # Started from a relay:// link: the website's Start Relay or Sign in button. It can only start Relay
+        # Started from a relay:// link: the website's Sign in button. It can only start Relay
         # and open Relay's own page; see shortcuts.page_for.
         from relay_cli import shortcuts
 
@@ -584,7 +584,7 @@ def open_app(no_browser: bool = typer.Option(False, "--no-browser", help="Print 
 
 @app.command("shortcut")
 def shortcut(choice: str = typer.Argument(..., help="on, off, or status")) -> None:
-    """A Relay shortcut (Start menu and desktop, Applications, or app menu) and Start Relay buttons (relay://)."""
+    """A Relay shortcut (Start menu and desktop, Applications, or app menu) and relay:// links (the website's Sign in)."""
     from relay_cli import shortcuts
 
     choice = choice.lower()
@@ -598,7 +598,7 @@ def shortcut(choice: str = typer.Argument(..., help="on, off, or status")) -> No
             typer.echo(f"Couldn't change it: {e}", err=True)
             raise typer.Exit(1) from None
     on = shortcuts.shortcuts_present()
-    typer.echo("Open Relay from its shortcut, or a Start Relay button." if on
+    typer.echo("Open Relay from its shortcut, or with Sign in on the website." if on
                else "No Relay shortcut. Start Relay with:  relay app")
 
 
