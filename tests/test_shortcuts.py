@@ -80,12 +80,16 @@ def test_mac_app_is_an_applet_that_gets_relay_links(monkeypatch, tmp_path):
     assert "on open location theLink" in script and "quoted form of theLink" in script
     assert "\"'/opt/my tools/python' -m relay_cli.main app --background\" & \" \" & quoted form of theLink" in script
     assert "on run" in script and "-m relay_cli.main app --background --open" in script
+    # Native on Apple silicon: an applet run as Intel started an Intel Python that couldn't load Relay (Dec 22).
+    assert 'hw.optional.arm64' in script and '/usr/bin/arch -arm64' in script
+    assert script.index("$A ") < script.index("/opt/my tools/python")
     assert script.count("try") == 4 and script.count('>> \\"$HOME/.relay/link.log\\" 2>&1') == 2  # logged, no error box
     assert not (app / "Contents" / "MacOS" / "Relay").exists()
     plist = str(app / "Contents" / "Info.plist")
     edits = [a for a in ran if isinstance(a, list) and a[0] == "plutil"]
     assert ["plutil", "-replace", "CFBundleIdentifier", "-string", shortcuts.APP_ID, plist] in edits
     assert ["plutil", "-replace", "LSUIElement", "-bool", "YES", plist] in edits
+    assert ["plutil", "-replace", "LSArchitecturePriority", "-json", '["arm64", "x86_64"]', plist] in edits
     schemes = next(e for e in edits if e[2] == "CFBundleURLTypes")
     assert json.loads(schemes[4]) == [{"CFBundleURLName": shortcuts.APP_ID, "CFBundleURLSchemes": ["relay"]}]
     assert any(a[0] == "codesign" for a in ran if isinstance(a, list))  # re-signed after the edits
