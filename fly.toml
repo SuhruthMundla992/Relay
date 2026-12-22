@@ -3,7 +3,7 @@
 # so the name below is only a placeholder. One machine only (--ha=false): live updates and the request limits
 # live in that one machine's memory.
 app = "relay-change-me"
-primary_region = "ord"  # Chicago: closest to the Supabase database (US East, Ohio)
+primary_region = "iad"  # Virginia, close to the Supabase database (US East, Ohio). Chicago (ord) is closed to new machines
 
 [build]
 
