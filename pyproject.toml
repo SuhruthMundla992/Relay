@@ -3,22 +3,24 @@ name = "relay"
 version = "0.1.0"
 description = "Google Drive for your codebase, built for coding agents"
 requires-python = ">=3.11"
-dependencies = [
+dependencies = [  # what every laptop needs (relay, relay app, relay mcp, the hooks)
     "fastapi",
     "uvicorn[standard]",
     "pydantic",
-    "pydantic-settings",
-    "jinja2",
-    "supabase",
-    "asyncpg",
-    "cryptography",  # sealing files and prompts (relay_server/vault.py)
     "httpx",
     "websockets",
     "watchdog",
-    "merge3",
     "pathspec",
     "mcp>=2",  # relay mcp uses MCPServer, the 2.x name for FastMCP
     "typer",
+    "python-dotenv",
+]
+
+[project.optional-dependencies]
+server = [  # only the hosted server: pip install "relay[server]"
+    "asyncpg",
+    "cryptography",  # sealing files and prompts (relay_server/vault.py)
+    "pydantic-settings",
 ]
 
 [dependency-groups]

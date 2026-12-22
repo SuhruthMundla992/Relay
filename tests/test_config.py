@@ -174,3 +174,26 @@ def test_release_removes_the_claim(tmp_path):
 def test_damaged_daemon_file_is_not_running(tmp_path):
     config.save(tmp_path, "daemon.json", {"pid": "not a number"})
     assert config.running_daemon(tmp_path) is None
+
+
+# --- Which server: relay use-server ---
+
+def test_default_server_order(tmp_path, monkeypatch):
+    monkeypatch.delenv("RELAY_SERVER", raising=False)
+    assert config.default_server(tmp_path) == config.LOCAL_SERVER
+    config.choose_server("https://relay-team.fly.dev/", tmp_path)
+    assert config.default_server(tmp_path) == "https://relay-team.fly.dev"
+    monkeypatch.setenv("RELAY_SERVER", "https://other.example")
+    assert config.default_server(tmp_path) == "https://other.example"  # the environment still wins
+
+
+def test_choosing_an_unencrypted_server_is_refused(tmp_path):
+    with pytest.raises(config.InsecureServer):
+        config.choose_server("http://relay.example", tmp_path)
+
+
+def test_choosing_another_server_keeps_your_projects_safe(tmp_path):
+    config.save_login("p1", "token", "https://one.example", home=tmp_path)
+    with pytest.raises(config.DifferentServer):
+        config.choose_server("https://two.example", tmp_path)
+    assert config.choose_server("https://one.example", tmp_path) == "https://one.example"

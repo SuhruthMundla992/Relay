@@ -17,8 +17,8 @@ import asyncpg
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from relay_server import (accounts, admin, claims, conflicts, feed, history, hub, notes, people, projects, sessions,
-                          sync, vault)
+from relay_server import (accounts, admin, claims, conflicts, downloads, feed, history, hub, limits, notes, people,
+                          projects, sessions, sync, vault)
 from relay_server.config import ENV_FILE, Settings
 from relay_server.db import Database
 from relay_server.monitor import Monitor
@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 HOST = "127.0.0.1"  # the default (RELAY_HOST): this computer only
 PORT = 8000
 SCHEMA = "relay"
+SIGN_INS_PER_MINUTE = 20  # from one address: plenty for a person, little for a flood
 
 
 class AdminLogin(RuntimeError):
@@ -77,8 +78,10 @@ def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAP
     # Who a Google sign-in belongs to. Tests swap in their own, so they never call Supabase.
     app.state.check_sign_in = partial(accounts.supabase_user, settings)
     app.state.code_guards = accounts.Guards()
+    app.state.sign_in_limit = limits.Limit(SIGN_INS_PER_MINUTE, 60)  # per address
 
-    for part in (projects, sync, conflicts, hub, accounts, sessions, claims, notes, feed, history, people, admin):
+    for part in (projects, sync, conflicts, hub, accounts, sessions, claims, notes, feed, history, people, admin,
+                 downloads):
         app.include_router(part.router)
 
     @app.get("/health")

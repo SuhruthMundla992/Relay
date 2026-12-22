@@ -43,6 +43,8 @@ It runs the server with **uvicorn** (the program that listens for network reques
 | `feed.py` | Shared prompt feed and briefings | MVP |
 | `history.py` | Checkpoints, undo, git export | Later |
 | `pages.py` | Website HTML pages | MVP |
+| `downloads.py` | Get Relay page, install scripts and the package laptops install | Written (see plan/relay_server/downloads.md) |
+| `limits.py` | How often one address may call a route (sign-in) | Written (see plan/relay_server/limits.md) |
 
 ## More work to do
 - [x] Write `auth.py`.

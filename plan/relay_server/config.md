@@ -10,6 +10,9 @@ Loads the server's settings from **environment variables** (named values set out
 | --- | --- | --- |
 | `database_url` | `DATABASE_URL` | Required. Must be encrypted (`sslmode=require` or stronger) unless the database is on this laptop. |
 | `dev_mode` | `RELAY_DEV_MODE` | Off unless set. Turns on joining with project codes (`projects.py`). |
+| `fly_app` | `FLY_APP_NAME` | Set by Fly.io itself. Must be a Fly app name (lowercase letters, digits, dashes). Means "hosted on Fly": the public address becomes `https://<name>.fly.dev`, and request limits trust Fly's `Fly-Client-IP` header (see `limits.md`). |
+| `public_url` | `RELAY_PUBLIC_URL` | Optional. The address people use, if not `<name>.fly.dev` (say, your own domain). Shown in the install scripts, so it must be a plain https address (no quotes, spaces or `$`). |
+| `downloads` | `RELAY_DOWNLOADS` | The folder holding the Relay package laptops install (`downloads.md`). The Dockerfile sets it. Unset or blank: no downloads offered. |
 
 The server won't start with a missing or broken address. Errors and printouts never show it, because it holds the password.
 

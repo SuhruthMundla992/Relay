@@ -35,6 +35,13 @@ class Settings(BaseSettings):
     supabase_url: str | None = Field(None, validation_alias="SUPABASE_URL")
     supabase_anon_key: str | None = Field(None, validation_alias="SUPABASE_ANON_KEY")
 
+    # Hosting. Fly.io sets FLY_APP_NAME itself; then the public address is https://<name>.fly.dev unless
+    # RELAY_PUBLIC_URL says otherwise (say, your own domain), and Fly's proxy names each visitor's address.
+    fly_app: str | None = Field(None, validation_alias="FLY_APP_NAME")
+    public_url_setting: str | None = Field(None, validation_alias="RELAY_PUBLIC_URL")
+    # The folder holding the Relay package (.whl) that laptops install from this server. Unset: none offered.
+    downloads: Path | None = Field(None, validation_alias="RELAY_DOWNLOADS")
+
     # The Google accounts (comma-separated emails) that may open the operator's dev page. Empty: nobody.
     admin_emails: str = Field("", validation_alias="RELAY_ADMIN_EMAILS")
 
@@ -53,6 +60,41 @@ class Settings(BaseSettings):
             if key.strip():
                 read_key(key)  # raises a ValueError that doesn't show it
         return SecretStr(text) if text else None
+
+    @property
+    def public_url(self) -> str | None:
+        """This server's address as people outside reach it, or None (then it's read from each request)."""
+        if self.public_url_setting:
+            return self.public_url_setting
+        return f"https://{self.fly_app}.fly.dev" if self.fly_app else None
+
+    @field_validator("downloads", mode="before")
+    @classmethod
+    def _no_blank_folder(cls, value):
+        # An empty RELAY_DOWNLOADS would otherwise mean "the folder the server started in".
+        return None if value is None or not str(value).strip() else value
+
+    @field_validator("fly_app")
+    @classmethod
+    def _fly_name(cls, value: str | None) -> str | None:
+        value = (value or "").strip() or None
+        if value is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", value):
+            raise ValueError("FLY_APP_NAME must be a Fly app name: lowercase letters, digits and dashes")
+        return value
+
+    @field_validator("public_url_setting")
+    @classmethod
+    def _public_address(cls, value: str | None) -> str | None:
+        # It's written into the install scripts and the Get Relay page, so it must be a plain https address.
+        value = (value or "").strip().rstrip("/") or None
+        if value is None:
+            return None
+        parts = urlsplit(value)
+        local = parts.hostname in THIS_COMPUTER
+        if (not parts.hostname or not (parts.scheme == "https" or (parts.scheme == "http" and local))
+                or re.search(r"[\s\"'<>`$;\\]", value) or parts.query or parts.fragment):
+            raise ValueError("RELAY_PUBLIC_URL must be an https address like https://relay.example.com")
+        return value
 
     @property
     def admins(self) -> set[str]:

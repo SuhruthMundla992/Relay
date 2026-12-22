@@ -43,6 +43,7 @@ The CLI's commands: it defines every `relay ...` command. The `relay` command it
 | `relay status` | The project, whether Relay is running, paused and unsent files |
 | `relay resolve PATH mine/theirs` | Decides a conflict in one of your paused files |
 | `relay app` | Opens Relay in the browser to do all of the above without the terminal (see `local_app.md`) |
+| `relay use-server <address>` | Use this server from now on (saved in `.relay/server.json`; the installer runs it). Refused if this computer's projects are on another server |
 
 - **Options:** `--folder` (default: here) and `--server` (default `http://127.0.0.1:8000`, or `RELAY_SERVER`).
 - **`relay up` runs in the foreground.** This answers the question above: it's far simpler, and you see what's happening.
