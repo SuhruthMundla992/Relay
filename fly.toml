@@ -1,6 +1,7 @@
 # Fly.io settings for the hosted Relay server. See plan/hosting.md.
-# `fly launch --no-deploy` fills in the app name; deploy with `fly deploy --ha=false` (one machine only:
-# live updates and the request limits live in that one machine's memory).
+# Deployed from GitHub (.github/workflows/deploy.yml), which passes the real name from the FLY_APP variable,
+# so the name below is only a placeholder. One machine only (--ha=false): live updates and the request limits
+# live in that one machine's memory.
 app = "relay-change-me"
 primary_region = "ord"  # Chicago: closest to the Supabase database (US East, Ohio)
 
