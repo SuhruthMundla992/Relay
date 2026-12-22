@@ -40,6 +40,7 @@ from relay_cli import account, config, connect, history, popup, tls
 from relay_cli.api_client import ApiClient, NotLoggedIn, Refused, TooManyTries
 from relay_cli.daemon import SETTINGS_FILE, link_folder, relay_home, run_folder
 from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
+from relay_core.fingerprint import LOCAL_APP_PORT, fingerprint
 from relay_core.schemas import (DeleteProject, Moment, ProjectJoined, ProjectSettings, PromptSharing, Recall, ResolveConflict,
                                 RestoreAnswer, RestoreRequest, RestoreScope, SignInSetup)
 
@@ -706,6 +707,7 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
     app.state.check_account = check_account  # for tests: check now instead of waiting
     app.state.check_restores = check_restores
     app.state.exchange = supabase_access_token  # for tests: they swap in a pretend Supabase
+    app.state.open_browser = webbrowser.open  # for tests: they record it instead
 
     @app.middleware("http")
     async def only_this_page(request: Request, call_next):
@@ -720,6 +722,52 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
     @app.exception_handler(Problem)
     async def explain(_request, error: Problem):
         return JSONResponse({"error": str(error)}, status_code=400)
+
+    # --- The website asking: is Relay here, with the right files? Then: open yourself. ---
+    # Only the Relay server this computer uses (its https address) may read the answers or open the page,
+    # so another website can't. Nothing secret is ever sent: the page's link is opened here, by this app.
+
+    def website(request: Request) -> str | None:
+        """The calling page's origin, if it's this computer's Relay server; else None."""
+        parts = urlsplit(server.url)
+        here = parts.hostname in ("127.0.0.1", "localhost")  # a server on this computer (testing)
+        allowed = f"{parts.scheme}://{parts.netloc}" if parts.scheme == "https" or here else None
+        origin = request.headers.get("origin")
+        return origin if allowed and origin == allowed else None
+
+    def let_in(origin: str | None, reply):
+        if origin:
+            reply.headers["Access-Control-Allow-Origin"] = origin
+            reply.headers["Access-Control-Allow-Private-Network"] = "true"  # Chrome asks before a site reaches 127.0.0.1
+        reply.headers["Vary"] = "Origin"
+        reply.headers["Cache-Control"] = "no-store"
+        return reply
+
+    @app.options("/hello")
+    @app.options("/open")
+    async def may_i(request: Request):
+        reply = JSONResponse({}, status_code=204 if website(request) else 403)
+        reply.headers["Access-Control-Allow-Methods"] = "GET, POST"
+        return let_in(website(request), reply)
+
+    @app.get("/hello")
+    async def hello(request: Request):
+        """Relay is here, and which laptop code it has (the website compares it with the server's)."""
+        origin = website(request)
+        account = signed_in(server.url) if origin else None
+        return let_in(origin, JSONResponse({"app": "relay", "fingerprint": fingerprint(),
+                                            "signed_in": account["email"] if account else None}))
+
+    @app.post("/open")
+    async def open_from_website(request: Request):
+        """The website's Sign in button: open this app's page, which starts Google sign-in if needed."""
+        origin = website(request)
+        if origin is None:
+            return let_in(None, JSONResponse({"error": "Only your Relay server's website can open Relay."},
+                                             status_code=403))
+        base = page_url or "http://127.0.0.1/"
+        app.state.open_browser(f"{base}?go=signin#{token}")
+        return let_in(origin, JSONResponse({"ok": True}))
 
     @app.get("/")
     async def page():
@@ -1197,10 +1245,16 @@ def _update_join(request_id: str, **changes) -> None:
     _save_joins([{**j, **changes} if j["request_id"] == request_id else j for j in waiting_joins()])
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def _free_port(wanted: int = LOCAL_APP_PORT) -> int:
+    """LOCAL_APP_PORT if it's free, so the website can find Relay; else any free port (then it can't)."""
+    for port in (wanted, 0):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return s.getsockname()[1]
+    raise OSError("No free port on this computer.")
 
 
 def run(open_browser: bool = True) -> None:

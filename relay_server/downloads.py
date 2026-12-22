@@ -12,6 +12,8 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 
+from relay_core.fingerprint import LOCAL_APP_PORT, fingerprint
+
 FILES = Path(__file__).parent / "install"
 # A plain host name or IP address, with an optional port: nothing that could break out of a script or the page.
 PLAIN_HOST = re.compile(r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?")
@@ -46,7 +48,8 @@ def _filled(name: str, request: Request, wheel: Path) -> str:
     server, package = server_address(request), wheel.name
     if name.endswith(".html"):
         server, package = html.escape(server), html.escape(package)
-    return text.replace("__SERVER__", server).replace("__PACKAGE__", package)
+    return (text.replace("__SERVER__", server).replace("__PACKAGE__", package)
+            .replace("__FINGERPRINT__", fingerprint()).replace("__PORT__", str(LOCAL_APP_PORT)))
 
 
 def _offered(request: Request) -> Path:
@@ -56,14 +59,21 @@ def _offered(request: Request) -> Path:
     return wheel
 
 
-@router.get("/", include_in_schema=False)
-async def front_page() -> RedirectResponse:
-    return RedirectResponse("/get", status_code=307)  # the website will have its own front page
+@router.get("/", response_class=HTMLResponse)
+async def welcome(request: Request) -> HTMLResponse:
+    """Install Relay, start it, then sign in: the sign-in button waits until this computer has the right Relay."""
+    return HTMLResponse(_filled("welcome.html", request, _offered(request)), headers={"Cache-Control": "no-store"})
 
 
-@router.get("/get", response_class=HTMLResponse)
-async def get_relay(request: Request) -> HTMLResponse:
-    return HTMLResponse(_filled("get.html", request, _offered(request)))
+@router.get("/get", include_in_schema=False)
+async def get_relay() -> RedirectResponse:
+    return RedirectResponse("/", status_code=307)  # the old address of the install page
+
+
+@router.get("/fingerprint")
+async def code_fingerprint() -> dict:
+    """Which laptop code this server hands out (see relay_core/fingerprint.py)."""
+    return {"fingerprint": fingerprint()}
 
 
 @router.get("/install.ps1", response_class=PlainTextResponse)

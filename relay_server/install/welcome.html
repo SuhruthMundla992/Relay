@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay</title>
+<style>
+  :root { --ink: #1f1f1f; --soft: #5f5f5f; --line: #e4e4e0; --ok: #1e7a46; --bad: #b3261e; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f7f7f5; color: var(--ink);
+         margin: 0; display: flex; justify-content: center; }
+  main { max-width: 620px; width: 100%; padding: 56px 24px 72px; }
+  h1 { font-size: 30px; margin: 0 0 6px; }
+  .lead { color: var(--soft); line-height: 1.5; margin: 0 0 28px; }
+  .card { background: white; border: 1px solid var(--line); border-radius: 12px; padding: 22px 22px 18px; margin-bottom: 16px; }
+  .step { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--soft); }
+  h2 { font-size: 18px; margin: 4px 0 12px; }
+  p { line-height: 1.5; color: #333; margin: 8px 0; }
+  .os { font-size: 14px; font-weight: 600; margin: 14px 0 6px; }
+  .cmd { display: flex; gap: 8px; }
+  code { flex: 1; background: #1f1f1f; color: #f2f2f2; padding: 11px 13px; border-radius: 8px; font-size: 14px;
+         overflow-x: auto; white-space: nowrap; }
+  .copy { border: 1px solid #ccc; background: white; border-radius: 8px; padding: 0 14px; cursor: pointer; }
+  .status { display: flex; gap: 10px; align-items: center; font-weight: 600; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #c9c9c4; flex: none; }
+  .ok .dot { background: var(--ok); } .ok { color: var(--ok); }
+  .bad .dot { background: var(--bad); } .bad { color: var(--bad); }
+  .go { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; margin-top: 14px;
+        border: 0; border-radius: 10px; padding: 13px; font-size: 16px; font-weight: 600; cursor: pointer;
+        background: var(--ink); color: white; }
+  .go:disabled { background: #d6d6d1; color: #8a8a85; cursor: not-allowed; }
+  .link { background: none; border: 0; padding: 0; color: #1a5fb4; cursor: pointer; font: inherit; text-decoration: underline; }
+  .small { font-size: 13px; color: #777; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Welcome to Relay</h1>
+  <p class="lead">Keep your team's project folders in sync, and let your coding agents work together without
+     overwriting each other.</p>
+
+  <section class="card" id="install">
+    <div class="step">Step 1</div>
+    <h2>Install Relay on this computer</h2>
+    <p>Paste one command. It takes about a minute, and you only do it once.</p>
+    <div class="os">Windows (PowerShell)</div>
+    <div class="cmd"><code id="win">irm __SERVER__/install.ps1 | iex</code><button class="copy" data-copy="win">Copy</button></div>
+    <div class="os">Mac or Linux (Terminal)</div>
+    <div class="cmd"><code id="nix">curl -fsSL __SERVER__/install.sh | sh</code><button class="copy" data-copy="nix">Copy</button></div>
+    <p class="small">It installs uv (which brings its own Python), then Relay. Read the scripts first if you like:
+       <a href="__SERVER__/install.ps1">Windows</a>, <a href="__SERVER__/install.sh">Mac and Linux</a>.</p>
+  </section>
+
+  <section class="card">
+    <div class="step">Step 2</div>
+    <h2>Start Relay</h2>
+    <p>In a terminal, run this and leave the window open:</p>
+    <div class="cmd"><code id="start">relay app --no-browser</code><button class="copy" data-copy="start">Copy</button></div>
+  </section>
+
+  <section class="card">
+    <div class="step">Step 3</div>
+    <h2>Sign in</h2>
+    <div class="status" id="status"><span class="dot"></span><span id="statusText">Looking for Relay on this computer…</span></div>
+    <p id="detail" class="small"></p>
+    <button class="go" id="signIn" disabled>Sign in with Google</button>
+    <p class="small" id="after" hidden>Relay opened in a new tab. You can close this one.</p>
+  </section>
+
+  <p class="small">Your browser may ask to let this site reach apps on your computer. Allow it: that's how this
+     page checks Relay is installed. Nothing leaves your computer. <button class="link" id="again">Check again</button></p>
+</main>
+<script>
+"use strict";
+const LOCAL = "http://127.0.0.1:__PORT__";
+const WANT = "__FINGERPRINT__";   // the laptop code this server hands out
+const $ = (id) => document.getElementById(id);
+let ready = false;
+
+function show(kind, text, detail) {
+  $("status").className = "status " + kind;
+  $("statusText").textContent = text;
+  $("detail").textContent = detail || "";
+  $("signIn").disabled = kind !== "ok";
+}
+
+async function check() {
+  let hello;
+  try {
+    const reply = await fetch(LOCAL + "/hello", { cache: "no-store" });
+    hello = await reply.json();
+  } catch (e) {
+    ready = false;
+    show("bad", "Relay isn't running on this computer yet.",
+         "Do steps 1 and 2. This page notices as soon as Relay starts.");
+    return;
+  }
+  if (hello.app !== "relay") { show("bad", "Something else is using Relay's spot on this computer.", ""); return; }
+  if (hello.fingerprint !== WANT) {
+    ready = false;
+    show("bad", "Relay on this computer is out of date.",
+         "Run the step 1 command again to update it, then restart relay app.");
+    return;
+  }
+  ready = true;
+  show("ok", "Relay is installed and running.", hello.signed_in ? "Signed in as " + hello.signed_in + "." : "");
+  $("signIn").textContent = hello.signed_in ? "Open Relay" : "Sign in with Google";
+}
+
+$("signIn").addEventListener("click", async () => {
+  $("signIn").disabled = true;
+  try {
+    const reply = await fetch(LOCAL + "/open", { method: "POST", cache: "no-store" });
+    if (!reply.ok) throw new Error((await reply.json()).error || "Relay didn't open.");
+    $("after").hidden = false;
+  } catch (e) {
+    show("bad", "Couldn't open Relay.", e.message);
+  }
+  setTimeout(() => { $("signIn").disabled = !ready; }, 3000);
+});
+$("again").addEventListener("click", check);
+for (const button of document.querySelectorAll("button[data-copy]")) {
+  button.addEventListener("click", async () => {
+    await navigator.clipboard.writeText($(button.dataset.copy).textContent);
+    button.textContent = "Copied";
+    setTimeout(() => { button.textContent = "Copy"; }, 1500);
+  });
+}
+check();
+setInterval(() => { if (!ready) check(); }, 3000);
+</script>
+</body>
+</html>

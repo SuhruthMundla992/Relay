@@ -1616,8 +1616,17 @@ if (params.has("signin")) {
   if (said === "ok") { sessionStorage.setItem("relayEntered", "1"); setTimeout(() => toast("Signed in with Google"), 300); }
   else signInTrouble = said;  // shown on the welcome screen, under the button
 }
+// From the website's Sign in button (relay_server/install/welcome.html): signed in already, go straight in;
+// otherwise start Google sign-in as soon as the server says it can.
+let fromWebsite = params.get("go") === "signin";
+async function followWebsite() {
+  if (!fromWebsite || signIn.going) return;
+  if (state.account) { fromWebsite = false; enter(); }
+  else if (state.google === true) { fromWebsite = false; signIn($("startBtn")); }
+  else if (state.google === false) fromWebsite = false;  // nobody to sign in to: the welcome screen says so
+}
 if (params.toString()) history.replaceState(null, "", location.pathname);
-if (!TOKEN) lock(); else { refresh(); setInterval(refresh, 1500); setInterval(refreshProject, TEAM_EVERY); }
+if (!TOKEN) lock(); else { refresh().then(followWebsite); setInterval(() => refresh().then(followWebsite), 1500); setInterval(refreshProject, TEAM_EVERY); }
 </script>
 </body>
 </html>

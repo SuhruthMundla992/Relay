@@ -22,7 +22,7 @@ def wheel(tmp_path_factory):
 def test_wheel_holds_what_the_server_and_laptops_need(wheel):
     names = zipfile.ZipFile(wheel).namelist()
     for needed in ("relay_server/install/install.ps1", "relay_server/install/install.sh",
-                   "relay_server/install/get.html", "relay_cli/app_page/index.html", "relay_cli/tls.py",
+                   "relay_server/install/welcome.html", "relay_cli/app_page/index.html", "relay_cli/tls.py",
                    "relay_server/downloads.py", "relay_server/limits.py"):
         assert needed in names, needed
     assert any(n.startswith("relay_server/migrations/") and n.endswith(".sql") for n in names)

@@ -43,9 +43,9 @@ async def test_newest_package_wins(offered):
 async def test_package_removed_while_running(offered):
     app = make_app(RELAY_DOWNLOADS=str(offered))
     async with client(app) as http:
-        assert (await http.get("/get")).status_code == 200
+        assert (await http.get("/")).status_code == 200
         (offered / WHEEL).unlink()
-        for path in ("/get", "/install.ps1", "/install.sh", f"/download/{WHEEL}"):
+        for path in ("/", "/install.ps1", "/install.sh", f"/download/{WHEEL}"):
             assert (await http.get(path)).status_code == 404, path
 
 
@@ -54,7 +54,7 @@ async def test_downloads_set_to_a_file_or_missing_folder(tmp_path):
     a_file.write_bytes(b"x")
     for where in (a_file, tmp_path / "missing"):
         async with client(make_app(RELAY_DOWNLOADS=str(where))) as http:
-            assert (await http.get("/get")).status_code == 404
+            assert (await http.get("/")).status_code == 404
 
 
 async def test_empty_downloads_setting_offers_nothing(tmp_path, monkeypatch):
@@ -71,12 +71,12 @@ async def test_other_files_named_like_relay_are_not_packages(tmp_path):
     (folder / "relay-notes.txt").write_text("x")
     (folder / "relaywhl").write_text("x")
     async with client(make_app(RELAY_DOWNLOADS=str(folder))) as http:
-        assert (await http.get("/get")).status_code == 404
+        assert (await http.get("/")).status_code == 404
 
 
 async def test_a_made_up_host_cant_put_html_in_the_page(offered):
     async with client(make_app(RELAY_DOWNLOADS=str(offered))) as http:
-        page = (await http.get("/get", headers={"Host": 'evil.example"><script>alert(1)</script>'})).text
+        page = (await http.get("/", headers={"Host": 'evil.example"><script>alert(1)</script>'})).text
     assert "<script>alert(1)</script>" not in page
 
 
@@ -115,7 +115,7 @@ def test_blank_fly_name_means_not_on_fly():
 async def test_scripts_and_page_with_a_custom_domain(offered):
     async with client(make_app(RELAY_DOWNLOADS=str(offered), FLY_APP_NAME="relay-team",
                                RELAY_PUBLIC_URL="https://relay.example.com")) as http:
-        for path in ("/get", "/install.ps1", "/install.sh"):
+        for path in ("/", "/install.ps1", "/install.sh"):
             text = (await http.get(path)).text
             assert "https://relay.example.com" in text and "fly.dev" not in text, path
 
@@ -124,7 +124,7 @@ async def test_script_content_types(offered):
     async with client(make_app(RELAY_DOWNLOADS=str(offered))) as http:
         for path in ("/install.ps1", "/install.sh"):
             assert (await http.get(path)).headers["content-type"].startswith("text/plain"), path
-        assert (await http.get("/get")).headers["content-type"].startswith("text/html")
+        assert (await http.get("/")).headers["content-type"].startswith("text/html")
 
 
 async def test_downloads_need_no_sign_in_on_a_real_server(offered):
@@ -132,15 +132,15 @@ async def test_downloads_need_no_sign_in_on_a_real_server(offered):
     app = make_app(RELAY_DOWNLOADS=str(offered), RELAY_DEV_MODE=False, SUPABASE_URL="https://x.supabase.co",
                    SUPABASE_ANON_KEY="k", FLY_APP_NAME="relay-team")
     async with client(app) as http:
-        for path in ("/get", "/install.ps1", "/install.sh", f"/download/{WHEEL}"):
+        for path in ("/", "/install.ps1", "/install.sh", f"/download/{WHEEL}"):
             assert (await http.get(path)).status_code == 200, path
         assert (await http.get("/me")).status_code == 401  # but nothing else opened up
 
 
 async def test_front_page_redirect_keeps_no_query(offered):
     async with client(make_app(RELAY_DOWNLOADS=str(offered))) as http:
-        reply = await http.get("/?next=https://evil.example")
-    assert reply.headers["location"] == "/get"
+        reply = await http.get("/get?next=https://evil.example")
+    assert reply.headers["location"] == "/"
 
 
 async def test_many_downloads_at_once(offered):
