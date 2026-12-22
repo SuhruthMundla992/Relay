@@ -27,7 +27,7 @@ from relay_cli import hooks, waits
 SERVER_NAME = "relay"
 COMMAND = "relay"
 HOOK_NAME = "relay"  # Antigravity and Gemini CLI name each hook
-TIMEOUTS = {"prompt": 15, "edit": 10, "stop": 10}  # seconds; the prompt hook waits for the briefing
+TIMEOUTS = {"prompt": 15, "edit": 10, "stop": 10, "tool": 10}  # seconds; the prompt hook waits for the briefing
 WAIT_TIMEOUT = waits.MAX + 60  # seconds, for the hook that waits until a teammate's file is free
 
 
@@ -61,10 +61,16 @@ AGENTS = {a.key: a for a in [
                 "wait": ("PostToolUse", "mcp__relay__claim")},  # in the background: wakes it when a file is free
                "Claude Code asks you once to allow the project's \"relay\" server, and runs Relay's hooks only "
                "once you trust this folder."),
+    # Also Grok Build's app window (its "Agents Window"), which is Cursor's and reads these files
+    # (docs.grok.com/build/agents-window, Dec 22, 2026).
     AgentSetup("cursor", ".cursor/mcp.json", "${workspaceFolder}", ".cursor/hooks.json", "cursor",
-               {"prompt": ("beforeSubmitPrompt", None), "edit": ("afterFileEdit", None), "stop": ("stop", None)},
-               "Turn on \"relay\" in Cursor's MCP settings if it's off. Cursor can't add teammates' news when you "
-               "send a prompt, so its agent asks for it (get_briefing)."),
+               # postToolUse ("tool"): the one hook whose output reaches its agent, so teammates' news and
+               # notes about edits wait for it (hooks.py: brief_later, notes_later).
+               {"prompt": ("beforeSubmitPrompt", None), "edit": ("afterFileEdit", None), "stop": ("stop", None),
+                "tool": ("postToolUse", None)},
+               "Turn on \"relay\" in its MCP settings (Customize) if it's off, and choose \"allow\" when it asks "
+               "before Relay's tools, or its agent can't post or claim. It can't show teammates' news when you "
+               "send a prompt, so Relay adds it after the agent's first step instead (usually reading a file)."),
     AgentSetup("codex", ".codex/config.toml", ".", ".codex/hooks.json", "claude",
                {"prompt": ("UserPromptSubmit", None), "edit": ("PostToolUse", "apply_patch|Edit|Write"),
                 "stop": ("Stop", None)},
@@ -95,9 +101,18 @@ AGENTS = {a.key: a for a in [
                "\"MCPTool(relay__*)\" to \"allow\" under [permission] in ~/.grok/config.toml."),
 ]}
 
-# The agents people are offered (decided Dec 21, 2026): the ones tried with the real app. The others'
-# code stays, and still works if named: `relay connect cursor`.
-OFFERED = ("claude-code", "codex", "antigravity", "grok")
+# The agents people are offered (decided Dec 21, 2026; Cursor added Dec 22). The others' code stays,
+# and still works if named: `relay connect gemini`.
+OFFERED = ("claude-code", "codex", "antigravity", "grok", "cursor")
+
+# Agents connected together (decided Dec 22, 2026): Grok Build's app window is Cursor's and reads
+# Cursor's files, while its terminal reads .grok/, so choosing Grok Build connects both.
+TOGETHER = {"grok": ("cursor",)}
+
+
+def with_partners(keys: list[str]) -> list[str]:
+    """The chosen agents, each followed by the ones it's connected together with (TOGETHER), once each."""
+    return list(dict.fromkeys(k for key in keys for k in (key, *TOGETHER.get(key, ()))))
 
 
 @dataclass
@@ -125,12 +140,22 @@ def can_wake(folder: Path, name: str) -> bool:
     """Do this agent's settings here have the hook that tells it a file is free? Not if it was
     connected by an older Relay: connecting it again adds that."""
     agent = next((a for a in AGENTS.values() if a.name == name), None)
+    if agent is not None:  # Grok Build's app window runs Cursor's hooks: those can wake it too
+        for other in AGENTS.values():
+            if agent.key in hooks.AGENTS[other.key].run_by and _can_wake(folder, other):
+                return True
+    return _can_wake(folder, agent)
+
+
+def _can_wake(folder: Path, agent: AgentSetup | None) -> bool:
     wakes = hooks.AGENTS[agent.key].wakes if agent else ""
     if not wakes:
         return False
     event = "wait" if wakes == "background" else "stop"
     try:
         groups = json.loads((folder / agent.hooks_file).read_text("utf-8"))["hooks"][agent.events[event][0]]
+        if agent.style == "cursor":  # handlers listed straight under the event
+            groups = [{"hooks": groups}]
         return any(f"hook {event} --agent {agent.key}" in h.get("command", "") and h.get("timeout", 0) >= waits.MAX
                    for g in groups for h in g["hooks"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -315,7 +340,7 @@ def _add_hooks(settings: dict, agent: AgentSetup) -> dict:
         if agent.style == "copilot":
             listed.append({"type": "command", "command": command, "timeoutSec": _timeout(agent, event)})
         elif agent.style == "cursor":
-            listed.append({"command": command})
+            listed.append({"command": command, "timeout": _timeout(agent, event)})  # seconds
         else:
             handler = {"type": "command", "command": command,
                        "timeout": _timeout(agent, event) * (1000 if agent.ms else 1)}

@@ -374,7 +374,28 @@ def test_the_page_starts_on_neither_screen_until_it_knows_who_is_signed_in():
 def test_the_page_is_told_which_agents_can_be_connected():
     with client() as c:
         choices = c.get("/api/state").json()["agent_choices"]
-    assert [a["name"] for a in choices] == ["Claude Code", "Codex", "Antigravity", "Grok Build"]  # only the tried ones
+    assert [a["name"] for a in choices] == ["Claude Code", "Codex", "Antigravity", "Grok Build", "Cursor"]
+
+
+def test_connecting_grok_build_connects_cursor_too(tmp_path, monkeypatch):
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    done = local_app._connect_agents(folder, ["grok"])
+    assert [d["agent"] for d in done] == ["grok", "cursor"] and all(d["ok"] for d in done)
+    assert (folder / ".grok" / "config.toml").exists() and (folder / ".cursor" / "mcp.json").exists()
+    assert (folder / ".cursor" / "hooks.json").exists()
+    assert local_app._connect_agents(folder, ["grok", "cursor"])[1]["agent"] == "cursor"  # once each
+    page = local_app.PAGE.read_text(encoding="utf-8")
+    assert 'grok.addEventListener("change", () => { if (grok.checked) cursor.checked = true; })' in page
+
+
+def test_grok_still_connects_when_cursors_file_cant_be_read(tmp_path):
+    folder = tmp_path / "proj"
+    (folder / ".cursor").mkdir(parents=True)
+    (folder / ".cursor" / "mcp.json").write_text("{ // a comment Relay can't read\n}")
+    grok, cursor = local_app._connect_agents(folder, ["grok"])
+    assert grok["ok"] and not cursor["ok"] and "mcpServers" in cursor["message"]
+    assert (folder / ".cursor" / "mcp.json").read_text().startswith("{ //")  # left alone
 
 
 def test_the_board_for_a_project_this_computer_doesnt_know_is_refused():

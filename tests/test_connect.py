@@ -5,7 +5,7 @@ import tomllib
 
 import pytest
 
-from relay_cli import connect, hooks
+from relay_cli import connect, waits, hooks
 
 
 def read(path):
@@ -111,7 +111,11 @@ def test_every_agent_gets_three_hooks_named_for_it(tmp_path):
         connect.connect(tmp_path, key)
         found = commands(read(tmp_path / agent.hooks_file))
         for event in hooks.EVENTS:
-            assert f"relay hook {event} --agent {key}" in found, (key, event)
+            wanted = f"relay hook {event} --agent {key}"
+            if event == "tool":  # only agents whose other hooks can't reach the model (Cursor)
+                assert (wanted in found) == hooks.find_agent(key).tool_hook, key
+            else:
+                assert wanted in found, (key, event)
         assert hooks.find_agent(key).name == agent.name  # the board and the hooks use one name
 
 
@@ -220,7 +224,50 @@ def test_cursor_hooks(tmp_path):
     connect.connect(tmp_path, "cursor")
     settings = read(tmp_path / ".cursor" / "hooks.json")
     assert settings["version"] == 1
-    assert settings["hooks"]["afterFileEdit"] == [{"command": "relay hook edit --agent cursor"}]
+    assert settings["hooks"]["afterFileEdit"] == [{"command": "relay hook edit --agent cursor", "timeout": 10}]
+    assert settings["hooks"]["beforeSubmitPrompt"] == [{"command": "relay hook prompt --agent cursor", "timeout": 15}]
+    # Its stop hook waits (up to waits.MAX) for a file it was refused, then wakes it: a followup_message.
+    [stop] = settings["hooks"]["stop"]
+    assert stop["command"] == "relay hook stop --agent cursor" and stop["timeout"] >= waits.MAX
+    assert connect.can_wake(tmp_path, "Cursor")
+    mcp = read(tmp_path / ".cursor" / "mcp.json")["mcpServers"]["relay"]
+    assert mcp == {"command": "relay", "args": ["mcp", "--folder", "${workspaceFolder}", "--agent", "Cursor"]}
+
+
+def test_cursor_keeps_other_hooks_and_connecting_twice_changes_nothing(tmp_path):
+    (tmp_path / ".cursor").mkdir()
+    theirs = {"command": "./format.sh", "timeout": 5}
+    (tmp_path / ".cursor" / "hooks.json").write_text(json.dumps(
+        {"version": 1, "hooks": {"afterFileEdit": [theirs], "beforeShellExecution": [{"command": "audit"}]}}))
+    connect.connect(tmp_path, "cursor")
+    first = (tmp_path / ".cursor" / "hooks.json").read_text()
+    connect.connect(tmp_path, "cursor")
+    assert (tmp_path / ".cursor" / "hooks.json").read_text() == first and connect.plan(tmp_path, "cursor") == []
+    hooks_now = read(tmp_path / ".cursor" / "hooks.json")["hooks"]
+    assert hooks_now["afterFileEdit"][0] == theirs and len(hooks_now["afterFileEdit"]) == 2
+    assert hooks_now["beforeShellExecution"] == [{"command": "audit"}]
+    connect.disconnect(tmp_path, "cursor")
+    left = read(tmp_path / ".cursor" / "hooks.json")["hooks"]
+    assert left == {"afterFileEdit": [theirs], "beforeShellExecution": [{"command": "audit"}]}
+
+
+def test_an_older_cursor_connection_is_noticed_and_redone(tmp_path):
+    # Connected by an older Relay: no timeouts, so its stop hook can't wait for a free file.
+    (tmp_path / ".cursor").mkdir()
+    (tmp_path / ".cursor" / "hooks.json").write_text(json.dumps({"version": 1, "hooks": {
+        "stop": [{"command": "relay hook stop --agent cursor"}]}}))
+    assert not connect.can_wake(tmp_path, "Cursor")
+    connect.connect(tmp_path, "cursor")
+    assert connect.can_wake(tmp_path, "Cursor")
+    assert len(read(tmp_path / ".cursor" / "hooks.json")["hooks"]["stop"]) == 1  # replaced, not added
+
+
+def test_grok_build_connects_cursor_too():
+    assert connect.with_partners(["grok"]) == ["grok", "cursor"]
+    assert connect.with_partners(["cursor", "grok"]) == ["cursor", "grok"]  # once each
+    assert connect.with_partners(["claude-code"]) == ["claude-code"]
+    assert connect.with_partners([]) == []
+    assert "cursor" in connect.OFFERED
 
 
 def test_hooks_laid_out_unexpectedly_are_left_alone(tmp_path):
@@ -335,3 +382,9 @@ def test_the_disconnect_plan_writes_nothing(tmp_path):
     changes = connect.plan_disconnect(tmp_path, "cursor")
     assert {c.file for c in changes} == {".cursor/mcp.json", ".cursor/hooks.json"}
     assert all(c.after is None for c in changes) and files_of(tmp_path) == before
+
+
+def test_grok_builds_app_window_can_be_woken_through_cursors_hooks(tmp_path):
+    connect.connect(tmp_path, "cursor")  # Cursor only: Grok Build's app window runs these
+    assert connect.can_wake(tmp_path, "Grok Build") and connect.can_wake(tmp_path, "Cursor")
+    assert not connect.can_wake(tmp_path / "elsewhere", "Grok Build")

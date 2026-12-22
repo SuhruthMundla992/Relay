@@ -1565,6 +1565,10 @@ function agentPicker(boxId) {
     <div class="agent-picks" ${on ? "" : "hidden"}>${state.agent_choices.map((a) =>
       `<label title="Adds Relay to ${esc(a.file)}"><input type="checkbox" value="${esc(a.key)}" ${picked.has(a.key) ? "checked" : ""}> ${esc(a.name)}</label>`).join("")}</div>`;
   box.querySelector("[data-connect]").addEventListener("change", (e) => { box.querySelector(".agent-picks").hidden = !e.target.checked; });
+  // Grok Build's app window uses Cursor's settings, so choosing Grok Build ticks Cursor too (connect.TOGETHER).
+  const grok = box.querySelector('.agent-picks input[value="grok"]');
+  const cursor = box.querySelector('.agent-picks input[value="cursor"]');
+  if (grok && cursor) grok.addEventListener("change", () => { if (grok.checked) cursor.checked = true; });
 }
 
 function pickedAgents(boxId) {
