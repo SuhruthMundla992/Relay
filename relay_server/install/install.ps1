@@ -28,8 +28,9 @@
     relay use-server $server
     $sameServer = $LASTEXITCODE -eq 0
 
-    # Run Relay now, quietly, and whenever you log in: no window to keep open.
+    # Run Relay now, quietly, and whenever you log in: no window to keep open. And a shortcut to start it.
     try { relay autostart on | Out-Null } catch { }
+    try { relay shortcut on | Out-Null } catch { }  # a Relay shortcut, and Start Relay buttons
     relay app --background
     $started = $LASTEXITCODE -eq 0
 

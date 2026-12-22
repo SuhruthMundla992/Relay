@@ -71,7 +71,7 @@ async def test_sh_with_uv_already_there(tmp_path, offered):
     assert f"relay use-server {SERVER}" in lines
     # Stops a running Relay before replacing its files; afterwards starts it quietly, and at every log-in.
     relay = [c for c in lines if c.startswith("relay")]
-    assert relay == ["relay app --stop", f"relay use-server {SERVER}", "relay autostart on", "relay app --background"]
+    assert relay == ["relay app --stop", f"relay use-server {SERVER}", "relay autostart on", "relay shortcut on", "relay app --background"]
     assert lines.index("relay app --stop") < next(i for i, c in enumerate(lines) if c.startswith("uv tool install"))
     assert f"Relay is installed and running. Go back to {SERVER} and click Sign in with Google." in done.stdout
 
@@ -101,7 +101,7 @@ async def test_sh_on_a_computer_without_relay_yet(tmp_path, offered):
     done = run_sh(tmp_path, await script("install.sh", offered), bin_)
     assert done.returncode == 0, done.stderr
     relay = [c for c in calls(log) if c.startswith("relay")]
-    assert relay == [f"relay use-server {SERVER}", "relay autostart on", "relay app --background"]  # nothing to stop
+    assert relay == [f"relay use-server {SERVER}", "relay autostart on", "relay shortcut on", "relay app --background"]  # nothing to stop
 
 
 @needs_bash
@@ -174,7 +174,7 @@ async def test_ps1_with_uv_already_there(tmp_path, offered):
     assert any(f"uv tool install --force --reinstall --python 3.12 {SERVER}/download/{WHEEL}" in c for c in lines)
     assert any(f"relay use-server {SERVER}" in c for c in lines)
     relay = [c.strip() for c in lines if c.startswith("relay")]
-    assert relay == ["relay app --stop", f"relay use-server {SERVER}", "relay autostart on", "relay app --background"]
+    assert relay == ["relay app --stop", f"relay use-server {SERVER}", "relay autostart on", "relay shortcut on", "relay app --background"]
     assert f"Relay is installed and running. Go back to {SERVER} and click Sign in with Google." in done.stdout
 
 
