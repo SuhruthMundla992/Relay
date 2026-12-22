@@ -60,6 +60,9 @@ load_token(project_id) -> (server_url, token), or None if you haven't joined
 - **HTTPS only:** an `http://` address is refused unless it's this laptop, so a token is never sent unencrypted.
 - If your own server moves to a new address, change `server_url` with a separate, deliberate command.
 
+## Which server: `server.json` (written Dec 21, 2026)
+`<home>/.relay/server.json` holds the server `relay use-server` chose; the installer runs it. Order: `--server`, then `RELAY_SERVER`, then `server.json`, then this computer's own server (`LOCAL_SERVER`). Choosing a server is refused if `login.json` already has projects on another one, like joining is.
+
 ## Pseudocode
 ```
 STATE_DIR = ".relay"

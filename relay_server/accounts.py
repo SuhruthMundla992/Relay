@@ -33,7 +33,7 @@ from relay_core.schemas import (
     SignIn,
     SignInSetup,
 )
-from relay_server import projects
+from relay_server import limits, projects
 from relay_server.auth import SignedInAccount, bearer_token, current_account, hash_token, new_device_token
 from relay_server.config import Settings
 from relay_server.db import Database
@@ -256,7 +256,12 @@ async def sign_in_setup_route(request: Request) -> SignInSetup:
     return SignInSetup(google=True, supabase_url=settings.supabase_url, anon_key=settings.supabase_anon_key)
 
 
-@router.post("/sign-in")
+def _not_too_often(request: Request) -> None:
+    """Each sign-in makes the server ask Supabase, so one address can't make it ask without end."""
+    request.app.state.sign_in_limit.check(limits.address(request))
+
+
+@router.post("/sign-in", dependencies=[Depends(_not_too_often)])
 async def sign_in_route(body: SignIn, request: Request, settings: Settings = Depends(_google)) -> SignedIn:
     who = await request.app.state.check_sign_in(body.access_token)
     if who is None:

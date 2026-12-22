@@ -23,6 +23,8 @@ log = logging.getLogger(__name__)
 
 LOGIN_FILE = "login.json"
 DAEMON_FILE = "daemon.json"
+SERVER_FILE = "server.json"  # the server `relay use-server` chose (the installer runs it)
+LOCAL_SERVER = "http://127.0.0.1:8000"  # this computer's own server, for trying Relay alone
 
 
 class DaemonAlreadyRunning(Exception):
@@ -100,6 +102,20 @@ def save_login(project_id: str, token: str, server_url: str, home: Path | None =
         os.chmod(path, 0o600)  # readable only by you (macOS/Linux; Windows home folders are private already)
     except OSError:
         pass
+
+
+def default_server(home: Path | None = None) -> str:
+    """RELAY_SERVER, else the server `relay use-server` chose, else this computer's own server."""
+    chosen = (load(home or Path.home(), SERVER_FILE, None) or {}).get("server_url")
+    return os.environ.get("RELAY_SERVER") or chosen or LOCAL_SERVER
+
+
+def choose_server(url: str, home: Path | None = None) -> str:
+    """Make `url` the server Relay uses from now on. Refused if this computer's projects are on another."""
+    url = check_server_url(url)
+    check_same_server(url, home)
+    save(home or Path.home(), SERVER_FILE, {"server_url": url})
+    return url
 
 
 def check_server_url(url: str) -> str:

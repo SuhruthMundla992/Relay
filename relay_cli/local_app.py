@@ -39,7 +39,6 @@ from pydantic import ValidationError
 from relay_cli import account, config, connect, history, popup, tls
 from relay_cli.api_client import ApiClient, NotLoggedIn, Refused, TooManyTries
 from relay_cli.daemon import SETTINGS_FILE, link_folder, relay_home, run_folder
-from relay_cli.main import DEFAULT_SERVER
 from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
 from relay_core.schemas import (DeleteProject, Moment, ProjectJoined, ProjectSettings, PromptSharing, Recall, ResolveConflict,
                                 RestoreAnswer, RestoreRequest, RestoreScope, SignInSetup)
@@ -65,9 +64,10 @@ class Problem(Exception):
 # --- Which server, and which folders this computer knows ---
 
 def server_url() -> str:
-    """The server this computer already uses, else RELAY_SERVER, else this computer's own server."""
+    """The server this computer already uses, else RELAY_SERVER, else the one `relay use-server` chose,
+    else this computer's own server."""
     login = config.load(relay_home(), config.LOGIN_FILE, None) or {}
-    return login.get("server_url") or os.environ.get("RELAY_SERVER") or DEFAULT_SERVER
+    return login.get("server_url") or config.default_server(relay_home())
 
 
 def known_projects() -> list[dict]:

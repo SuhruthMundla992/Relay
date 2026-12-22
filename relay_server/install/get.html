@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Get Relay</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f7f7f5; color: #1f1f1f;
+         margin: 0; display: flex; justify-content: center; }
+  main { max-width: 640px; width: 100%; padding: 56px 24px; }
+  h1 { font-size: 28px; margin: 0 0 8px; }
+  p { line-height: 1.5; color: #444; }
+  h2 { font-size: 16px; margin: 32px 0 8px; }
+  .cmd { display: flex; gap: 8px; align-items: stretch; }
+  code { flex: 1; background: #1f1f1f; color: #f2f2f2; padding: 12px 14px; border-radius: 8px;
+         font-size: 14px; overflow-x: auto; white-space: nowrap; }
+  button { border: 1px solid #ccc; background: white; border-radius: 8px; padding: 0 14px; cursor: pointer; }
+  ol { line-height: 1.7; color: #444; padding-left: 20px; }
+  .small { font-size: 13px; color: #777; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Get Relay</h1>
+  <p>Relay keeps your team's project folders in sync and lets your coding agents work together without
+     overwriting each other. Install it once on each computer.</p>
+
+  <h2>Windows (PowerShell)</h2>
+  <div class="cmd"><code id="win">irm __SERVER__/install.ps1 | iex</code><button data-copy="win">Copy</button></div>
+
+  <h2>Mac or Linux (Terminal)</h2>
+  <div class="cmd"><code id="nix">curl -fsSL __SERVER__/install.sh | sh</code><button data-copy="nix">Copy</button></div>
+
+  <h2>Then</h2>
+  <ol>
+    <li>Open a new terminal and run <b>relay app</b>.</li>
+    <li>Sign in with Google.</li>
+    <li>Make a project, or join one with the code a teammate gave you.</li>
+  </ol>
+  <p class="small">It takes about a minute. It installs uv (which brings its own Python), then Relay.
+     You can read each script first: <a href="__SERVER__/install.ps1">Windows</a>,
+     <a href="__SERVER__/install.sh">Mac and Linux</a>.</p>
+</main>
+<script>
+  for (const button of document.querySelectorAll("button[data-copy]")) {
+    button.addEventListener("click", async () => {
+      await navigator.clipboard.writeText(document.getElementById(button.dataset.copy).textContent);
+      button.textContent = "Copied";
+      setTimeout(() => { button.textContent = "Copy"; }, 1500);
+    });
+  }
+</script>
+</body>
+</html>

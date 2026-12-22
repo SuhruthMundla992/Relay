@@ -35,6 +35,13 @@ class Settings(BaseSettings):
     supabase_url: str | None = Field(None, validation_alias="SUPABASE_URL")
     supabase_anon_key: str | None = Field(None, validation_alias="SUPABASE_ANON_KEY")
 
+    # Hosting. Fly.io sets FLY_APP_NAME itself; then the public address is https://<name>.fly.dev unless
+    # RELAY_PUBLIC_URL says otherwise (say, your own domain), and Fly's proxy names each visitor's address.
+    fly_app: str | None = Field(None, validation_alias="FLY_APP_NAME")
+    public_url_setting: str | None = Field(None, validation_alias="RELAY_PUBLIC_URL")
+    # The folder holding the Relay package (.whl) that laptops install from this server. Unset: none offered.
+    downloads: Path | None = Field(None, validation_alias="RELAY_DOWNLOADS")
+
     # The Google accounts (comma-separated emails) that may open the operator's dev page. Empty: nobody.
     admin_emails: str = Field("", validation_alias="RELAY_ADMIN_EMAILS")
 
@@ -53,6 +60,13 @@ class Settings(BaseSettings):
             if key.strip():
                 read_key(key)  # raises a ValueError that doesn't show it
         return SecretStr(text) if text else None
+
+    @property
+    def public_url(self) -> str | None:
+        """This server's address as people outside reach it, or None (then it's read from each request)."""
+        if self.public_url_setting:
+            return self.public_url_setting.strip().rstrip("/")
+        return f"https://{self.fly_app}.fly.dev" if self.fly_app else None
 
     @property
     def admins(self) -> set[str]:

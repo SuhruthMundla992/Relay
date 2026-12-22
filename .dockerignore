@@ -1,0 +1,9 @@
+# Only the code goes into the image: never secrets, tests or local files.
+*
+!pyproject.toml
+!relay_core/
+!relay_server/
+!relay_cli/
+**/__pycache__/
+**/*.pyc
+**/.env

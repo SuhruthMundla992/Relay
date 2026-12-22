@@ -228,3 +228,11 @@ def test_resolving_a_paused_file(server_url, tmp_path):
     assert done.exit_code == 0 and "Decided: mine" in done.output, done.output
     again = relay("resolve", "a.py", "theirs", "--folder", sam)
     assert "Decided: mine" in again.output  # the first decision stands
+
+
+def test_use_server_is_remembered_for_later_commands(tmp_path):
+    out = relay("use-server", "https://relay-team.fly.dev")
+    assert out.exit_code == 0 and "https://relay-team.fly.dev" in out.output
+    assert config.default_server(tmp_path / "home") == "https://relay-team.fly.dev"
+    refused = relay("use-server", "http://relay.example")
+    assert refused.exit_code == 1 and "https://" in refused.output

@@ -19,7 +19,7 @@ from relay_cli.daemon import NotLinked, link_folder, read_link, relay_home, run_
 from relay_cli.sync_engine import HELD_FILE, UNSENT_FILE, Offline
 from relay_core.schemas import ProjectSettings, ResolveConflict, RestoreAnswer, RestoreRequest, RestoreScope
 
-DEFAULT_SERVER = "http://127.0.0.1:8000"
+DEFAULT_SERVER = config.LOCAL_SERVER  # used when nothing chose another server
 JOIN_CHECK_EVERY = 4.0  # seconds between asking whether the owner has let you in
 
 
@@ -30,7 +30,9 @@ app = typer.Typer(help="Relay: keep a project folder in sync with your team.", n
                   add_completion=False)
 
 FOLDER = typer.Option(Path("."), "--folder", "-f", help="The project folder (default: here).")
-SERVER = typer.Option(DEFAULT_SERVER, "--server", "-s", envvar="RELAY_SERVER", help="The Relay server's address.")
+SERVER = typer.Option(None, "--server", "-s", envvar="RELAY_SERVER", show_default=False,
+                      callback=lambda url: url or config.default_server(relay_home()),
+                      help="The Relay server's address (default: the one `relay use-server` chose).")
 NAME = typer.Option(..., "--name", "-n", help="Your name, as teammates will see it.")
 
 # A moment in the project's history: give one.
@@ -514,6 +516,17 @@ def hook(event: str = typer.Argument("", help="prompt, edit or stop."),
     printed = hooks.main(event, agent)  # never raises: a hook must never fail the agent
     if printed:
         typer.echo(printed)
+
+
+@app.command("use-server")
+def use_server(url: str = typer.Argument(..., help="The server's address, like https://relay-team.fly.dev.")) -> None:
+    """Use this Relay server from now on. The installer runs it for you."""
+    try:
+        url = config.choose_server(url, relay_home())
+    except (config.InsecureServer, config.DifferentServer) as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"Relay will use {url}.")
 
 
 @app.command("app")
