@@ -374,6 +374,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="#5f6670" stroke-width="1.2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
         <p>No projects yet. Make one, or join one with a code.</p>
       </div>
+      <div class="waiting" id="elsewhere" hidden></div>
       <div class="waiting" id="waiting" hidden></div>
     </div>
   </section>
@@ -595,11 +596,12 @@ function render() {
   renderServer();
   renderAccount();
   renderWaiting();
+  renderElsewhere();
   renderPopups();
   const query = $("search").value.trim().toLowerCase();
   const shown = state.projects.filter((p) => !query || p.name.toLowerCase().includes(query) || p.folder.toLowerCase().includes(query));
   $("table").hidden = state.projects.length === 0;
-  $("empty").hidden = state.projects.length !== 0;
+  $("empty").hidden = state.projects.length !== 0 || (state.elsewhere || []).length !== 0;
   setHtml($("rows"), shown.map((p) => {
     const s = status(p);
     return `<tr data-id="${esc(p.id)}" tabindex="0">
@@ -689,6 +691,24 @@ $("signOut").addEventListener("click", async () => {
 });
 
 // --- Waiting to join (the owner hasn't answered) ---
+// Your projects that aren't on this computer yet (another laptop of yours set them up): one click joins
+// again, which needs nobody's OK, and asks only where the folder goes.
+function renderElsewhere() {
+  const e = state.elsewhere || [];
+  $("elsewhere").hidden = e.length === 0;
+  setHtml($("elsewhere"), !e.length ? "" : `<h2>Not on this computer yet</h2>` + e.map((p) =>
+    `<div class="item"><div class="grow"><div><b>${esc(p.name)}</b> · <span class="code">${esc(p.code)}</span></div>
+      <div class="hint">${p.owner ? "Your project" : "You're a member"}, set up on another computer. Set it up here to sync its files to this one.</div></div>
+      <button class="btn small primary" data-setup="${esc(p.code)}">Set up here</button></div>`).join(""));
+}
+$("elsewhere").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-setup]"); if (!b) return;
+  openForm("joinDlg", "joinPlace", "joinPlace", "joinError");
+  $("joinCode").value = b.dataset.setup;
+  if (!$("joinYou").value && state.account) $("joinYou").value = state.account.name || "";
+  previewJoin();
+});
+
 function renderWaiting() {
   const w = state.waiting;
   $("waiting").hidden = w.length === 0;

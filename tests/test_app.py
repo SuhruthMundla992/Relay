@@ -1086,3 +1086,28 @@ def test_the_page_has_pause_quit_and_start_buttons():
         assert needed in page, needed
     assert 'id="off"' not in page  # no separate "off" page: Quit goes to the website, where Start Relay is
     assert ".pausedbar[hidden] { display: none; }" in page  # hidden until needed (Dec 22 bug)
+
+
+@pytest.mark.real_db
+def test_your_projects_follow_your_account_to_another_computer(google_server, tmp_path, monkeypatch):
+    """Dec 22: signed in on a new laptop, the list was empty, though the account was in a project."""
+    monkeypatch.setenv("RELAY_SERVER", google_server)
+    with client() as c:
+        sign_in(c, "ana")
+        made = c.post("/api/projects", json={"name": "demo", "your_name": "Ana", "location": str(tmp_path / "a")}).json()
+        _run(c, c.app.state.check_account())
+        assert c.get("/api/state").json()["elsewhere"] == []  # set up here already
+
+    monkeypatch.setenv("RELAY_HOME", str(tmp_path / "home2"))  # Ana's other laptop
+    with client() as c:
+        assert c.get("/api/state").json()["elsewhere"] == []  # not signed in: nothing to show
+        sign_in(c, "ana")
+        _run(c, c.app.state.check_account())
+        [other] = c.get("/api/state").json()["elsewhere"]
+        assert other == {"id": made["id"], "name": "demo", "code": made["code"], "owner": True}
+        # "Set up here": joining again needs nobody's OK.
+        joined = c.post("/api/join", json={"code": other["code"], "your_name": "Ana", "location": str(tmp_path / "b")})
+        assert joined.status_code == 200 and joined.json()["waiting"] is False
+        state = c.get("/api/state").json()
+        assert state["elsewhere"] == [] and [p["id"] for p in state["projects"]] == [made["id"]]
+        assert (tmp_path / "b" / "demo").is_dir()

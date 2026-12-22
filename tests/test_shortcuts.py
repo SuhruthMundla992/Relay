@@ -1,8 +1,10 @@
-"""Tests for relay_cli/shortcuts.py: the Relay shortcut and relay:// links (Start Relay buttons).
+"""Tests for relay_cli/shortcuts.py: the Relay shortcut and relay:// links (the website's Sign in).
 
 Nothing real is written: the Start menu, the registry, ~/Applications and the app menu are all stand-ins."""
 
+import json
 import sys
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -55,17 +57,44 @@ def test_linux_without_desktop_tools_still_makes_the_entry(monkeypatch, tmp_path
     assert shortcuts.shortcuts_present()
 
 
-def test_mac_app_claims_relay_links(monkeypatch, tmp_path):
+def test_mac_app_is_an_applet_that_gets_relay_links(monkeypatch, tmp_path):
+    """A Mac sends a relay:// link to the app as an Apple event, never as an argument (Dec 22): only an
+    AppleScript applet's `on open location` gets it."""
     monkeypatch.setattr(shortcuts.sys, "platform", "darwin")
-    shortcuts.shortcuts(True)
+    ran = []
+
+    def run(args, **kw):
+        ran.append(args)
+        if args[0] == "osacompile":  # what osacompile makes, roughly
+            ran.append(Path(args[-1]).read_text())
+            out = Path(args[2]) / "Contents"
+            out.mkdir(parents=True)
+            (out / "Info.plist").write_text("<plist/>")
+    monkeypatch.setattr(shortcuts.subprocess, "run", run)
     app = tmp_path / "home" / "Applications" / "Relay.app"
-    plist = (app / "Contents" / "Info.plist").read_text()
-    assert "<string>relay</string>" in plist and "<key>LSUIElement</key><true/>" in plist
-    script = (app / "Contents" / "MacOS" / "Relay").read_text()
-    assert script.startswith("#!/bin/sh\n") and "'/opt/my tools/python' -m relay_cli.main app --background --open" in script
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    (app / "Contents" / "MacOS" / "Relay").write_text("#!/bin/sh\nexec old")  # an older Relay.app: replaced
+    shortcuts.shortcuts(True)
+
+    script = ran[1]
+    assert "on open location theLink" in script and "quoted form of theLink" in script
+    assert "\"'/opt/my tools/python' -m relay_cli.main app --background\" & \" \" & quoted form of theLink" in script
+    assert "on run" in script and "-m relay_cli.main app --background --open" in script
+    assert not (app / "Contents" / "MacOS" / "Relay").exists()
+    plist = str(app / "Contents" / "Info.plist")
+    edits = [a for a in ran if isinstance(a, list) and a[0] == "plutil"]
+    assert ["plutil", "-replace", "CFBundleIdentifier", "-string", shortcuts.APP_ID, plist] in edits
+    assert ["plutil", "-replace", "LSUIElement", "-bool", "YES", plist] in edits
+    schemes = next(e for e in edits if e[2] == "CFBundleURLTypes")
+    assert json.loads(schemes[4]) == [{"CFBundleURLName": shortcuts.APP_ID, "CFBundleURLSchemes": ["relay"]}]
+    assert any(a[0] == "codesign" for a in ran if isinstance(a, list))  # re-signed after the edits
     assert shortcuts.shortcuts_present()
     shortcuts.shortcuts(False)
     assert not app.exists() and not shortcuts.shortcuts_present()
+
+
+def test_applescript_strings_are_quoted():
+    assert shortcuts._applescript_text('a "b" \\c') == '"a \\"b\\" \\\\c"'
 
 
 def test_windows_adds_two_shortcuts_and_the_relay_link(monkeypatch, stand_ins):

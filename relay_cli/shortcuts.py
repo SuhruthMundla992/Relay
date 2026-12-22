@@ -3,7 +3,7 @@
 `relay shortcut on` (the installer runs it) adds:
 - a **Relay** shortcut: Start menu and desktop on Windows, ~/Applications on a Mac, the app menu on Linux.
   It starts Relay quietly (if it isn't running) and opens its page.
-- the **relay://** link, so the website's Start Relay and Sign in buttons can start it, like Zoom's
+- the **relay://** link, so the website's Sign in button can start it, like Zoom's
   "Open Zoom". The browser asks first. A link can only start Relay and open Relay's own page (page_for).
 """
 
@@ -127,50 +127,65 @@ def _win_scheme_present() -> bool:
         return False
 
 
-# --- Mac: ~/Applications/Relay.app (a tiny app: its Info.plist also claims relay://) ---
+# --- Mac: ~/Applications/Relay.app, a tiny AppleScript app that also claims relay:// ---
+# A Mac doesn't pass a relay:// link to the program it starts, as Windows and Linux do: it sends the
+# link as an Apple event ("open location") to the app. A shell script can't receive that, so Sign in
+# started nothing useful (Dec 22, a Mac). An AppleScript applet can: `on open location` gets the link.
 
 def _mac_app() -> Path:
     return _home() / "Applications" / "Relay.app"
 
 
-def _mac_files(command: list[str]) -> dict[str, str]:
-    import shlex
-    from xml.sax.saxutils import escape
+def _applescript_text(text: str) -> str:
+    """An AppleScript string literal."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
-    plist = f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key><string>Relay</string>
-  <key>CFBundleIdentifier</key><string>{APP_ID}</string>
-  <key>CFBundleExecutable</key><string>Relay</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>1</string>
-  <key>LSUIElement</key><true/>
-  <key>CFBundleURLTypes</key>
-  <array><dict>
-    <key>CFBundleURLName</key><string>{escape(APP_ID)}</string>
-    <key>CFBundleURLSchemes</key><array><string>{SCHEME}</string></array>
-  </dict></array>
-</dict>
-</plist>
-"""
-    script = f"#!/bin/sh\nexec {shlex.join(command)}\n"
-    return {"Contents/Info.plist": plist, "Contents/MacOS/Relay": script}
+
+def _mac_script() -> str:
+    """The applet: opened from a relay:// link, Relay reads the link; opened as an app, it starts Relay
+    and opens its page. Both start Relay in the background and return (the applet then quits)."""
+    import shlex
+
+    link = _applescript_text(shlex.join(link_command()))
+    start = _applescript_text(shlex.join(shortcut_command()))
+    return (f"on open location theLink\n"
+            f"\tdo shell script {link} & \" \" & quoted form of theLink & \" > /dev/null 2>&1\"\n"
+            f"end open location\n"
+            f"on run\n"
+            f"\tdo shell script {start} & \" > /dev/null 2>&1\"\n"
+            f"end run\n")
+
+
+def _mac_plist_changes() -> list[list[str]]:
+    """plutil edits to the applet's Info.plist: our id, no Dock icon, and relay:// links."""
+    import json
+
+    schemes = json.dumps([{"CFBundleURLName": APP_ID, "CFBundleURLSchemes": [SCHEME]}])
+    return [["-replace", "CFBundleIdentifier", "-string", APP_ID],
+            ["-replace", "CFBundleName", "-string", "Relay"],
+            ["-replace", "LSUIElement", "-bool", "YES"],
+            ["-replace", "CFBundleURLTypes", "-json", schemes]]
 
 
 def _mac(on: bool) -> None:
     import shutil
+    import tempfile
 
     app = _mac_app()
+    shutil.rmtree(app, ignore_errors=True)  # an older Relay.app (a shell script) is replaced
     if not on:
-        shutil.rmtree(app, ignore_errors=True)
         return
-    for name, text in _mac_files(shortcut_command()).items():
-        path = app / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    (app / "Contents/MacOS/Relay").chmod(0o755)
+    app.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        source = Path(scratch) / "relay.applescript"
+        source.write_text(_mac_script(), encoding="utf-8")
+        subprocess.run(["osacompile", "-o", str(app), str(source)], check=True, capture_output=True, timeout=60)
+    plist = str(app / "Contents" / "Info.plist")
+    for change in _mac_plist_changes():
+        subprocess.run(["plutil", *change, plist], check=True, capture_output=True, timeout=30)
+    # Changing Info.plist breaks the applet's signature, and a Mac with Apple silicon won't open an app
+    # whose signature is broken: sign it again, for this computer only.
+    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], capture_output=True, timeout=60)
     register = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework"
                     "/Support/lsregister")
     if register.exists():  # so relay:// links find it straight away
