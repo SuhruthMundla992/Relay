@@ -15,6 +15,9 @@ echo "Installing Relay..."
 uv tool install --force --reinstall --python 3.12 "$server/download/$package"
 uv tool update-shell >/dev/null 2>&1 || true
 
-relay use-server "$server"
 echo ""
-echo "Relay is installed. Open a new terminal and run:  relay app"
+if relay use-server "$server"; then
+  echo "Relay is installed. Open a new terminal and run:  relay app"
+else
+  echo "Relay is installed, but it still uses your old server (see above). Open a new terminal and run:  relay app"
+fi

@@ -5,13 +5,16 @@ Nothing here needs signing in: it's what people use before they have Relay at al
 
 from __future__ import annotations
 
+import html
+import re
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 
 FILES = Path(__file__).parent / "install"
-SCRIPTS = {"install.ps1": "Windows", "install.sh": "Mac and Linux"}
+# A plain host name or IP address, with an optional port: nothing that could break out of a script or the page.
+PLAIN_HOST = re.compile(r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?")
 
 router = APIRouter()
 
@@ -26,13 +29,24 @@ def package(request: Request) -> Path | None:
 
 
 def server_address(request: Request) -> str:
-    """This server as people outside reach it: the setting if there is one, else the request's own address."""
-    return request.app.state.settings.public_url or str(request.base_url).rstrip("/")
+    """This server as people outside reach it: the setting if there is one, else the request's own address.
+
+    The request's Host header is whatever the caller typed, so it's only used when it's a plain host name."""
+    public = request.app.state.settings.public_url
+    if public:
+        return public
+    host = request.headers.get("host", "")
+    if not PLAIN_HOST.fullmatch(host):
+        raise HTTPException(400, "That isn't a plain server address.")
+    return f"{request.url.scheme}://{host}"
 
 
 def _filled(name: str, request: Request, wheel: Path) -> str:
     text = (FILES / name).read_text(encoding="utf-8").replace("\r\n", "\n")  # sh can't run Windows line ends
-    return text.replace("__SERVER__", server_address(request)).replace("__PACKAGE__", wheel.name)
+    server, package = server_address(request), wheel.name
+    if name.endswith(".html"):
+        server, package = html.escape(server), html.escape(package)
+    return text.replace("__SERVER__", server).replace("__PACKAGE__", package)
 
 
 def _offered(request: Request) -> Path:

@@ -32,5 +32,8 @@
 
 Never set `RELAY_DEV_MODE` on Fly: the server refuses to start with it while listening beyond this computer.
 
+## Testing
+The regular tests run on GitHub. A deeper suite (`deep_tests/`, see its README) runs only by hand: `python -m pytest deep_tests -q`.
+
 ## Updating
 `fly deploy --ha=false` again. Laptops get the new package by running the install command again.

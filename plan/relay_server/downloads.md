@@ -20,7 +20,9 @@ None of these need signing in: people use them before they have Relay.
 2. `uv tool install` the package from this server.
 3. `relay use-server <this server>`, so Relay talks to it from then on.
 
-The scripts and page live in `relay_server/install/` with `__SERVER__` and `__PACKAGE__` blanks, filled in on each request. The server's address is `public_url` (see `config.md`), else the request's own address.
+The scripts and page live in `relay_server/install/` with `__SERVER__` and `__PACKAGE__` blanks, filled in on each request. The server's address is `public_url` (see `config.md`, which checks it's a plain https address), else the request's own address, but only if its Host header is a plain host name (otherwise 400). The page's blanks are HTML-escaped.
+
+The Windows script runs inside `& { }`, so `irm ... | iex` leaves the person's PowerShell settings as they were. Both scripts say so plainly if `relay use-server` refused to switch (this computer's projects are on another server).
 
 ## Where the package comes from
 The Dockerfile builds it from the same code as the server and puts it in `RELAY_DOWNLOADS`. So laptops always get the version the server runs.

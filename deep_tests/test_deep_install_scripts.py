@@ -1,0 +1,231 @@
+"""Deep tests that RUN the install scripts, with pretend uv, curl and relay commands that only record
+what they were asked. Nothing is installed and nothing leaves this computer."""
+
+import os
+import subprocess
+
+import pytest
+
+from conftest import BASH, ON_WINDOWS, WHEEL, client, make_app
+
+SERVER = "https://relay-team.fly.dev"
+
+
+async def script(name, offered):
+    async with client(make_app(RELAY_DOWNLOADS=str(offered), FLY_APP_NAME="relay-team")) as http:
+        return (await http.get(f"/{name}")).text
+
+
+# --- install.sh (bash, the way `curl ... | sh` runs it) ---
+
+def fake_bin(tmp_path, uv_ok=True, have_uv=True):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    log = tmp_path / "calls.log"
+    rec = f'echo "$(basename "$0") $*" >> "{log.as_posix()}"'
+    (bin_ / "relay").write_text(f"#!/bin/sh\n{rec}\n")
+    uv = f"#!/bin/sh\n{rec}\n" + ("" if uv_ok else 'case "$1 $2" in "tool install") exit 3;; esac\n')
+    if have_uv:
+        (bin_ / "uv").write_text(uv)
+    # curl prints a script that "installs" uv into ~/.local/bin
+    (bin_ / "curl").write_text(f"#!/bin/sh\n{rec}\ncat <<'X'\nmkdir -p \"$HOME/.local/bin\"\n"
+                               f"printf '%s\\n' '#!/bin/sh' 'echo \"uv $*\" >> \"{log.as_posix()}\"' > \"$HOME/.local/bin/uv\"\n"
+                               "chmod +x \"$HOME/.local/bin/uv\"\nX\n")
+    for f in bin_.iterdir():
+        f.chmod(0o755)
+    return bin_, log
+
+
+def unix(path):
+    """C:/x -> /c/x: a drive colon in PATH would split it in two."""
+    s = path.as_posix()
+    return f"/{s[0].lower()}{s[2:]}" if ON_WINDOWS and s[1:2] == ":" else s
+
+
+def run_sh(tmp_path, text, bin_):
+    fake_home = tmp_path / "home"
+    fake_home.mkdir(exist_ok=True)
+    env = {"PATH": f"{unix(bin_)}:/usr/bin:/bin", "HOME": unix(fake_home)}
+    if ON_WINDOWS:  # Windows keeps "Path"; two path keys would let the real curl win
+        env = {**{k: v for k, v in os.environ.items() if k.upper() != "PATH"}, **env}
+    # Git's bash.exe puts its own folders first, so the pretend commands are put first again inside it.
+    return subprocess.run([BASH, "-c", f'export PATH="{unix(bin_)}:$PATH"; sh'], input=text, env=env,
+                          capture_output=True, text=True, timeout=60, encoding="utf-8")
+
+
+def calls(log):
+    return log.read_text().splitlines() if log.exists() else []
+
+
+needs_bash = pytest.mark.skipif(BASH is None, reason="no bash here")
+
+
+@needs_bash
+async def test_sh_with_uv_already_there(tmp_path, offered):
+    bin_, log = fake_bin(tmp_path)
+    done = run_sh(tmp_path, await script("install.sh", offered), bin_)
+    assert done.returncode == 0, done.stderr
+    lines = calls(log)
+    assert not any(c.startswith("curl") for c in lines)
+    assert f"uv tool install --force --reinstall --python 3.12 {SERVER}/download/{WHEEL}" in lines
+    assert f"relay use-server {SERVER}" in lines
+    assert "relay app" in done.stdout
+
+
+@needs_bash
+async def test_sh_installs_uv_first_when_missing(tmp_path, offered):
+    bin_, log = fake_bin(tmp_path, have_uv=False)
+    done = run_sh(tmp_path, await script("install.sh", offered), bin_)
+    assert done.returncode == 0, done.stderr
+    lines = calls(log)
+    assert lines[0].startswith("curl") and "astral.sh/uv/install.sh" in lines[0]
+    assert any(c.startswith("uv tool install") for c in lines)
+    assert f"relay use-server {SERVER}" in lines
+
+
+@needs_bash
+async def test_sh_stops_when_relay_doesnt_install(tmp_path, offered):
+    bin_, log = fake_bin(tmp_path, uv_ok=False)
+    done = run_sh(tmp_path, await script("install.sh", offered), bin_)
+    assert done.returncode != 0
+    assert not any(c.startswith("relay") for c in calls(log))
+    assert "Relay is installed" not in done.stdout
+
+
+@needs_bash
+async def test_sh_has_no_windows_line_ends_even_from_a_windows_checkout(tmp_path, offered, monkeypatch):
+    from relay_server import downloads
+
+    crlf = tmp_path / "install"
+    crlf.mkdir()
+    for f in downloads.FILES.iterdir():
+        (crlf / f.name).write_bytes(f.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    monkeypatch.setattr(downloads, "FILES", crlf)
+    text = await script("install.sh", offered)
+    assert "\r" not in text
+    bin_, log = fake_bin(tmp_path)
+    assert run_sh(tmp_path, text, bin_).returncode == 0
+
+
+# --- install.ps1 (Windows PowerShell 5.1, the way `irm ... | iex` runs it) ---
+
+needs_powershell = pytest.mark.skipif(not ON_WINDOWS, reason="Windows only")
+
+
+def fake_cmds(tmp_path, uv_ok=True):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    log = tmp_path / "calls.log"
+    (bin_ / "relay.cmd").write_text(f'@echo relay %*>> "{log}"\r\n')
+    fail = "" if uv_ok else '@if "%1 %2"=="tool install" exit /b 3\r\n'
+    (bin_ / "uv.cmd").write_text(f'@echo uv %*>> "{log}"\r\n{fail}')
+    return bin_, log
+
+
+def run_ps(tmp_path, text, bin_, before="", after=""):
+    path = tmp_path / "piped.ps1"
+    path.write_text(text, encoding="utf-8")
+    profile = tmp_path / "profile"
+    profile.mkdir(exist_ok=True)
+    command = (f"$env:Path = '{bin_};' + $env:Path; $env:USERPROFILE = '{profile}'; {before} "
+               f"Get-Content -Raw '{path}' | Invoke-Expression; {after}")
+    return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+                          capture_output=True, text=True, timeout=90)
+
+
+@needs_powershell
+async def test_ps1_with_uv_already_there(tmp_path, offered):
+    bin_, log = fake_cmds(tmp_path)
+    done = run_ps(tmp_path, await script("install.ps1", offered), bin_)
+    assert done.returncode == 0, done.stderr
+    lines = calls(log)
+    assert any(f"uv tool install --force --reinstall --python 3.12 {SERVER}/download/{WHEEL}" in c for c in lines)
+    assert any(f"relay use-server {SERVER}" in c for c in lines)
+    assert "relay app" in done.stdout
+
+
+@needs_powershell
+async def test_ps1_stops_when_relay_doesnt_install(tmp_path, offered):
+    bin_, log = fake_cmds(tmp_path, uv_ok=False)
+    done = run_ps(tmp_path, await script("install.ps1", offered), bin_, after="'AFTER-RAN'")
+    assert not any(c.startswith("relay") for c in calls(log))
+    assert "Relay is installed" not in done.stdout
+    assert "didn't install" in (done.stdout + done.stderr)
+
+
+@needs_powershell
+async def test_ps1_leaves_the_persons_shell_settings_alone(tmp_path, offered):
+    # iex runs the script in the person's own session: it must not change their error setting or leave
+    # its variables behind.
+    bin_, _ = fake_cmds(tmp_path)
+    done = run_ps(tmp_path, await script("install.ps1", offered), bin_,
+                  before="$ErrorActionPreference = 'Continue'; $server = 'mine';",
+                  after="'EAP=' + $ErrorActionPreference; 'SERVER=' + $server; 'PKG=' + [string]$package")
+    assert done.returncode == 0, done.stderr
+    assert "EAP=Continue" in done.stdout
+    assert "SERVER=mine" in done.stdout
+    assert "PKG=\n" in done.stdout or done.stdout.rstrip().endswith("PKG=")
+
+
+@needs_powershell
+async def test_ps1_failure_doesnt_close_the_persons_window(tmp_path, offered):
+    bin_, _ = fake_cmds(tmp_path, uv_ok=False)
+    done = run_ps(tmp_path, await script("install.ps1", offered), bin_, after="")
+    # a throw ends the command; but it must not call `exit`, which would close an interactive window
+    assert "exit" not in (await script("install.ps1", offered)).lower().split("#")[0].replace("$lastexitcode", "")
+
+
+@needs_powershell
+async def test_ps1_parses_cleanly(tmp_path, offered):
+    path = tmp_path / "s.ps1"
+    path.write_text(await script("install.ps1", offered), encoding="utf-8")
+    check = ("$e = $null; [System.Management.Automation.Language.Parser]::ParseFile("
+             f"'{path}', [ref]$null, [ref]$e) | Out-Null; $e.Count")
+    done = subprocess.run(["powershell", "-NoProfile", "-Command", check], capture_output=True, text=True, timeout=60)
+    assert done.stdout.strip() == "0", done.stdout + done.stderr
+
+
+@needs_bash
+async def test_sh_parses_cleanly(tmp_path, offered):
+    done = subprocess.run([BASH, "-n"], input=await script("install.sh", offered), capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+# --- When `relay use-server` refuses (this computer's projects are on another server) ---
+
+def refusing_relay(bin_, log, windows=False):
+    if windows:
+        (bin_ / "relay.cmd").write_text(f'@echo relay %*>> "{log}"\r\n@echo You\'re already using https://old.example 1>&2\r\n@exit /b 1\r\n')
+    else:
+        (bin_ / "relay").write_text(f'#!/bin/sh\necho "relay $*" >> "{log.as_posix()}"\n'
+                                    'echo "You are already using https://old.example" >&2\nexit 1\n')
+        (bin_ / "relay").chmod(0o755)
+
+
+@needs_bash
+async def test_sh_says_so_when_the_server_wasnt_switched(tmp_path, offered):
+    bin_, log = fake_bin(tmp_path)
+    refusing_relay(bin_, log)
+    done = run_sh(tmp_path, await script("install.sh", offered), bin_)
+    out = done.stdout + done.stderr
+    assert "still uses" in out  # installed, but honest that it kept the old server
+
+
+@needs_powershell
+async def test_ps1_says_so_when_the_server_wasnt_switched(tmp_path, offered):
+    bin_, log = fake_cmds(tmp_path)
+    refusing_relay(bin_, log, windows=True)
+    done = run_ps(tmp_path, await script("install.ps1", offered), bin_)
+    out = done.stdout + done.stderr
+    assert "still uses" in out
+    assert "Open a new terminal and run:  relay app" not in done.stdout.split("still uses")[0]
+
+
+@needs_bash
+async def test_sh_with_a_server_under_a_path(tmp_path, offered):
+    async with client(make_app(RELAY_DOWNLOADS=str(offered), RELAY_PUBLIC_URL="https://relay.example.com/team")) as http:
+        text = (await http.get("/install.sh")).text
+    bin_, log = fake_bin(tmp_path)
+    assert run_sh(tmp_path, text, bin_).returncode == 0
+    assert any("https://relay.example.com/team/download/" in c for c in calls(log))
+    assert "relay use-server https://relay.example.com/team" in calls(log)
