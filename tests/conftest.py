@@ -121,3 +121,14 @@ def relay_by_name(monkeypatch):
     from relay_cli import connect
 
     monkeypatch.setattr(connect, "relay_program", lambda: "relay")
+
+
+@pytest.fixture(autouse=True)
+def own_working_notes(monkeypatch, tmp_path):
+    """Each test keeps its own record of where agents work (hooks.note_working), never in the real
+    Relay home: tests run hooks in many folders from one process, which would otherwise look like an
+    agent that moved to another project, and make relay mcp refuse."""
+    from relay_cli import hooks
+
+    place = tmp_path / "working-notes"
+    monkeypatch.setattr(hooks, "_relay_home", lambda: place)

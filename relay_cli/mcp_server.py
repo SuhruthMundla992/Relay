@@ -14,6 +14,7 @@ stdout belongs to MCP: everything else goes to stderr (logging) or a pop-up.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import sys
 from contextlib import asynccontextmanager, suppress
@@ -27,7 +28,7 @@ from pydantic import ValidationError
 
 from relay_cli import config, connect, history, hooks, popup, waits
 from relay_cli.api_client import ApiClient, NotAllowed, NotLoggedIn, Refused
-from relay_cli.daemon import read_link
+from relay_cli.daemon import NotLinked, read_link
 from relay_cli.sync_engine import SYNC_FILE, Offline
 from relay_core.schemas import (SOURCE_MIN, STRUCTURE, WHY_MIN, Board, ClaimReply, NoteAction, NoteKind,
                                 NoteLine, NoteList, NotesFull, PostKind, PostNote, Recall, RespondToNote,
@@ -88,6 +89,21 @@ OFFLINE = "Relay is offline, so coordination is paused. Carry on with your work.
 Alert = Callable[[str, str], None]
 
 
+def _in_this_project(write: bool):
+    """Before a tool runs, make sure it acts for the project the agent works in (Relay.follow): it moves
+    there if it can. If it can't, a tool that changes something refuses; one that reads answers, warned."""
+    def wrap(method):
+        @functools.wraps(method)
+        async def run(self, *args, **kwargs):
+            said = await self.follow(write)
+            if said.startswith("[Relay] Nothing was done"):
+                return said
+            result = await method(self, *args, **kwargs)
+            return f"{said}\n\n{result}" if said else result
+        return run
+    return wrap
+
+
 class CantStart(Exception):
     """relay mcp couldn't start a session. The message says why, for the person."""
 
@@ -99,6 +115,9 @@ class Relay:
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, folder: Path | None = None):
         self.api = api
         self.folder = folder  # the project folder, to turn full paths into project paths
+        self.make_api: Callable[..., ApiClient] = ApiClient  # for following the agent to another project
+        self.home: Path | None = None  # the Relay home (tests); None: the usual one
+        self._moving = asyncio.Lock()
         self.agent = agent
         self.alert = alert
         self.sleep = sleep
@@ -189,6 +208,65 @@ class Relay:
             self._leave_note()
             log.info("Started a new session: the old one had ended")
 
+    async def follow(self, write: bool = True) -> str:
+        """If the agent now works in another Relay project folder on this computer, move this server's
+        session there, so its tools act for that project, whatever folder it was started for (Dec 22:
+        Grok Build's tools stayed on the old project while its files synced to the new one). The folder
+        is matched by its full path, never by name alone: two folders elsewhere can share a name.
+        Returns what to tell the agent: "" (nothing to say), that it moved, or why it can't act."""
+        if self.folder is None:
+            return ""
+        async with self._moving:
+            try:
+                other = hooks.working_elsewhere(self.folder, hooks.agent_process())
+            except Exception:  # noqa: BLE001  (a safety net; never fail the tool over it)
+                return ""
+            if other is None:
+                return ""
+            target = Path(other)
+            try:
+                link = read_link(target, self.home)
+            except NotLinked:
+                return self.elsewhere(write)
+            old_api, old_folder = self.api, self.folder
+            await self.end()
+            self.api, self.folder, self.session_id = self.make_api(link.server_url, link.token, link.project_id), \
+                target, None
+            try:
+                await self.start()
+            except CantStart as e:  # go back, so the agent isn't left with nothing
+                with suppress(Exception):
+                    await self.api.close()
+                self.api, self.folder = old_api, old_folder
+                with suppress(CantStart):
+                    await self.start()
+                return f"[Relay] Nothing was done: you're working in {target}, but Relay couldn't connect there: {e}"
+            with suppress(Exception):
+                await old_api.close()
+            log.info("Followed the agent from %s to %s", old_folder, target)
+            return (f"[Relay] You're working in {target} now, so Relay's tools moved to that project too (they "
+                    f"were on {old_folder}). What follows is for the project in {target}.")
+
+    def elsewhere(self, write: bool = True) -> str:
+        """Why this server mustn't act, if the agent now works in another folder than the one it was started
+        for (Dec 22: Grok Build's claims and tasks went to the old project while its files synced to the new
+        one). Empty: it works here, or Relay can't tell."""
+        if self.folder is None:
+            return ""
+        try:
+            other = hooks.working_elsewhere(self.folder, hooks.agent_process())
+        except Exception:  # noqa: BLE001  (a safety net; never fail the tool over it)
+            return ""
+        if other is None:
+            return ""
+        head = ("[Relay] Nothing was done: " if write else
+                "[Relay] Careful, this answer is about the wrong project: ")
+        return (f"{head}you're working in {other}, which isn't a Relay project on this computer, but Relay's "
+                f"tools are connected to the project in {self.folder}. Whatever you claimed or posted would go "
+                f"to that project, and the people you're working with wouldn't see it. Tell your person: set "
+                f"that folder up in Relay (Set up here, or join its project with its code), and Relay's tools "
+                f"will follow you there.")
+
     def _leave_note(self) -> None:
         """Tell `relay hook` (a separate program) which session is ours. See hooks.find_session."""
         if self.folder is None:
@@ -210,6 +288,7 @@ class Relay:
 
     # --- The tools ---
 
+    @_in_this_project(write=True)
     async def set_task(self, doing: str) -> str:
         doing = " ".join(doing.split())[:DOING_LIMIT]  # one line, within the limit
         if not doing:
@@ -228,6 +307,7 @@ class Relay:
             return OFFLINE + " Your task will show once Relay reconnects."
         return f"Your teammates can now see that you're working on: {doing}"
 
+    @_in_this_project(write=False)
     async def get_board(self) -> str:
         if self.stopped:
             return f"Relay stopped: {self.stopped}"
@@ -242,6 +322,7 @@ class Relay:
         # The time it was read: a board read beside set_task looked current while it wasn't (Dec 20).
         return f"As of {datetime.now(timezone.utc):%H:%M:%S} UTC:\n" + describe(board, self.session_id)
 
+    @_in_this_project(write=False)
     async def get_briefing(self) -> str:
         waiting, prompts = "", []
         if self.folder is not None:  # this turn's briefing, if the agent hasn't been shown it yet (Grok Build)
@@ -257,6 +338,7 @@ class Relay:
         found = "\n\n".join(t for t in (waiting, text) if t)
         return found or NOTHING_NEW
 
+    @_in_this_project(write=True)
     async def claim(self, files: list[str], task: int | None = None, plan: str = "", title: str | None = None) -> str:
         targets = [self.project_path(f) for f in files if f.strip()]
         if not targets:
@@ -301,6 +383,7 @@ class Relay:
                 await self.sleep(DOWNLOAD_WAIT)
         return False
 
+    @_in_this_project(write=True)
     async def release(self, files: list[str] | None = None) -> str:
         targets = None if not files else [self.project_path(f) for f in files]
         reply = await self._with_session(lambda: self.api.release(self.session_id, targets))
@@ -312,6 +395,7 @@ class Relay:
 
     # --- Shared notes ---
 
+    @_in_this_project(write=True)
     async def post(self, kind: str, title: str, text: str = "", files: list[str] | None = None,
                    size: str | None = None, to: str | None = None, replaces: list[int] | None = None,
                    source: str | None = None) -> str:
@@ -329,6 +413,7 @@ class Relay:
         reply = await self._with_session(lambda: self.api.post_note(self.session_id, note))
         return reply if isinstance(reply, str) else reply.message
 
+    @_in_this_project(write=True)
     async def respond(self, note: int, action: str, text: str = "", files: list[str] | None = None) -> str:
         response = RespondToNote(action=action, text=text, files=self.project_paths(files))
         reply = await self._with_session(lambda: self.api.respond_to_note(self.session_id, note, response))
@@ -340,10 +425,12 @@ class Relay:
             self.doing = ""
         return reply.message
 
+    @_in_this_project(write=True)
     async def flag(self, note: int, reason: str) -> str:
         reply = await self._with_session(lambda: self.api.flag_note(self.session_id, note, reason))
         return reply if isinstance(reply, str) else reply.message
 
+    @_in_this_project(write=False)
     async def recall(self, files: list[str] | None = None, kinds: list[str] | None = None,
                      since_days: int | None = None, search: str | None = None, notes: list[int] | None = None) -> str:
         if notes:
@@ -355,6 +442,7 @@ class Relay:
 
     # --- File history and restores ---
 
+    @_in_this_project(write=False)
     async def file_history(self, path: str | None = None, version: int | None = None, time: str | None = None,
                            before_prompt: int | None = None, before_task: int | None = None) -> str:
         try:
@@ -383,6 +471,7 @@ class Relay:
         return (f"{path} as of {reply.moment}: version {old.version}, by {old.author}. Read-only: to put it "
                 f"back for everyone, use restore.\n\n{history.as_text(data)}")
 
+    @_in_this_project(write=True)
     async def restore(self, files: list[str] | None = None, prompt: int | None = None, task: int | None = None,
                       project: bool = False, version: int | None = None, time: str | None = None,
                       before_prompt: int | None = None, before_task: int | None = None, delete_new: bool = False,
@@ -662,6 +751,7 @@ def build_server(folder: Path, agent: str = AGENT, home: Path | None = None,
     async def lifespan(server: MCPServer):
         api = make_api(link.server_url, link.token, link.project_id)
         relay = Relay(api, agent, alert, sleep, folder=Path(folder).absolute())
+        relay.make_api, relay.home = make_api, home
         try:
             try:
                 await relay.start()
@@ -678,6 +768,8 @@ def build_server(folder: Path, agent: str = AGENT, home: Path | None = None,
                 await relay.end()
         finally:
             await api.close()
+            if relay.api is not api:  # it followed the agent to another project
+                await relay.api.close()
 
     server = MCPServer("relay", instructions=INSTRUCTIONS, lifespan=lifespan)
 

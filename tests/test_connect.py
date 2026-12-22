@@ -441,3 +441,32 @@ def test_someone_elses_relay_server_in_toml_is_left_alone(tmp_path, monkeypatch)
     (tmp_path / ".grok" / "config.toml").write_text(theirs)
     connect.connect(tmp_path, "grok")
     assert (tmp_path / ".grok" / "config.toml").read_text() == theirs
+
+
+def linked(folder, project_id="1c44bf9f-47b7-470c-af69-dbb99e1c368d"):
+    (folder / ".relay").mkdir(parents=True, exist_ok=True)
+    (folder / ".relay" / "settings.json").write_text(json.dumps({"project_id": project_id}))
+    return folder
+
+
+def test_each_project_gets_its_own_cursor_server_name(tmp_path):
+    """Dec 22: Grok Build's window (Cursor's) used another project's "relay" server, so its claims and
+    tasks went to the old project. A name of its own per project can't be mixed up with another's."""
+    new = linked(tmp_path / "My Test Projet")
+    (new / ".cursor").mkdir()
+    (new / ".cursor" / "mcp.json").write_text(json.dumps({"mcpServers": {
+        "relay": {"command": "relay", "args": ["mcp", "--folder", "${workspaceFolder}", "--agent", "Cursor"]},
+        "other": {"command": "node", "args": ["x.js"]}}}))  # an older Relay's entry, and someone else's
+    connect.connect(new, "cursor")
+    servers = read(new / ".cursor" / "mcp.json")["mcpServers"]
+    assert set(servers) == {"relay-my-test-projet-1c44", "other"}  # the old "relay" is replaced, not doubled
+    assert connect.connected(new)["cursor"]
+    old = linked(tmp_path / "testing_relay_1", "a8042a75-0000-0000-0000-000000000000")
+    connect.connect(old, "cursor")
+    assert list(read(old / ".cursor" / "mcp.json")["mcpServers"]) == ["relay-testing-relay-1-a804"]
+
+    connect.disconnect(new, "cursor")
+    assert read(new / ".cursor" / "mcp.json")["mcpServers"] == {"other": {"command": "node", "args": ["x.js"]}}
+    # Not linked yet (no project): plain "relay", as before. Other agents keep "relay" everywhere.
+    assert connect.server_name(connect.AGENTS["cursor"], tmp_path / "loose") == "relay"
+    assert connect.server_name(connect.AGENTS["claude-code"], new) == "relay"

@@ -471,6 +471,8 @@ def main(event: str, agent: str, stdin: str | None = None, env: dict | None = No
                 # its own hooks record the prompt, under its own name.
                 return found.reply(event, Outcome())
             name = really.name  # Grok Build's app window, with Cursor's hooks: say Grok Build
+        if event != "stop":
+            note_working(root)  # which project this agent really works in (relay mcp checks it: working_elsewhere)
         # The after-every-tool hook is an "edit" with no files: it hands over what waits (brief_later).
         outcome = handle(root, "edit" if event == "tool" else event, name, got, env=env, notes_later=found.notes_later,
                          brief_later=found.brief_later, wakes=found.wakes)
@@ -635,6 +637,59 @@ def _before_finishing(root: Path, turn_name: str, agent: str, send: Callable | N
             return ""  # a new prompt came meanwhile: it gets the briefing
         _save(root, turn_name, {**now, "kept_going": now.get("kept_going", 0) + 1})
     return text.strip()
+
+
+# --- Which project an agent really works in (Dec 22) ---
+# Grok Build's window synced files to a new project while its Relay tools (relay mcp) were tied to the
+# old one, so its claims and tasks went to the wrong project and its teammate never saw it. The hooks get
+# the right folder from the agent at every prompt and tool; relay mcp gets its folder once, from its
+# settings. So the hooks note where the agent works, per agent process, in the Relay home, and relay mcp
+# refuses to act for a project the agent has moved away from.
+
+WORKING_RECENT = 15 * 60  # seconds: activity this recent counts as "working there now"
+
+
+def _working_file(agent_pid: int) -> str:
+    return f"working-{agent_pid}.json"
+
+
+def _relay_home() -> Path:
+    return Path(os.environ["RELAY_HOME"]) if os.environ.get("RELAY_HOME") else Path.home()
+
+
+def note_working(root: Path, agent_pid: int | None = None, now: float | None = None,
+                 home: Path | None = None) -> None:
+    """This agent process just did something in `root` (a prompt, an edit, a tool). Never raises."""
+    try:
+        agent_pid = agent_pid or agent_process()
+        if agent_pid is None:
+            return
+        home = home or _relay_home()
+        now = time.time() if now is None else now
+        name = _working_file(agent_pid)
+        seen = _load(home, name) or {}
+        folders = {f: t for f, t in (seen.get("folders") or {}).items()
+                   if isinstance(t, (int, float)) and now - t < 24 * 3600}
+        folders[same_file(str(root.resolve()))] = now
+        _save(home, name, {"folders": folders})
+    except Exception:  # noqa: BLE001  (a safety net; never fail the hook over it)
+        pass
+
+
+def working_elsewhere(root: Path, agent_pid: int | None, now: float | None = None,
+                      home: Path | None = None) -> str | None:
+    """The folder this agent process works in now, if it isn't `root`: it was busy there lately, and not
+    in `root`. None: it works here (or Relay can't tell). Two windows used in turn both count as here."""
+    if agent_pid is None:
+        return None
+    seen = _load(home or _relay_home(), _working_file(agent_pid)) or {}
+    now = time.time() if now is None else now
+    recent = {f: t for f, t in (seen.get("folders") or {}).items()
+              if isinstance(t, (int, float)) and now - t < WORKING_RECENT}
+    here = same_file(str(root.resolve()))
+    if not recent or here in recent:
+        return None
+    return max(recent, key=recent.get)
 
 
 def _fingerprint(prompt: str) -> str:

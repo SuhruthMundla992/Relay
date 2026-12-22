@@ -700,3 +700,54 @@ def test_a_refusal_names_who_is_ahead_in_line():
 def test_relays_instructions_say_what_its_own_messages_look_like():
     for start in (hooks.FREE_NOW, hooks.BEFORE_FINISHING):
         assert f'"{start}' in mcp_server.INSTRUCTIONS
+
+
+async def test_tools_refuse_when_the_agent_works_in_another_project(tmp_path, monkeypatch):
+    """Dec 22: Grok's files synced to the new project while its tools posted to the old one."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    monkeypatch.setattr(hooks, "agent_process", lambda *a, **k: 77)
+    api = FakeApi()
+    relay = mcp_server.Relay(api, agent="Grok Build", folder=old, alert=lambda *a: None)
+    await relay.start()
+    hooks.note_working(new, agent_pid=77)  # its hooks: the person works in the new project
+    said = await relay.claim(["a.py"], plan="Make a short kids movie in a.py for the team.")
+    assert said.startswith("[Relay] Nothing was done") and str(old) in said and "isn't a Relay project" in said
+    assert api.claims == []  # nothing reached the server
+    board = await relay.get_board()
+    assert board.startswith("[Relay] Careful, this answer is about the wrong project") and "As of" in board  # still answered
+    hooks.note_working(old, agent_pid=77)  # back in the old project's window: fine
+    assert (await relay.claim(["a.py"], plan="Make a short kids movie in a.py for the team.")).startswith("Claimed")
+
+
+
+async def test_tools_follow_the_agent_to_the_project_it_works_in(tmp_path, monkeypatch):
+    """However many projects this computer has, the tools act for the one the agent works in."""
+    from relay_cli.daemon import link_folder
+
+    home = tmp_path / "home"
+    old, new = tmp_path / "old", tmp_path / "new"
+    old_id, new_id = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+    link_folder(old, old_id, "https://relay.example", "old-token", home=home)
+    link_folder(new, new_id, "https://relay.example", "new-token", home=home)
+    monkeypatch.setattr(hooks, "agent_process", lambda *a, **k: 77)
+    made = []
+
+    def make_api(url, token, project_id):
+        api = FakeApi()
+        made.append((token, str(project_id), api))
+        return api
+
+    first = FakeApi()
+    relay = mcp_server.Relay(first, agent="Grok Build", folder=old, alert=lambda *a: None)
+    relay.make_api, relay.home = make_api, home
+    await relay.start()
+    hooks.note_working(new, agent_pid=77)  # the person works in the new project now
+    said = await relay.claim(["a.py"], plan="Make a short kids movie in a.py for the team.")
+    assert said.startswith(f"[Relay] You're working in {hooks.same_file(str(new.resolve()))} now") and "Claimed" in said
+    [(token, project, api)] = made
+    assert (token, project) == ("new-token", new_id) and relay.api is api and api.claims and not first.claims
+    assert first.ended  # the old project's session ended: the board there no longer shows this agent
+    assert (await relay.claim(["b.py"], plan="Add the credits scene in b.py for the team.")).startswith("Claimed")
+    assert len(made) == 1  # it stays, now that it's in the right project
