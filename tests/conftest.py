@@ -111,3 +111,12 @@ def server_runs_as_relay_app(monkeypatch):
 def no_popups(monkeypatch):
     """Tests never put a real pop-up on the screen (relay_cli/popup.py)."""
     monkeypatch.setenv("RELAY_NO_POPUPS", "1")
+
+
+@pytest.fixture(autouse=True)
+def relay_by_name(monkeypatch):
+    """Agent settings written in tests say plain "relay", not this computer's full path to it
+    (connect.relay_program). tests/test_connect.py tests the real one."""
+    from relay_cli import connect
+
+    monkeypatch.setattr(connect, "relay_program", lambda: "relay")

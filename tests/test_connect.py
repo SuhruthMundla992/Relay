@@ -7,6 +7,8 @@ import pytest
 
 from relay_cli import connect, waits, hooks
 
+REAL_PROGRAM = connect.relay_program  # before conftest swaps it (relay_by_name)
+
 
 def read(path):
     return json.loads(path.read_text())
@@ -388,3 +390,54 @@ def test_grok_builds_app_window_can_be_woken_through_cursors_hooks(tmp_path):
     connect.connect(tmp_path, "cursor")  # Cursor only: Grok Build's app window runs these
     assert connect.can_wake(tmp_path, "Grok Build") and connect.can_wake(tmp_path, "Cursor")
     assert not connect.can_wake(tmp_path / "elsewhere", "Grok Build")
+
+
+# --- The server entry starts Relay by its full path (Dec 22: an agent opened before Relay was installed
+# found an old, broken `relay` on its own PATH, so Relay's tools never connected) ---
+
+def test_relay_program_is_the_relay_next_to_this_python(tmp_path, monkeypatch):
+    import shutil
+    import sys
+
+    name = "relay.exe" if sys.platform == "win32" else "relay"
+    scripts = tmp_path / "venv" / "Scripts"
+    scripts.mkdir(parents=True)
+    monkeypatch.setattr(sys, "executable", str(scripts / "python.exe"))
+    monkeypatch.setattr(shutil, "which", lambda command: None)
+    assert REAL_PROGRAM() == "relay"  # none there: the plain name
+    (scripts / name).write_text("")
+    assert REAL_PROGRAM() == str(scripts / name)  # a venv (uv's install, pip's): its own relay
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "venv" / "python.exe"))
+    assert REAL_PROGRAM() == str(scripts / name)  # a Python with a Scripts folder (Windows)
+    (scripts / name).unlink()
+    monkeypatch.setattr(shutil, "which", lambda command: "/usr/local/bin/relay")
+    assert REAL_PROGRAM() == "/usr/local/bin/relay"  # else whatever PATH finds now
+
+
+def test_agents_get_relays_full_path_and_reconnecting_updates_it(tmp_path, monkeypatch):
+    path = r"C:\Users\A B\AppData\Roaming\uv\tools\relay\Scripts\relay.exe"
+    monkeypatch.setattr(connect, "relay_program", lambda: path)
+    connect.connect(tmp_path, "cursor")
+    assert read(tmp_path / ".cursor" / "mcp.json")["mcpServers"]["relay"]["command"] == path
+    hooks_text = (tmp_path / ".cursor" / "hooks.json").read_text()
+    assert '"relay hook prompt --agent cursor"' in hooks_text and path.replace("\\", "\\\\") not in hooks_text
+    # TOML (Grok, Codex): an older connection that said plain "relay" is updated; the rest is kept.
+    (tmp_path / ".grok").mkdir()
+    (tmp_path / ".grok" / "config.toml").write_text(
+        'model = "grok-4"\n\n[mcp_servers.relay]\ncommand = "relay"\nargs = ["mcp", "--folder", ".", "--agent", "Grok Build"]\n'
+        '\n[mcp_servers.other]\ncommand = "other"\n')
+    connect.connect(tmp_path, "grok")
+    import tomllib
+    toml = tomllib.loads((tmp_path / ".grok" / "config.toml").read_text())
+    assert toml["mcp_servers"]["relay"]["command"] == path and toml["model"] == "grok-4"
+    assert toml["mcp_servers"]["other"] == {"command": "other"}
+    assert connect.plan(tmp_path, "grok") == []  # right now: nothing more to change
+
+
+def test_someone_elses_relay_server_in_toml_is_left_alone(tmp_path, monkeypatch):
+    monkeypatch.setattr(connect, "relay_program", lambda: "/opt/relay/bin/relay")
+    (tmp_path / ".grok").mkdir()
+    theirs = '[mcp_servers.relay]\ncommand = "node"\nargs = ["relay-for-something-else.js"]\n'
+    (tmp_path / ".grok" / "config.toml").write_text(theirs)
+    connect.connect(tmp_path, "grok")
+    assert (tmp_path / ".grok" / "config.toml").read_text() == theirs

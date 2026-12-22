@@ -11,14 +11,46 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 export PATH="$HOME/.local/bin:$PATH"
 
-# A Relay that's running holds its files open: stop it first (it sends waiting changes, then closes).
+# The background app first: it sends waiting changes, then closes. (Here a running program's files
+# can be replaced, so copies your coding agents started carry on until they restart.)
 if command -v relay >/dev/null 2>&1; then
   relay app --stop >/dev/null 2>&1 || true
 fi
 
-echo "Installing Relay..."
-uv tool install --force --reinstall --python 3.12 "$server/download/$package"
+# Install, then check "relay" really runs: an install that stops halfway leaves it broken.
+installed=no
+for attempt in 1 2; do
+  echo "Installing Relay..."
+  if uv tool install --force --reinstall --python 3.12 "$server/download/$package" && relay --help >/dev/null 2>&1; then
+    installed=yes
+    break
+  fi
+  [ "$attempt" = 1 ] && echo "That didn't finish. Trying again..."
+done
+if [ "$installed" = no ]; then
+  echo "Relay didn't install completely. Close your coding agents, then run the command again." >&2
+  echo "If it still fails, ask your team for help." >&2
+  exit 1
+fi
 uv tool update-shell >/dev/null 2>&1 || true
+
+# Other copies of "relay" (an old pip install, say) that an agent or a terminal could find first.
+mine="$HOME/.local/bin/relay"
+if [ -x "$mine" ]; then
+  old_ifs=$IFS
+  IFS=:
+  for dir in $PATH; do
+    other="$dir/relay"
+    if [ -x "$other" ] && [ "$other" != "$mine" ] && [ ! "$other" -ef "$mine" ]; then
+      if "$other" --help >/dev/null 2>&1; then
+        echo "Note: another Relay is installed at $other. Remove it if you don't need it."
+      else
+        echo "An old, broken Relay is at $other. Delete it, or your agents may use it instead."
+      fi
+    fi
+  done
+  IFS=$old_ifs
+fi
 
 echo ""
 same_server=yes

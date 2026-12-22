@@ -71,7 +71,7 @@ async def test_sh_with_uv_already_there(tmp_path, offered):
     assert f"relay use-server {SERVER}" in lines
     # Stops a running Relay before replacing its files; afterwards starts it quietly, and at every log-in.
     relay = [c for c in lines if c.startswith("relay")]
-    assert relay == ["relay app --stop", f"relay use-server {SERVER}", "relay autostart on", "relay shortcut on", "relay app --background"]
+    assert relay == ["relay app --stop", "relay --help", f"relay use-server {SERVER}", "relay autostart on", "relay shortcut on", "relay app --background"]
     assert lines.index("relay app --stop") < next(i for i, c in enumerate(lines) if c.startswith("uv tool install"))
     assert f"Relay is installed and running. Go back to {SERVER} and click Sign in with Google." in done.stdout
 
@@ -101,7 +101,7 @@ async def test_sh_on_a_computer_without_relay_yet(tmp_path, offered):
     done = run_sh(tmp_path, await script("install.sh", offered), bin_)
     assert done.returncode == 0, done.stderr
     relay = [c for c in calls(log) if c.startswith("relay")]
-    assert relay == [f"relay use-server {SERVER}", "relay autostart on", "relay shortcut on", "relay app --background"]  # nothing to stop
+    assert relay == ["relay --help", f"relay use-server {SERVER}", "relay autostart on", "relay shortcut on", "relay app --background"]  # nothing to stop
 
 
 @needs_bash
@@ -174,7 +174,7 @@ async def test_ps1_with_uv_already_there(tmp_path, offered):
     assert any(f"uv tool install --force --reinstall --python 3.12 {SERVER}/download/{WHEEL}" in c for c in lines)
     assert any(f"relay use-server {SERVER}" in c for c in lines)
     relay = [c.strip() for c in lines if c.startswith("relay")]
-    assert relay == ["relay app --stop", f"relay use-server {SERVER}", "relay autostart on", "relay shortcut on", "relay app --background"]
+    assert relay == ["relay app --stop", "relay --help", f"relay use-server {SERVER}", "relay autostart on", "relay shortcut on", "relay app --background"]
     assert f"Relay is installed and running. Go back to {SERVER} and click Sign in with Google." in done.stdout
 
 
@@ -251,9 +251,10 @@ async def test_sh_parses_cleanly(tmp_path, offered):
 
 def refusing_relay(bin_, log, windows=False):
     if windows:
-        (bin_ / "relay.cmd").write_text(f'@echo relay %*>> "{log}"\r\n@echo You\'re already using https://old.example 1>&2\r\n@exit /b 1\r\n')
+        (bin_ / "relay.cmd").write_text(f'@echo relay %*>> "{log}"\r\n@if not "%1"=="use-server" exit /b 0\r\n'
+                                        '@echo You\'re already using https://old.example 1>&2\r\n@exit /b 1\r\n')
     else:
-        (bin_ / "relay").write_text(f'#!/bin/sh\necho "relay $*" >> "{log.as_posix()}"\n'
+        (bin_ / "relay").write_text(f'#!/bin/sh\necho "relay $*" >> "{log.as_posix()}"\n[ "$1" = use-server ] || exit 0\n'
                                     'echo "You are already using https://old.example" >&2\nexit 1\n')
         (bin_ / "relay").chmod(0o755)
 
@@ -285,3 +286,140 @@ async def test_sh_with_a_server_under_a_path(tmp_path, offered):
     assert run_sh(tmp_path, text, bin_).returncode == 0
     assert any("https://relay.example.com/team/download/" in c for c in calls(log))
     assert "relay use-server https://relay.example.com/team" in calls(log)
+
+
+
+# --- A broken install is caught and repaired (Dec 22: a reinstall while Cursor kept Relay's tool server
+# running deleted Relay's code but left relay.exe, so every hook failed with "No module named 'relay_cli'") ---
+
+@needs_bash
+async def test_sh_repairs_an_install_that_left_relay_broken(tmp_path, offered):
+    bin_, log = fake_bin(tmp_path)
+    flag = tmp_path / "broken-once"
+    flag.write_text("")
+    (bin_ / "relay").write_text(f'#!/bin/sh\necho "relay $*" >> "{log.as_posix()}"\n'
+                                f'if [ "$1" = "--help" ] && [ -e "{unix(flag)}" ]; then rm "{unix(flag)}"; exit 1; fi\n'
+                                'exit 0\n')
+    (bin_ / "relay").chmod(0o755)
+    done = run_sh(tmp_path, await script("install.sh", offered), bin_)
+    assert done.returncode == 0, done.stderr
+    installs = [c for c in calls(log) if c.startswith("uv tool install")]
+    assert len(installs) == 2 and "Trying again" in done.stdout
+    assert "Go back to" in done.stdout
+
+
+@needs_bash
+async def test_sh_says_so_when_relay_stays_broken(tmp_path, offered):
+    bin_, log = fake_bin(tmp_path)
+    (bin_ / "relay").write_text(f'#!/bin/sh\necho "relay $*" >> "{log.as_posix()}"\n'
+                                '[ "$1" = "--help" ] && exit 1\nexit 0\n')
+    (bin_ / "relay").chmod(0o755)
+    done = run_sh(tmp_path, await script("install.sh", offered), bin_)
+    assert done.returncode != 0 and "didn't install completely" in done.stderr
+    assert not any(c.startswith("relay use-server") for c in calls(log))  # nothing after a broken install
+    assert "Relay is installed" not in done.stdout
+
+
+@needs_powershell
+async def test_ps1_repairs_an_install_that_left_relay_broken(tmp_path, offered):
+    bin_, log = fake_cmds(tmp_path)
+    flag = tmp_path / "broken-once"
+    flag.write_text("")
+    (bin_ / "relay.cmd").write_text(f'@echo relay %*>> "{log}"\r\n'
+                                    f'@if "%1"=="--help" if exist "{flag}" (del "{flag}" & echo No module named relay_cli 1>&2 & exit /b 1)\r\n')
+    done = run_ps(tmp_path, await script("install.ps1", offered), bin_)
+    assert done.returncode == 0, done.stderr
+    assert len([c for c in calls(log) if c.startswith("uv tool install")]) == 2
+    assert "Trying again" in done.stdout and "Go back to" in done.stdout
+
+
+@needs_powershell
+async def test_ps1_says_so_when_relay_stays_broken(tmp_path, offered):
+    bin_, log = fake_cmds(tmp_path)
+    (bin_ / "relay.cmd").write_text(f'@echo relay %*>> "{log}"\r\n'
+                                    '@if "%1"=="--help" (echo No module named relay_cli 1>&2 & exit /b 1)\r\n')
+    done = run_ps(tmp_path, await script("install.ps1", offered), bin_, after="'AFTER-RAN'")
+    assert "didn't install completely" in (done.stdout + done.stderr)
+    assert not any(c.strip().startswith("relay use-server") for c in calls(log))
+    assert "Relay is installed" not in done.stdout
+
+
+@needs_powershell
+async def test_ps1_stops_a_relay_an_agent_keeps_running_before_installing(tmp_path, offered):
+    # A real program running from Relay's install folder (like the tool server Cursor started).
+    import shutil
+    import time as clock
+
+    tools = tmp_path / "uvtools"
+    held = tools / "relay" / "Scripts"
+    held.mkdir(parents=True)
+    copy = held / "relay-mcp-standin.exe"
+    shutil.copy(r"C:\Windows\System32\PING.EXE", copy)
+    running = subprocess.Popen([str(copy), "-n", "120", "127.0.0.1"], stdout=subprocess.DEVNULL)
+    try:
+        bin_, log = fake_cmds(tmp_path)
+        (bin_ / "uv.cmd").write_text(f'@echo uv %*>> "{log}"\r\n@if "%1 %2"=="tool dir" echo {tools}\r\n')
+        done = run_ps(tmp_path, await script("install.ps1", offered), bin_)
+        assert done.returncode == 0, done.stderr
+        assert "Stopping Relay, which your coding agents are using" in done.stdout
+        for _ in range(20):
+            if running.poll() is not None:
+                break
+            clock.sleep(0.25)
+        assert running.poll() is not None  # stopped, so its files could be replaced
+    finally:
+        if running.poll() is None:
+            running.kill()
+
+
+@needs_powershell
+async def test_ps1_leaves_other_programs_alone(tmp_path, offered):
+    import shutil
+
+    elsewhere = tmp_path / "not-relay"
+    elsewhere.mkdir()
+    copy = elsewhere / "someone-elses.exe"
+    shutil.copy(r"C:\Windows\System32\PING.EXE", copy)
+    running = subprocess.Popen([str(copy), "-n", "120", "127.0.0.1"], stdout=subprocess.DEVNULL)
+    try:
+        bin_, log = fake_cmds(tmp_path)
+        (bin_ / "uv.cmd").write_text(f'@echo uv %*>> "{log}"\r\n@if "%1 %2"=="tool dir" echo {tmp_path / "uvtools"}\r\n')
+        done = run_ps(tmp_path, await script("install.ps1", offered), bin_)
+        assert done.returncode == 0, done.stderr
+        assert running.poll() is None and "Stopping Relay" not in done.stdout
+    finally:
+        running.kill()
+
+
+# --- Other copies of relay (Dec 22: an old pip install, its code gone, was what Cursor started) ---
+
+@needs_powershell
+async def test_ps1_points_out_an_old_broken_relay(tmp_path, offered):
+    import shutil
+
+    old = tmp_path / "oldpython" / "Scripts"
+    old.mkdir(parents=True)
+    shutil.copy(r"C:\Windows\System32\PING.EXE", old / "relay.exe")  # "relay --help" fails, like the broken one
+    bin_, log = fake_cmds(tmp_path)
+    # Later on the PATH than this install's relay, which the installer puts first.
+    done = run_ps(tmp_path, await script("install.ps1", offered), bin_, before=f"$env:Path = $env:Path + ';{old}';")
+    assert done.returncode == 0, done.stderr
+    assert f"An old, broken Relay is at {old / 'relay.exe'}" in done.stdout  # no python.exe there to remove it
+    assert "Go back to" in done.stdout
+
+
+@needs_bash
+async def test_sh_points_out_an_old_broken_relay(tmp_path, offered):
+    bin_, log = fake_bin(tmp_path)
+    old = tmp_path / "oldbin"
+    old.mkdir()
+    (old / "relay").write_text("#!/bin/sh\necho \"No module named 'relay_cli'\" >&2\nexit 1\n")
+    (old / "relay").chmod(0o755)
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    (home / ".local" / "bin" / "relay").write_text("#!/bin/sh\nexit 0\n")
+    (home / ".local" / "bin" / "relay").chmod(0o755)
+    text = (await script("install.sh", offered)).replace('set -eu\n', f'set -eu\nexport PATH="$PATH:{unix(old)}"\n', 1)
+    done = run_sh(tmp_path, text, bin_)
+    assert done.returncode == 0, done.stderr
+    assert f"An old, broken Relay is at {unix(old)}/relay" in done.stdout
