@@ -389,3 +389,37 @@ async def test_ps1_leaves_other_programs_alone(tmp_path, offered):
         assert running.poll() is None and "Stopping Relay" not in done.stdout
     finally:
         running.kill()
+
+
+# --- Other copies of relay (Dec 22: an old pip install, its code gone, was what Cursor started) ---
+
+@needs_powershell
+async def test_ps1_points_out_an_old_broken_relay(tmp_path, offered):
+    import shutil
+
+    old = tmp_path / "oldpython" / "Scripts"
+    old.mkdir(parents=True)
+    shutil.copy(r"C:\Windows\System32\PING.EXE", old / "relay.exe")  # "relay --help" fails, like the broken one
+    bin_, log = fake_cmds(tmp_path)
+    # Later on the PATH than this install's relay, which the installer puts first.
+    done = run_ps(tmp_path, await script("install.ps1", offered), bin_, before=f"$env:Path = $env:Path + ';{old}';")
+    assert done.returncode == 0, done.stderr
+    assert f"An old, broken Relay is at {old / 'relay.exe'}" in done.stdout  # no python.exe there to remove it
+    assert "Go back to" in done.stdout
+
+
+@needs_bash
+async def test_sh_points_out_an_old_broken_relay(tmp_path, offered):
+    bin_, log = fake_bin(tmp_path)
+    old = tmp_path / "oldbin"
+    old.mkdir()
+    (old / "relay").write_text("#!/bin/sh\necho \"No module named 'relay_cli'\" >&2\nexit 1\n")
+    (old / "relay").chmod(0o755)
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    (home / ".local" / "bin" / "relay").write_text("#!/bin/sh\nexit 0\n")
+    (home / ".local" / "bin" / "relay").chmod(0o755)
+    text = (await script("install.sh", offered)).replace('set -eu\n', f'set -eu\nexport PATH="$PATH:{unix(old)}"\n', 1)
+    done = run_sh(tmp_path, text, bin_)
+    assert done.returncode == 0, done.stderr
+    assert f"An old, broken Relay is at {unix(old)}/relay" in done.stdout

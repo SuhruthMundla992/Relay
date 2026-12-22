@@ -18,6 +18,9 @@ message says what to add by hand.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -122,9 +125,34 @@ class Change:
     after: str | None  # None: the file is deleted (disconnecting left nothing in it)
 
 
+def relay_program() -> str:
+    """The full path of the `relay` in the install running now, for the agent's server entry.
+
+    Agents start their MCP servers with no shell, using their own PATH: one opened before Relay was
+    installed, or one that finds an older `relay` first (an old pip install whose code was gone, on
+    the Dec 22 laptop), would start the wrong one or none. The full path avoids that. Hooks keep the
+    plain name: they go through a shell, and each shell quotes a full Windows path differently.
+    """
+    name = "relay.exe" if sys.platform == "win32" else "relay"
+    here = Path(sys.executable).parent
+    for candidate in (here / name, here / "Scripts" / name, here / "bin" / name):
+        if candidate.is_file():
+            return str(candidate)
+    return shutil.which(COMMAND) or COMMAND
+
+
 def entry(agent: AgentSetup) -> dict:
     """The server entry, the same in every JSON file."""
-    return {"command": COMMAND, "args": ["mcp", "--folder", agent.folder, "--agent", agent.name]}
+    return {"command": relay_program(), "args": ["mcp", "--folder", agent.folder, "--agent", agent.name]}
+
+
+def _ours_server(server) -> bool:
+    """A server entry Relay wrote: `relay mcp ...`, by name or full path."""
+    if not isinstance(server, dict):
+        return False
+    program = os.path.basename(str(server.get("command", ""))).lower()
+    args = server.get("args")
+    return program in (COMMAND, f"{COMMAND}.exe") and isinstance(args, list) and args[:1] == ["mcp"]
 
 
 def hook_command(agent: AgentSetup, event: str) -> str:
@@ -451,12 +479,16 @@ def _mcp_toml(text: str | None, agent: AgentSetup) -> str:
     except tomllib.TOMLDecodeError:
         raise CantConnect(f"{agent.file} has a mistake in it, so it wasn't changed. Fix it, then connect again.") \
             from None
+    wanted = entry(agent)
     if SERVER_NAME in servers:
-        return text  # already there; Python has no TOML writer, so we don't rewrite someone's file
-    args = ", ".join(json.dumps(a) for a in entry(agent)["args"])  # TOML strings are written like JSON's
+        found = servers[SERVER_NAME]
+        if not _ours_server(found) or found.get("command") == wanted["command"]:
+            return text  # someone else's, or already right; Python has no TOML writer, so we don't rewrite it
+        text = _remove_toml(text, agent)  # ours, starting another relay: written again below
+    args = ", ".join(json.dumps(a) for a in wanted["args"])  # TOML strings are written like JSON's
     # Codex gives MCP servers only a few environment variables; RELAY_HOME (one computer acting as
     # several people, for testing) has to be passed on by name. Unset, it changes nothing.
-    block = f'[mcp_servers.{SERVER_NAME}]\ncommand = "{COMMAND}"\nargs = [{args}]\n'
+    block = f'[mcp_servers.{SERVER_NAME}]\ncommand = {json.dumps(wanted["command"])}\nargs = [{args}]\n'
     if agent.key == "codex":
         block += 'env_vars = ["RELAY_HOME"]\n'
     return text + ("\n" if text and not text.endswith("\n\n") else "") + block

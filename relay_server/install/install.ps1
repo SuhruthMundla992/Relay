@@ -24,7 +24,9 @@
         $found = @(Get-CimInstance Win32_Process | Where-Object {
             $path = $_.ExecutablePath
             $path -and (($relayFiles -and $path.StartsWith($relayFiles, [StringComparison]::OrdinalIgnoreCase)) -or
-                        $path -ieq $relayExe)
+                        $path -ieq $relayExe -or
+                        # an older Relay from another install (pip), running as Python with Relay's code
+                        ((@("python.exe", "pythonw.exe") -contains $_.Name) -and $_.CommandLine -like "*relay_cli*"))
         })
         if ($found.Count -gt 0) {
             Write-Host "Stopping Relay, which your coding agents are using, so it can be updated."
@@ -63,6 +65,36 @@
                "Grok...), then run the command again. If it still fails, ask your team for help.")
     }
     uv tool update-shell | Out-Null
+
+    # Other copies of "relay" (an old pip install, say) that an agent or a terminal could find first.
+    # A broken one is removed; a working one is only pointed out (it may be someone's own).
+    $using = (Get-Command relay -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    if ($using) {  # the relay this script just checked: every other one is an extra copy
+        $others = @(Get-Command relay -All -CommandType Application -ErrorAction SilentlyContinue |
+                    ForEach-Object { $_.Source } |
+                    Where-Object { $_ -like "*.exe" -and $_ -ine $using -and $_ -ine $relayExe } |
+                    Select-Object -Unique)
+        foreach ($other in $others) {
+            $works = $false
+            try { & $other --help *> $null; $works = $LASTEXITCODE -eq 0 } catch { }
+            if ($works) {
+                Write-Host "Note: another Relay is installed at $other. Remove it if you don't need it."
+                continue
+            }
+            # The Python it belongs to: beside it (a virtual environment), or one folder up (a Python install)
+            $python = @((Join-Path (Split-Path $other) "python.exe"),
+                        (Join-Path (Split-Path (Split-Path $other)) "python.exe")) |
+                      Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($python) {
+                try { & $python -m pip uninstall -y relay *> $null } catch { }
+            }
+            if (Test-Path $other) {
+                Write-Host "An old, broken Relay is at $other. Delete it, or your agents may use it instead."
+            } else {
+                Write-Host "Removed an old, broken Relay that was at $other."
+            }
+        }
+    }
 
     Write-Host ""
     relay use-server $server

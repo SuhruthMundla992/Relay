@@ -34,6 +34,24 @@ if [ "$installed" = no ]; then
 fi
 uv tool update-shell >/dev/null 2>&1 || true
 
+# Other copies of "relay" (an old pip install, say) that an agent or a terminal could find first.
+mine="$HOME/.local/bin/relay"
+if [ -x "$mine" ]; then
+  old_ifs=$IFS
+  IFS=:
+  for dir in $PATH; do
+    other="$dir/relay"
+    if [ -x "$other" ] && [ "$other" != "$mine" ] && [ ! "$other" -ef "$mine" ]; then
+      if "$other" --help >/dev/null 2>&1; then
+        echo "Note: another Relay is installed at $other. Remove it if you don't need it."
+      else
+        echo "An old, broken Relay is at $other. Delete it, or your agents may use it instead."
+      fi
+    fi
+  done
+  IFS=$old_ifs
+fi
+
 echo ""
 same_server=yes
 relay use-server "$server" || same_server=no
