@@ -84,6 +84,9 @@ async def test_front_page_checks_for_the_right_relay_before_sign_in(offered):
         found = (await http.get("/fingerprint")).json()
     assert f'const WANT = "{fingerprint()}"' in page and found == {"fingerprint": fingerprint()}
     assert f"http://127.0.0.1:{LOCAL_APP_PORT}" in page
-    assert 'id="signIn" disabled' in page  # nothing to click until Relay is found
+    # Sign in is a plain link to Relay on this computer (browsers let clicks through); never turned off.
+    assert 'LOCAL + "/start?signin=1&server=" + encodeURIComponent(SERVER)' in page
+    assert 'const SERVER = "http' in page and "disabled" not in page
+    assert "relay app --no-browser" not in page  # the installer starts Relay: no window to keep open
     for blank in ("__SERVER__", "__PACKAGE__", "__FINGERPRINT__", "__PORT__"):
         assert blank not in page

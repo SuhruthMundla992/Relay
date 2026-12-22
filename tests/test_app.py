@@ -8,6 +8,7 @@ import sys
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from test_commands import server_url  # noqa: F401  (a fixture: the real server in its own thread)
@@ -484,7 +485,7 @@ def sign_in(c, who):
     back = urlsplit(query["redirect_to"][0])
     assert back.hostname == "127.0.0.1" and back.path.startswith("/sign-in/done/")
     done = c.get(f"{back.path}?code={who}-code", follow_redirects=False)
-    assert done.status_code == 303 and done.headers["location"] == "/?signin=ok"
+    assert done.status_code == 303 and done.headers["location"] == f"/?signin=ok#{TOKEN}"
 
 
 @pytest.mark.real_db
@@ -559,7 +560,7 @@ def test_a_declined_request_says_so(google_server, tmp_path, monkeypatch):
         assert "prompt" not in parse_qs(urlsplit(started).query)
         back = urlsplit(parse_qs(urlsplit(started).query)["redirect_to"][0]).path
         done = c.get(f"{back}?error=access_denied&error_description=Cancelled+by+you", follow_redirects=False)
-        assert done.headers["location"] == "/?signin=Cancelled%20by%20you"
+        assert done.headers["location"] == f"/?signin=Cancelled%20by%20you#{TOKEN}"
         assert c.get("/api/state").json()["account"] is None
         # A sign-in can only come back once.
         assert "expired" in c.get(f"{back}?code=ana-code", follow_redirects=False).headers["location"]
@@ -718,22 +719,41 @@ def test_version_control_history_copies_and_restores(server_url, tmp_path, monke
         assert sam_token  # Sam's laptop is separate: its key never touched this computer's login.json
 
 
-# --- The website checking for Relay, then opening it (relay_server/install/welcome.html) ---
+# --- The website: the quiet check (/hello) and the Sign in link (/start) (relay_server/install/welcome.html) ---
 
 SITE = "https://relayhq.example"
 
 
-def website_client(opened):
-    app = local_app.create_app(TOKEN, None, local_app.LocalServer(url=SITE, port=-1), alert=lambda *p: None,
-                               page_url="http://127.0.0.1:47621/", check_every=None)
-    app.state.open_browser = opened.append
-    return TestClient(app)  # no X-Relay-Token: a website never has it
+def website_client(fingerprint_reply="same", url=SITE, hosts=None, stop_key=None):
+    """The local app as a website's visitor sees it: no X-Relay-Token. fingerprint_reply is what the pretend
+    server says its laptop code is: "same" (this code), another string, None (too old to say), False (unreachable)."""
+    from relay_core.fingerprint import fingerprint
+
+    app = local_app.create_app(TOKEN, hosts, local_app.LocalServer(url=url, port=-1), alert=lambda *p: None,
+                               page_url="http://127.0.0.1:47621/", check_every=None, stop_key=stop_key)
+    asked = []
+
+    async def pretend(server_url):
+        asked.append(server_url)
+        return fingerprint() if fingerprint_reply == "same" else fingerprint_reply
+
+    app.state.server_fingerprint = pretend
+    google = []
+
+    async def pretend_google(port):
+        google.append(port)
+        return "https://project.supabase.example/auth/v1/authorize?provider=google"
+
+    app.state.begin_sign_in = pretend_google
+    http = TestClient(app, follow_redirects=False)
+    http.asked, http.google = asked, google
+    return http
 
 
 def test_hello_tells_only_this_computers_server():
     from relay_core.fingerprint import fingerprint
 
-    http = website_client([])
+    http = website_client()
     mine = http.get("/hello", headers={"Origin": SITE})
     assert mine.json()["fingerprint"] == fingerprint() and mine.json()["app"] == "relay"
     assert mine.headers["access-control-allow-origin"] == SITE
@@ -742,37 +762,184 @@ def test_hello_tells_only_this_computers_server():
     assert other.json()["signed_in"] is None  # and nothing about the account is in it anyway
 
 
-def test_only_this_computers_server_can_open_relay():
-    opened = []
-    http = website_client(opened)
-    for origin in ("https://evil.example", "http://relayhq.example", None, "null"):
-        headers = {"Origin": origin} if origin else {}
-        assert http.post("/open", headers=headers).status_code == 403, origin
-    assert opened == []
-    reply = http.post("/open", headers={"Origin": SITE})
-    assert reply.status_code == 200 and reply.headers["access-control-allow-origin"] == SITE
-    assert opened == [f"http://127.0.0.1:47621/?go=signin#{TOKEN}"]  # the secret stays on this computer
-    assert TOKEN not in reply.text
-
-
 def test_browser_preflight_is_answered_for_the_server_only():
-    http = website_client([])
+    http = website_client()
     ok = http.options("/hello", headers={"Origin": SITE, "Access-Control-Request-Method": "GET",
                                          "Access-Control-Request-Private-Network": "true"})
     assert ok.status_code == 204 and ok.headers["access-control-allow-private-network"] == "true"
-    assert http.options("/open", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert http.options("/hello", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert http.post("/open", headers={"Origin": SITE}).status_code in (404, 405)  # the old button is gone
 
 
-def test_a_server_on_this_computer_may_open_relay_but_no_other_plain_http_site():
-    for url, origin, allowed in (("http://127.0.0.1:8000", "http://127.0.0.1:8000", True),
-                                 ("http://127.0.0.1:8000", "http://127.0.0.1:9999", False),
-                                 ("http://relay.example", "http://relay.example", False)):
-        app = local_app.create_app(TOKEN, None, local_app.LocalServer(url=url, port=-1),
-                                   alert=lambda *p: None, check_every=None)
-        opened = []
-        app.state.open_browser = opened.append
-        status = TestClient(app).post("/open", headers={"Origin": origin}).status_code
-        assert (status == 200 and len(opened) == 1) if allowed else (status == 403 and not opened), (url, origin)
+def test_start_opens_the_page_with_its_secret_only_in_the_part_after_the_hash():
+    http = website_client()
+    plain = http.get("/start")
+    assert plain.status_code == 303 and plain.headers["location"] == f"/#{TOKEN}"
+    signin = http.get("/start?signin=1")
+    assert signin.headers["location"].startswith("https://project.supabase.example/")  # straight to Google
+    assert signin.headers["cache-control"] == "no-store"
+    assert http.asked == []  # not from the website: nothing to check
+
+
+def test_start_treats_an_odd_signin_value_as_no():
+    http = website_client()
+    for odd in ("<b>", "maybe", "0", ""):
+        reply = http.get("/start", params={"signin": odd})
+        assert reply.status_code == 303 and reply.headers["location"] == f"/#{TOKEN}", odd
+    assert http.get("/start", params={"signin": "yes"}).headers["location"].startswith("https://project.supabase")
+
+
+def test_a_hidden_relay_wont_run_on_another_port(monkeypatch, capsys):
+    from relay_cli import background
+
+    monkeypatch.setattr(background, "running", lambda timeout=1.0: False)
+    monkeypatch.setattr(local_app, "_free_port", lambda: 50123)  # 47621 taken by something else
+    with pytest.raises(SystemExit) as stopped:
+        local_app.run(open_browser=False, hidden=True)
+    assert stopped.value.code == 1 and "isn't starting" in capsys.readouterr().out
+
+
+def test_start_skips_google_when_already_signed_in(monkeypatch):
+    monkeypatch.setattr(local_app, "signed_in", lambda url: {"email": "ana@example.com"})
+    http = website_client()
+    assert http.get("/start?signin=1").headers["location"] == f"/#{TOKEN}"
+    assert http.google == []
+
+
+def test_start_lets_the_page_explain_when_sign_in_cant_begin():
+    http = website_client()
+
+    async def no_google(port):
+        raise local_app.Problem("This Relay server doesn't have Google sign-in set up.")
+
+    http.app.state.begin_sign_in = no_google
+    assert http.get("/start?signin=1").headers["location"] == f"/?go=signin#{TOKEN}"
+
+
+def test_start_from_the_website_checks_the_server_and_the_code_first():
+    http = website_client()
+    reply = http.get("/start", params={"signin": "1", "server": SITE})
+    assert reply.status_code == 303 and reply.headers["location"].startswith("https://project.supabase.example/")
+    assert http.asked == [SITE]
+    stale = website_client("0123456789ab")
+    stale.get("/start", params={"signin": "1", "server": SITE})
+    assert stale.google == []  # out of date: never sent to Google
+    # The same server, written differently, is still the same server.
+    for same in ("https://RelayHQ.example", "https://relayhq.example/", "https://relayhq.example/anything",
+                 "https://relayhq.example:443", "HTTPS://relayhq.example"):
+        assert website_client().get("/start", params={"server": same}).status_code == 303, same
+
+
+def test_start_says_when_relay_is_out_of_date():
+    reply = website_client("0123456789ab").get("/start", params={"signin": "1", "server": SITE})
+    assert reply.status_code == 409 and TOKEN not in reply.text
+    assert "out of date" in reply.text
+    assert f"{SITE}/install.ps1" in reply.text or f"{SITE}/install.sh" in reply.text
+
+
+def test_start_says_when_the_server_cant_be_reached():
+    reply = website_client(False).get("/start", params={"server": SITE})
+    assert reply.status_code == 409 and "can&#x27;t reach its server" in reply.text and TOKEN not in reply.text
+
+
+def test_start_goes_on_with_a_server_too_old_to_say():
+    assert website_client(None).get("/start", params={"server": SITE}).status_code == 303
+
+
+def test_start_from_another_website_never_suggests_its_address():
+    for other in ("https://evil.example", "http://relayhq.example", "https://relayhq.example.evil.example",
+                  "javascript:alert(1)", "", "relayhq.example"):
+        http = website_client()
+        reply = http.get("/start", params={"signin": "1", "server": other})
+        assert reply.status_code == 409, other
+        assert "different server" in reply.text and TOKEN not in reply.text
+        if other:  # no command naming a stranger's server
+            assert f"relay use-server {other}" not in reply.text, other
+        assert http.asked == []  # and it never asked that server anything
+
+
+def test_start_shows_odd_addresses_as_text_not_page_code():
+    nasty = 'https://x.example/"><script>alert(1)</script>'
+    reply = website_client().get("/start", params={"server": nasty})
+    assert "<script>alert" not in reply.text and reply.status_code == 409
+    huge = website_client().get("/start", params={"server": "https://" + "a" * 20000 + ".example"})
+    assert huge.status_code == 409 and len(huge.text) < 5000  # a long address doesn't make a long page
+
+
+def test_no_other_site_can_show_relay_inside_its_page():
+    http = website_client()
+    for path in ("/", "/start", "/hello"):
+        reply = http.get(path)
+        assert reply.headers["x-frame-options"] == "DENY", path
+        assert "frame-ancestors 'none'" in reply.headers["content-security-policy"], path
+
+
+def test_start_keeps_the_host_check():
+    http = website_client(hosts={"127.0.0.1:47621"})
+    assert http.get("/start", headers={"host": "evil.example"}).status_code == 403
+    assert http.get("/start", headers={"host": "127.0.0.1:47621"}).status_code == 303
+
+
+def test_a_server_on_this_computer_works_like_the_hosted_one():
+    http = website_client(url="http://127.0.0.1:8000")
+    assert http.get("/start", params={"server": "http://127.0.0.1:8000"}).status_code == 303
+    assert http.get("/start", params={"server": "http://127.0.0.1:9999"}).status_code == 409
+    assert http.get("/hello", headers={"Origin": "http://127.0.0.1:8000"}).headers["access-control-allow-origin"]
+
+
+def test_quit_needs_the_stop_key():
+    http = website_client(stop_key="the-key")
+    quits = []
+    http.app.state.quit = lambda: quits.append(1)
+    assert http.post("/quit").status_code == 403
+    assert http.post("/quit", headers={"X-Relay-Stop": "wrong"}).status_code == 403
+    assert http.get("/quit").status_code == 405
+    assert quits == []
+    import os
+
+    assert http.post("/quit", headers={"X-Relay-Stop": "the-key"}).json() == {"ok": True, "pid": os.getpid()}
+    assert quits == [1]
+    no_key = website_client()
+    no_key.app.state.quit = lambda: quits.append(2)
+    assert no_key.post("/quit", headers={"X-Relay-Stop": ""}).status_code == 403 and quits == [1]
+
+
+def test_relay_app_opens_the_running_one_instead_of_starting_another(monkeypatch):
+    from relay_cli import background
+
+    opened = []
+    monkeypatch.setattr(background, "running", lambda timeout=1.0: True)
+    monkeypatch.setattr(local_app.webbrowser, "open", opened.append)
+    monkeypatch.setattr(local_app, "_free_port", lambda: pytest.fail("started a second Relay"))
+    local_app.run(open_browser=True)
+    assert opened == ["http://127.0.0.1:47621/start"]
+    local_app.run(open_browser=False)
+    assert len(opened) == 1
+
+
+async def test_server_fingerprint_reads_the_servers_answer(monkeypatch):
+    replies = {"/fingerprint": httpx.Response(200, json={"fingerprint": "abc123abc123"})}
+
+    def handler(request):
+        return replies.get(request.url.path, httpx.Response(404))
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(local_app.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **{k: v for k, v in kw.items() if k != "verify"}))
+    assert await local_app._server_fingerprint("https://relayhq.example") == "abc123abc123"
+    replies["/fingerprint"] = httpx.Response(404)
+    assert await local_app._server_fingerprint("https://relayhq.example") is None
+    replies["/fingerprint"] = httpx.Response(500)
+    assert await local_app._server_fingerprint("https://relayhq.example") is False
+    replies["/fingerprint"] = httpx.Response(200, text="not json")
+    assert await local_app._server_fingerprint("https://relayhq.example") is False
+
+    def down(request):
+        raise httpx.ConnectError("no network")
+
+    monkeypatch.setattr(local_app.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(down), **{k: v for k, v in kw.items() if k != "verify"}))
+    assert await local_app._server_fingerprint("https://relayhq.example") is False
 
 
 def test_relay_app_prefers_the_port_the_website_looks_at():

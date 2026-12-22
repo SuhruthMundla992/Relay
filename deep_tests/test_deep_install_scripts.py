@@ -69,7 +69,39 @@ async def test_sh_with_uv_already_there(tmp_path, offered):
     assert not any(c.startswith("curl") for c in lines)
     assert f"uv tool install --force --reinstall --python 3.12 {SERVER}/download/{WHEEL}" in lines
     assert f"relay use-server {SERVER}" in lines
-    assert "relay app" in done.stdout
+    # Stops a running Relay before replacing its files; afterwards starts it quietly, and at every log-in.
+    relay = [c for c in lines if c.startswith("relay")]
+    assert relay == ["relay app --stop", f"relay use-server {SERVER}", "relay autostart on", "relay app --background"]
+    assert lines.index("relay app --stop") < next(i for i, c in enumerate(lines) if c.startswith("uv tool install"))
+    assert f"Relay is installed and running. Go back to {SERVER} and click Sign in with Google." in done.stdout
+
+
+@needs_bash
+async def test_sh_says_how_to_start_relay_when_it_wont_start(tmp_path, offered):
+    bin_, log = fake_bin(tmp_path)
+    (bin_ / "relay").write_text(f'#!/bin/sh\necho "relay $*" >> "{log.as_posix()}"\n'
+                                '[ "$1 $2" = "app --background" ] && exit 1\nexit 0\n')
+    (bin_ / "relay").chmod(0o755)
+    done = run_sh(tmp_path, await script("install.sh", offered), bin_)
+    assert done.returncode == 0, done.stderr  # installed: only the start failed
+    assert "Open a new terminal and run:  relay app" in done.stdout
+    assert "Go back to" not in done.stdout
+
+
+@needs_bash
+async def test_sh_on_a_computer_without_relay_yet(tmp_path, offered):
+    bin_, log = fake_bin(tmp_path)
+    real = (bin_ / "relay").read_text()
+    (bin_ / "relay").unlink()
+    # uv "installs" relay: the pretend uv makes the relay command when asked to install
+    (bin_ / "uv").write_text(f'#!/bin/sh\necho "uv $*" >> "{log.as_posix()}"\n'
+                             f'[ "$1 $2" = "tool install" ] && printf %s \'{real}\' > "{unix(bin_)}/relay" '
+                             f'&& chmod +x "{unix(bin_)}/relay"\nexit 0\n')
+    (bin_ / "uv").chmod(0o755)
+    done = run_sh(tmp_path, await script("install.sh", offered), bin_)
+    assert done.returncode == 0, done.stderr
+    relay = [c for c in calls(log) if c.startswith("relay")]
+    assert relay == [f"relay use-server {SERVER}", "relay autostart on", "relay app --background"]  # nothing to stop
 
 
 @needs_bash
@@ -88,7 +120,7 @@ async def test_sh_stops_when_relay_doesnt_install(tmp_path, offered):
     bin_, log = fake_bin(tmp_path, uv_ok=False)
     done = run_sh(tmp_path, await script("install.sh", offered), bin_)
     assert done.returncode != 0
-    assert not any(c.startswith("relay") for c in calls(log))
+    assert [c for c in calls(log) if c.startswith("relay")] == ["relay app --stop"]  # nothing after the failure
     assert "Relay is installed" not in done.stdout
 
 
@@ -141,14 +173,38 @@ async def test_ps1_with_uv_already_there(tmp_path, offered):
     lines = calls(log)
     assert any(f"uv tool install --force --reinstall --python 3.12 {SERVER}/download/{WHEEL}" in c for c in lines)
     assert any(f"relay use-server {SERVER}" in c for c in lines)
-    assert "relay app" in done.stdout
+    relay = [c.strip() for c in lines if c.startswith("relay")]
+    assert relay == ["relay app --stop", f"relay use-server {SERVER}", "relay autostart on", "relay app --background"]
+    assert f"Relay is installed and running. Go back to {SERVER} and click Sign in with Google." in done.stdout
+
+
+@needs_powershell
+async def test_ps1_says_how_to_start_relay_when_it_wont_start(tmp_path, offered):
+    bin_, log = fake_cmds(tmp_path)
+    (bin_ / "relay.cmd").write_text(f'@echo relay %*>> "{log}"\r\n@if "%1 %2"=="app --background" exit /b 1\r\n')
+    done = run_ps(tmp_path, await script("install.ps1", offered), bin_)
+    assert done.returncode == 0, done.stderr
+    assert "Open a new terminal and run:  relay app" in done.stdout
+    assert "Go back to" not in done.stdout
+
+
+@needs_powershell
+async def test_ps1_goes_on_when_the_old_relay_cant_stop(tmp_path, offered):
+    # An older Relay has no --stop: it complains on stderr and fails. The install must carry on.
+    bin_, log = fake_cmds(tmp_path)
+    (bin_ / "relay.cmd").write_text(f'@echo relay %*>> "{log}"\r\n'
+                                    '@if "%2"=="--stop" (echo No such option: --stop 1>&2 & exit /b 2)\r\n')
+    done = run_ps(tmp_path, await script("install.ps1", offered), bin_)
+    assert done.returncode == 0, done.stderr
+    assert any(c.startswith("uv tool install") for c in calls(log))
+    assert "Go back to" in done.stdout
 
 
 @needs_powershell
 async def test_ps1_stops_when_relay_doesnt_install(tmp_path, offered):
     bin_, log = fake_cmds(tmp_path, uv_ok=False)
     done = run_ps(tmp_path, await script("install.ps1", offered), bin_, after="'AFTER-RAN'")
-    assert not any(c.startswith("relay") for c in calls(log))
+    assert [c.strip() for c in calls(log) if c.startswith("relay")] == ["relay app --stop"]
     assert "Relay is installed" not in done.stdout
     assert "didn't install" in (done.stdout + done.stderr)
 
