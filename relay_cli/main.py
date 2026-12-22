@@ -530,11 +530,53 @@ def use_server(url: str = typer.Argument(..., help="The server's address, like h
 
 
 @app.command("app")
-def open_app(no_browser: bool = typer.Option(False, "--no-browser", help="Print the link instead of opening it.")) -> None:
+def open_app(no_browser: bool = typer.Option(False, "--no-browser", help="Print the link instead of opening it."),
+             background: bool = typer.Option(False, "--background",
+                                             help="Run quietly, with no window to keep open (what the installer does)."),
+             stop: bool = typer.Option(False, "--stop", help="Stop the Relay running on this computer."),
+             hidden: bool = typer.Option(False, "--hidden", hidden=True)) -> None:  # set by --background
     """Open Relay in your browser: make, join and sync projects without the terminal."""
+    from relay_cli import background as quiet
+
+    if stop and background:
+        typer.echo("Choose one:  relay app --stop  or  relay app --background", err=True)
+        raise typer.Exit(2)
+    if stop:
+        result = quiet.stop()
+        messages = {"stopped": "Relay stopped.", "not running": "Relay isn't running.",
+                    "failed": "Relay didn't stop. Close the terminal it runs in, or restart the computer."}
+        typer.echo(messages[result])
+        raise typer.Exit(1 if result == "failed" else 0)
+    if background:
+        result = quiet.start()
+        if result == "failed":
+            typer.echo(f"Relay didn't start. See {quiet.state_dir() / quiet.LOG_FILE}, or run:  relay app", err=True)
+            raise typer.Exit(1)
+        typer.echo("Relay is running." if result == "running"
+                   else "Relay is running in the background. Stop it with:  relay app --stop")
+        return
     from relay_cli import local_app  # here, not at the top: local_app imports this file
 
-    local_app.run(open_browser=not no_browser)
+    local_app.run(open_browser=not no_browser, hidden=hidden)
+
+
+@app.command("autostart")
+def autostart(choice: str = typer.Argument(..., help="on, off, or status")) -> None:
+    """Start Relay quietly whenever you log in to this computer (the installer turns this on)."""
+    from relay_cli import background as quiet
+
+    choice = choice.lower()
+    if choice not in ("on", "off", "status"):
+        typer.echo("Use:  relay autostart on   (or off, or status)", err=True)
+        raise typer.Exit(2)
+    if choice != "status":
+        try:
+            quiet.autostart(choice == "on")
+        except OSError as e:
+            typer.echo(f"Couldn't change it: {e}", err=True)
+            raise typer.Exit(1) from None
+    on = quiet.autostart_is_on()
+    typer.echo("Relay starts when you log in." if on else "Relay doesn't start by itself. Start it with:  relay app")
 
 
 # --- Helpers ---

@@ -5,129 +5,181 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Relay</title>
 <style>
-  :root { --ink: #1f1f1f; --soft: #5f5f5f; --line: #e4e4e0; --ok: #1e7a46; --bad: #b3261e; }
-  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f7f7f5; color: var(--ink);
-         margin: 0; display: flex; justify-content: center; }
-  main { max-width: 620px; width: 100%; padding: 56px 24px 72px; }
-  h1 { font-size: 30px; margin: 0 0 6px; }
-  .lead { color: var(--soft); line-height: 1.5; margin: 0 0 28px; }
-  .card { background: white; border: 1px solid var(--line); border-radius: 12px; padding: 22px 22px 18px; margin-bottom: 16px; }
-  .step { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--soft); }
-  h2 { font-size: 18px; margin: 4px 0 12px; }
-  p { line-height: 1.5; color: #333; margin: 8px 0; }
-  .os { font-size: 14px; font-weight: 600; margin: 14px 0 6px; }
-  .cmd { display: flex; gap: 8px; }
-  code { flex: 1; background: #1f1f1f; color: #f2f2f2; padding: 11px 13px; border-radius: 8px; font-size: 14px;
-         overflow-x: auto; white-space: nowrap; }
-  .copy { border: 1px solid #ccc; background: white; border-radius: 8px; padding: 0 14px; cursor: pointer; }
-  .status { display: flex; gap: 10px; align-items: center; font-weight: 600; }
-  .dot { width: 10px; height: 10px; border-radius: 50%; background: #c9c9c4; flex: none; }
-  .ok .dot { background: var(--ok); } .ok { color: var(--ok); }
-  .bad .dot { background: var(--bad); } .bad { color: var(--bad); }
-  .go { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; margin-top: 14px;
-        border: 0; border-radius: 10px; padding: 13px; font-size: 16px; font-weight: 600; cursor: pointer;
-        background: var(--ink); color: white; }
-  .go:disabled { background: #d6d6d1; color: #8a8a85; cursor: not-allowed; }
-  .link { background: none; border: 0; padding: 0; color: #1a5fb4; cursor: pointer; font: inherit; text-decoration: underline; }
-  .small { font-size: 13px; color: #777; }
+  /* The same look as the Relay app's welcome screen (relay_cli/app_page/index.html). */
+  :root {
+    --ink: #1f2328; --muted: #5f6670; --line: #e3e6ea; --band: #f3f5f8; --paper: #fff;
+    --accent: #2f5bea; --accent-soft: #e8eefe; --ok: #1e8e4e; --warn: #b26a00;
+    --shadow: 0 1px 2px rgba(0,0,0,.08), 0 2px 8px rgba(0,0,0,.06);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; color: var(--ink); background: var(--paper); }
+  button { font: inherit; cursor: pointer; }
+  .welcome { min-height: 100vh; display: flex; flex-direction: column; }
+  .top { display: flex; align-items: center; gap: 12px; padding: 20px 32px; font-size: 20px; font-weight: 500; }
+  .logo { width: 34px; height: 34px; border-radius: 8px; background: var(--accent); display: grid; place-items: center; }
+  .logo svg { width: 20px; height: 20px; }
+  .hero { flex: 1; width: min(1080px, 100%); margin: 0 auto; padding: 24px 32px 56px; display: grid; grid-template-columns: 1.05fr 1fr; gap: 64px; align-items: center; }
+  .hero h1 { font-size: 48px; line-height: 1.08; font-weight: 600; letter-spacing: -.02em; margin: 0 0 18px; }
+  .hero > div { min-width: 0; }  /* lets the long install command scroll instead of widening the page */
+  .lead { font-size: 18px; line-height: 1.5; color: var(--muted); margin: 0 0 26px; max-width: 30em; }
+
+  /* The terminal steps */
+  .term { background: #1f2328; color: #e6e8eb; border-radius: 10px; margin: 0 0 22px; overflow: hidden; box-shadow: var(--shadow); }
+  .term-bar { display: flex; align-items: center; gap: 4px; padding: 8px 10px; background: #2b3036; }
+  .tab { border: 0; background: none; color: #aab1ba; padding: 4px 10px; border-radius: 6px; font-size: 13px; }
+  .tab[aria-selected="true"] { background: #3a4048; color: #fff; }
+  .term-body { padding: 14px 16px 16px; font: 14px/1.6 ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; }
+  .comment { color: #8b949e; }
+  .line { display: flex; align-items: center; gap: 10px; }
+  .line code { flex: 1; min-width: 0; white-space: nowrap; overflow-x: auto; }
+  .line code::before { content: "> "; color: #7ee2a8; }
+  .copy { border: 1px solid #4a5058; background: none; color: #e6e8eb; border-radius: 6px; padding: 3px 10px; font: 12px "Segoe UI", system-ui, sans-serif; }
+
+  /* The Sign in button: a plain link, so the browser always lets it through */
+  .start { display: inline-flex; align-items: center; gap: 12px; border-radius: 8px; padding: 5px 22px 5px 5px; background: var(--accent); color: #fff; font-size: 16px; font-weight: 500; text-decoration: none; }
+  .start:hover { filter: brightness(1.08); }
+  .start:focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 2px; }
+  .start .g { width: 40px; height: 40px; border-radius: 5px; background: #fff; display: grid; place-items: center; }
+  .start .g svg { width: 20px; height: 20px; }
+  .start-note { margin: 14px 0 0; color: var(--muted); font-size: 13px; min-height: 20px; max-width: 34em; }
+  .start-note.ok { color: var(--ok); }
+  .start-note.warn { color: var(--warn); }
+  .start-note code, .help code { background: var(--band); padding: 1px 5px; border-radius: 4px; color: var(--ink); }
+  .help { margin: 6px 0 0; color: var(--muted); font-size: 13px; max-width: 34em; }
+
+  .sample { background: var(--band); border-radius: 16px; padding: 28px; }
+  .sheet { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); padding: 18px 20px; }
+  .sheet h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 4px; }
+  .agent { padding: 14px 0 12px; }
+  .agent:last-child { padding-bottom: 0; }
+  .who { display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .muted { color: var(--muted); }
+  .held { margin: 6px 0 0 16px; padding-left: 10px; border-left: 2px solid var(--accent-soft); font-size: 13px; }
+  .held.wait { border-left-color: #f3dfb8; }
+  .target { font-family: ui-monospace, Consolas, monospace; margin-right: 8px; }
+  .plan { color: var(--muted); }
+  .points { width: min(1080px, 100%); margin: 0 auto; padding: 28px 32px 44px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; border-top: 1px solid var(--line); }
+  .points h3 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+  .points p { margin: 0; color: var(--muted); }
   [hidden] { display: none !important; }
+  @media (max-width: 860px) {
+    .hero { grid-template-columns: 1fr; gap: 36px; align-content: start; padding: 16px 20px 36px; }
+    .hero h1 { font-size: 38px; }
+    .top { padding: 16px 20px; }
+    .points { grid-template-columns: 1fr; gap: 18px; padding: 24px 20px 36px; }
+  }
 </style>
 </head>
 <body>
-<main>
-  <h1>Welcome to Relay</h1>
-  <p class="lead">Keep your team's project folders in sync, and let your coding agents work together without
-     overwriting each other.</p>
+<div class="welcome">
+  <div class="top">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11l-3-3M20 17H9l3 3"/></svg>
+    </div>
+    Relay
+  </div>
+  <div class="hero">
+    <div>
+      <h1>Welcome to Relay</h1>
+      <p class="lead">Share one project with your team, and let everyone's coding agents work on it together without getting in each other's way.</p>
 
-  <section class="card" id="install">
-    <div class="step">Step 1</div>
-    <h2>Install Relay on this computer</h2>
-    <p>Paste one command. It takes about a minute, and you only do it once.</p>
-    <div class="os">Windows (PowerShell)</div>
-    <div class="cmd"><code id="win">irm __SERVER__/install.ps1 | iex</code><button class="copy" data-copy="win">Copy</button></div>
-    <div class="os">Mac or Linux (Terminal)</div>
-    <div class="cmd"><code id="nix">curl -fsSL __SERVER__/install.sh | sh</code><button class="copy" data-copy="nix">Copy</button></div>
-    <p class="small">It installs uv (which brings its own Python), then Relay. Read the scripts first if you like:
-       <a href="__SERVER__/install.ps1">Windows</a>, <a href="__SERVER__/install.sh">Mac and Linux</a>.</p>
-  </section>
+      <div class="term" id="term">
+        <div class="term-bar" role="tablist">
+          <button class="tab" role="tab" id="tabWin" aria-selected="true" data-os="win">Windows (PowerShell)</button>
+          <button class="tab" role="tab" id="tabNix" aria-selected="false" data-os="nix">Mac or Linux (Terminal)</button>
+        </div>
+        <div class="term-body">
+          <div class="comment"># 1. Install Relay. It starts now, and whenever you log in.</div>
+          <div class="line" data-os="win"><code id="win">irm __SERVER__/install.ps1 | iex</code><button class="copy" data-copy="win">Copy</button></div>
+          <div class="line" data-os="nix" hidden><code id="nix">curl -fsSL __SERVER__/install.sh | sh</code><button class="copy" data-copy="nix">Copy</button></div>
+          <div class="comment"># 2. Come back here and sign in.</div>
+        </div>
+      </div>
 
-  <section class="card">
-    <div class="step">Step 2</div>
-    <h2>Start Relay</h2>
-    <p>In a terminal, run this and leave the window open:</p>
-    <div class="cmd"><code id="start">relay app --no-browser</code><button class="copy" data-copy="start">Copy</button></div>
-  </section>
-
-  <section class="card">
-    <div class="step">Step 3</div>
-    <h2>Sign in</h2>
-    <div class="status" id="status"><span class="dot"></span><span id="statusText">Looking for Relay on this computer…</span></div>
-    <p id="detail" class="small"></p>
-    <button class="go" id="signIn" disabled>Sign in with Google</button>
-    <p class="small" id="after" hidden>Relay opened in a new tab. You can close this one.</p>
-  </section>
-
-  <p class="small">Your browser may ask to let this site reach apps on your computer. Allow it: that's how this
-     page checks Relay is installed. Nothing leaves your computer. <button class="link" id="again">Check again</button></p>
-</main>
+      <a class="start" id="signIn" href="#"><span class="g" aria-hidden="true"><svg viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.6c-.5 2.9-2.2 5.4-4.7 7.1l7.6 5.9c4.4-4.1 7-10.1 7-17.5z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C.9 16.6 0 20.2 0 24s.9 7.4 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg></span><span id="signInText">Sign in with Google</span></a>
+      <p class="start-note" id="note" role="status"></p>
+      <p class="help">If the browser says it can't connect, Relay isn't running: run <code>relay app</code> in a terminal, then click Sign in again.
+         Read the install scripts first if you like: <a href="__SERVER__/install.ps1">Windows</a>, <a href="__SERVER__/install.sh">Mac and Linux</a>.</p>
+    </div>
+    <div class="sample" aria-hidden="true">
+      <div class="sheet">
+        <h2>Working now</h2>
+        <div class="agent">
+          <div class="who"><span class="dot"></span><b>Alex</b> <span class="muted">Claude Code</span></div>
+          <div class="held"><span class="target">login.py</span><span class="plan">Adding Google sign-in</span></div>
+        </div>
+        <div class="agent">
+          <div class="who"><span class="dot"></span><b>Sam</b> <span class="muted">Codex</span></div>
+          <div class="held wait"><span class="target">login.py</span><span class="plan">Waiting for Alex, then adding rate limits</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="points">
+    <div><h3>Everyone stays in sync</h3><p>Save a file, and your teammates have it moments later.</p></div>
+    <div><h3>Agents take turns</h3><p>Each one says what it's changing, so the others stay off those files.</p></div>
+    <div><h3>Nothing gets lost</h3><p>Every version is kept, so you can always go back.</p></div>
+  </div>
+</div>
 <script>
 "use strict";
 const LOCAL = "http://127.0.0.1:__PORT__";
 const WANT = "__FINGERPRINT__";   // the laptop code this server hands out
+const SERVER = "__SERVER__";
 const $ = (id) => document.getElementById(id);
-let ready = false;
 
-function show(kind, text, detail) {
-  $("status").className = "status " + kind;
-  $("statusText").textContent = text;
-  $("detail").textContent = detail || "";
-  $("signIn").disabled = kind !== "ok";
+// Sign in is a plain link to Relay on this computer. Relay checks itself there (right server, up to date),
+// then opens its own page and Google sign-in. Browsers let a click through, unlike a page's background request.
+$("signIn").href = LOCAL + "/start?signin=1&server=" + encodeURIComponent(SERVER);
+
+function note(kind, html) {
+  $("note").className = "start-note " + kind;
+  $("note").innerHTML = html;
 }
 
+// A hint only: many browsers and ad blockers stop this quiet check, so the button never depends on it.
+let found = false;
 async function check() {
   let hello;
   try {
     const reply = await fetch(LOCAL + "/hello", { cache: "no-store" });
     hello = await reply.json();
   } catch (e) {
-    ready = false;
-    show("bad", "Relay isn't running on this computer yet.",
-         "Do steps 1 and 2. This page notices as soon as Relay starts.");
+    note("", "Run the command above first. When it says Relay is running, click Sign in.");
     return;
   }
-  if (hello.app !== "relay") { show("bad", "Something else is using Relay's spot on this computer.", ""); return; }
+  if (!hello || hello.app !== "relay") return;
+  found = true;
   if (hello.fingerprint !== WANT) {
-    ready = false;
-    show("bad", "Relay on this computer is out of date.",
-         "Run the step 1 command again to update it, then restart relay app.");
+    note("warn", "Relay on this computer is out of date. Run the command above again to update it.");
     return;
   }
-  ready = true;
-  show("ok", "Relay is installed and running.", hello.signed_in ? "Signed in as " + hello.signed_in + "." : "");
-  $("signIn").textContent = hello.signed_in ? "Open Relay" : "Sign in with Google";
+  note("ok", "Relay is running on this computer.");
+  $("signInText").textContent = hello.signed_in ? "Open Relay" : "Sign in with Google";
 }
 
-$("signIn").addEventListener("click", async () => {
-  $("signIn").disabled = true;
-  try {
-    const reply = await fetch(LOCAL + "/open", { method: "POST", cache: "no-store" });
-    if (!reply.ok) throw new Error((await reply.json()).error || "Relay didn't open.");
-    $("after").hidden = false;
-  } catch (e) {
-    show("bad", "Couldn't open Relay.", e.message);
-  }
-  setTimeout(() => { $("signIn").disabled = !ready; }, 3000);
-});
-$("again").addEventListener("click", check);
+function pick(os) {
+  for (const tab of document.querySelectorAll(".tab")) tab.setAttribute("aria-selected", String(tab.dataset.os === os));
+  for (const line of document.querySelectorAll(".line")) line.hidden = line.dataset.os !== os;
+}
+for (const tab of document.querySelectorAll(".tab")) tab.addEventListener("click", () => pick(tab.dataset.os));
+pick(/Win/i.test(navigator.platform || navigator.userAgent) ? "win" : "nix");
+
 for (const button of document.querySelectorAll("button[data-copy]")) {
   button.addEventListener("click", async () => {
-    await navigator.clipboard.writeText($(button.dataset.copy).textContent);
-    button.textContent = "Copied";
+    try {
+      await navigator.clipboard.writeText($(button.dataset.copy).textContent);
+      button.textContent = "Copied";
+    } catch (e) {
+      button.textContent = "Select and copy";
+    }
     setTimeout(() => { button.textContent = "Copy"; }, 1500);
   });
 }
 check();
-setInterval(() => { if (!ready) check(); }, 3000);
+setInterval(() => { if (!found) check(); }, 4000);
+window.addEventListener("focus", check);  // back from the terminal: look again
 </script>
 </body>
 </html>

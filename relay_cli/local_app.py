@@ -30,8 +30,8 @@ from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 import httpx
-from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi import FastAPI, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from pydantic import ValidationError
@@ -485,12 +485,14 @@ class Answer(BaseModel):
 
 
 def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalServer | None = None,
-               alert=None, page_url: str | None = None, check_every: float | None = CHECK_ACCOUNT_EVERY) -> FastAPI:
+               alert=None, page_url: str | None = None, check_every: float | None = CHECK_ACCOUNT_EVERY,
+               stop_key: str | None = None) -> FastAPI:
     """The page and its buttons. `token` is the secret every button press must send.
 
     alert(title, text, open_url): how pop-ups are shown (popup.show, or a stand-in in tests).
     page_url: this page's address, so clicking a pop-up opens it.
     check_every: seconds between account checks in the background; None for none (tests call check_account).
+    stop_key: the secret `relay app --stop` sends to POST /quit (kept in ~/.relay/app.json); None: no /quit.
     """
     show = alert if alert is not None else popup.show
     server = server or LocalServer()
@@ -707,7 +709,6 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
     app.state.check_account = check_account  # for tests: check now instead of waiting
     app.state.check_restores = check_restores
     app.state.exchange = supabase_access_token  # for tests: they swap in a pretend Supabase
-    app.state.open_browser = webbrowser.open  # for tests: they record it instead
 
     @app.middleware("http")
     async def only_this_page(request: Request, call_next):
@@ -717,15 +718,20 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         if request.url.path.startswith("/api/") and not secrets.compare_digest(
                 request.headers.get("x-relay-token", ""), token):
             return JSONResponse({"error": "Open Relay from the link `relay app` printed."}, status_code=403)
-        return await call_next(request)
+        reply = await call_next(request)
+        # No other website may show this app inside its own page (where it could trick a click).
+        reply.headers["X-Frame-Options"] = "DENY"
+        reply.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+        return reply
 
     @app.exception_handler(Problem)
     async def explain(_request, error: Problem):
         return JSONResponse({"error": str(error)}, status_code=400)
 
-    # --- The website asking: is Relay here, with the right files? Then: open yourself. ---
-    # Only the Relay server this computer uses (its https address) may read the answers or open the page,
-    # so another website can't. Nothing secret is ever sent: the page's link is opened here, by this app.
+    # --- The website: a quiet "is Relay here?" (/hello), and the Sign in link (/start). ---
+    # Browsers and ad blockers often stop a website's background requests to this computer, so /hello is
+    # only a hint. /start is a plain link the person clicks, which browsers let through: this app checks
+    # itself there, then sends the browser on to its own page. See planning/plan/relay_server/welcome.md.
 
     def website(request: Request) -> str | None:
         """The calling page's origin, if it's this computer's Relay server; else None."""
@@ -744,10 +750,9 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         return reply
 
     @app.options("/hello")
-    @app.options("/open")
     async def may_i(request: Request):
         reply = JSONResponse({}, status_code=204 if website(request) else 403)
-        reply.headers["Access-Control-Allow-Methods"] = "GET, POST"
+        reply.headers["Access-Control-Allow-Methods"] = "GET"
         return let_in(website(request), reply)
 
     @app.get("/hello")
@@ -758,16 +763,61 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         return let_in(origin, JSONResponse({"app": "relay", "fingerprint": fingerprint(),
                                             "signed_in": account["email"] if account else None}))
 
-    @app.post("/open")
-    async def open_from_website(request: Request):
-        """The website's Sign in button: open this app's page, which starts Google sign-in if needed."""
-        origin = website(request)
-        if origin is None:
-            return let_in(None, JSONResponse({"error": "Only your Relay server's website can open Relay."},
-                                             status_code=403))
-        base = page_url or "http://127.0.0.1/"
-        app.state.open_browser(f"{base}?go=signin#{token}")
-        return let_in(origin, JSONResponse({"ok": True}))
+    @app.get("/start")
+    async def start(request: Request, signin_text: str = Query("", alias="signin"),
+                    server_from: str | None = Query(None, alias="server")):
+        """Open this app's page: the website's Sign in link, and `relay app` when Relay already runs.
+
+        From the website (server=...), first check this computer is set to that server and has the code it
+        hands out; if not, say how to fix it. With signin=1 and nobody signed in, go straight to Google;
+        otherwise to the page.
+        Any website could send someone here, but that only opens their own Relay: nothing comes back to it,
+        and the page can't be shown inside another site (the frame headers above).
+        """
+        signin = signin_text.strip().lower() in ("1", "true", "yes", "on")  # anything else: just open the page
+        if server_from is not None:
+            problem = await _start_problem(server_from)
+            if problem:
+                return HTMLResponse(_problem_page(*problem), status_code=409, headers={"Cache-Control": "no-store"})
+        go = f"/#{token}"
+        if signin and signed_in(server.url) is None:
+            try:  # straight to Google: no page in between
+                go = await app.state.begin_sign_in(request.url.port)
+            except Problem:
+                go = f"/?go=signin#{token}"  # the page tries again and shows what went wrong
+        return RedirectResponse(go, status_code=303, headers={"Cache-Control": "no-store"})
+
+    async def _start_problem(server_from: str) -> tuple[str, str, str] | None:
+        """(title, explanation, command to run) if this computer can't sign in to `server_from`; else None."""
+        mine, theirs = _origin(server.url), _origin(server_from[:300])
+        if theirs is None or mine != theirs:
+            # The address came in the link, so any website could have written it: show it, but never as a
+            # command to run, so a stranger's site can't use this page to move someone's Relay to theirs.
+            return ("Relay on this computer uses a different server",
+                    f"It's set to {server.url}, but you came from {theirs or 'another website'}. If that's your "
+                    "team's Relay server, run this with its address, then click Sign in again:",
+                    "relay use-server <your team's server address>")
+        wanted = await app.state.server_fingerprint(server.url)
+        if wanted is False:
+            return ("Relay can't reach its server",
+                    f"Check your internet connection, then click Sign in again. The server is {server.url}.", "")
+        if wanted is not None and wanted != fingerprint():
+            return ("Relay on this computer is out of date",
+                    "Run the install command again to update it, then click Sign in again:",
+                    _install_command(server.url))
+        return None
+
+    app.state.server_fingerprint = _server_fingerprint  # for tests: they pretend to be the server
+    app.state.quit = lambda: None  # run() makes this stop the program
+
+    @app.post("/quit")
+    async def quit_app(request: Request):
+        """`relay app --stop`: finish like Ctrl+C (waiting changes are sent first). Needs the stop key, which
+        only this person's files hold; a website can't send the header without the browser asking us first."""
+        if not stop_key or not secrets.compare_digest(request.headers.get("x-relay-stop", ""), stop_key):
+            return JSONResponse({"error": "Stop Relay with:  relay app --stop"}, status_code=403)
+        app.state.quit()
+        return {"ok": True, "pid": os.getpid()}  # the process to wait for (app.json's may be stale)
 
     @app.get("/")
     async def page():
@@ -822,6 +872,10 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
 
     @app.post("/api/sign-in")
     async def start_sign_in(request: Request, body: StartSignIn | None = None):
+        return {"url": await begin_sign_in(request.url.port, choose=bool(body and body.choose))}
+
+    async def begin_sign_in(port_number: int | None, choose: bool = False) -> str:
+        """Start a Google sign-in; returns the Google address to send the browser to."""
         await server.ensure()
         url = server.url
         found = await setup(url)
@@ -838,10 +892,11 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         sign_ins[state_key] = {"verifier": verifier, "url": url, "started": now,
                                "supabase_url": found.supabase_url, "anon_key": found.anon_key}
         # Always 127.0.0.1, the address the page was opened on, so Supabase's allowed list needs one entry.
-        port = f":{request.url.port}" if request.url.port else ""
+        port = f":{port_number}" if port_number else ""
         back = f"http://127.0.0.1{port}/sign-in/done/{state_key}"
-        return {"url": account.authorize_url(found.supabase_url, back, challenge,
-                                             choose=bool(body and body.choose))}
+        return account.authorize_url(found.supabase_url, back, challenge, choose=choose)
+
+    app.state.begin_sign_in = begin_sign_in  # for tests: they pretend to be Google
 
     @app.get("/sign-in/done/{state_key}")
     async def sign_in_done(state_key: str, code: str = "", error: str = "", error_description: str = ""):
@@ -851,7 +906,9 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         so another website can't sign this computer in to someone else's account.
         """
         def back(message: str) -> RedirectResponse:
-            return RedirectResponse(f"/?signin={quote(message)}", status_code=303)
+            # With the page's secret after the #, like /start: a sign-in begun from the website (/start)
+            # never opened the page first, so the browser may not have it yet.
+            return RedirectResponse(f"/?signin={quote(message)}#{token}", status_code=303)
 
         pending = sign_ins.pop(state_key, None)
         if pending is None or time.monotonic() - pending["started"] > SIGN_IN_WAIT:
@@ -1245,6 +1302,63 @@ def _update_join(request_id: str, **changes) -> None:
     _save_joins([{**j, **changes} if j["request_id"] == request_id else j for j in waiting_joins()])
 
 
+# --- The Sign in link's checks (see /start) ---
+
+def _origin(url: str) -> str | None:
+    """scheme://host[:port] of an http(s) address, lowercased, without a default port; None for anything else."""
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    if port is None or port == {"http": 80, "https": 443}[parts.scheme]:
+        return f"{parts.scheme}://{host}"
+    return f"{parts.scheme}://{host}:{port}"
+
+
+async def _server_fingerprint(url: str) -> str | None | bool:
+    """The laptop code the server hands out; None if it's too old to say; False if it can't be reached."""
+    try:
+        async with httpx.AsyncClient(timeout=15, verify=tls.context(url)) as http:
+            reply = await http.get(url.rstrip("/") + "/fingerprint")
+    except httpx.HTTPError:
+        return False
+    if reply.status_code == 404:
+        return None  # a server from before the check: nothing to compare
+    try:
+        return str(reply.json()["fingerprint"]) if reply.status_code == 200 else False
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def _install_command(server_url: str) -> str:
+    if sys.platform == "win32":
+        return f"irm {server_url.rstrip('/')}/install.ps1 | iex"
+    return f"curl -fsSL {server_url.rstrip('/')}/install.sh | sh"
+
+
+def _problem_page(title: str, text: str, command: str) -> str:
+    """A small page for /start when Relay can't go on. Everything shown is escaped."""
+    from html import escape
+
+    box = f'<pre>{escape(command)}</pre>' if command else ""
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay</title>
+<style>
+  body {{ margin: 0; font: 15px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; color: #1f2328;
+         display: grid; place-items: center; min-height: 100vh; background: #f3f5f8; }}
+  main {{ background: #fff; border: 1px solid #e3e6ea; border-radius: 12px; padding: 28px 30px; max-width: 560px; }}
+  h1 {{ font-size: 22px; margin: 0 0 10px; }}
+  p {{ color: #5f6670; margin: 0 0 14px; }}
+  pre {{ background: #1f2328; color: #f2f2f2; padding: 12px 14px; border-radius: 8px; overflow-x: auto; margin: 0; }}
+</style></head>
+<body><main><h1>{escape(title)}</h1><p>{escape(text)}</p>{box}</main></body></html>"""
+
+
 def _free_port(wanted: int = LOCAL_APP_PORT) -> int:
     """LOCAL_APP_PORT if it's free, so the website can find Relay; else any free port (then it can't)."""
     for port in (wanted, 0):
@@ -1257,15 +1371,54 @@ def _free_port(wanted: int = LOCAL_APP_PORT) -> int:
     raise OSError("No free port on this computer.")
 
 
-def run(open_browser: bool = True) -> None:
-    """Start the app on this computer only, and open it in the browser."""
+def run(open_browser: bool = True, hidden: bool = False) -> None:
+    """Start the app on this computer only, and open it in the browser. If Relay already runs, open that one.
+
+    hidden: started by `relay app --background`. Then only port 47621 will do: on another port nobody could
+    find it (the website looks at 47621) or stop it, so it would run unseen. Another start won the race, or
+    another program has the port: say so in the log and finish.
+    """
     import uvicorn
 
+    from relay_cli import background
+
+    if background.running():
+        link = f"http://127.0.0.1:{LOCAL_APP_PORT}/start"
+        print(f"Relay is already running on this computer.\n  Open it: {link}")
+        if open_browser:
+            webbrowser.open(link)
+        return
     port = _free_port()
+    if hidden and port != LOCAL_APP_PORT:
+        print(f"Port {LOCAL_APP_PORT} is in use by another program (or another Relay just started), so this "
+              "hidden Relay isn't starting. Run `relay app` to open Relay.")
+        raise SystemExit(1)
     token = secrets.token_urlsafe(24)
+    stop_key = background.new_stop_key()
     link = f"http://127.0.0.1:{port}/#{token}"  # after #, so the secret is never sent in a request line
-    app = create_app(token, {f"127.0.0.1:{port}", f"localhost:{port}"}, page_url=f"http://127.0.0.1:{port}/")
+    app = create_app(token, {f"127.0.0.1:{port}", f"localhost:{port}"}, page_url=f"http://127.0.0.1:{port}/",
+                     stop_key=stop_key)
+    # Open browser connections get 10 seconds to finish, so a page left open can't hold up stopping.
+    program = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning",
+                                            timeout_graceful_shutdown=10))
+
+    def quit_now() -> None:
+        program.should_exit = True
+        # If finishing ever hangs, end anyway: a stopped Relay that never exits holds its files open,
+        # and the installer can't replace them. Waiting changes are sent again at the next start.
+        backstop = threading.Timer(30.0, os._exit, [0])
+        backstop.daemon = True  # never what keeps Relay running after it finished normally
+        backstop.start()
+
+    app.state.quit = quit_now
     print(f"Relay is open at:\n  {link}\nKeep this window open. Press Ctrl+C to stop syncing and close Relay.")
     if open_browser:
         threading.Timer(1.0, webbrowser.open, [link]).start()
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    main_one = port == LOCAL_APP_PORT  # the one the website and `relay app --stop` talk to
+    if main_one:
+        background.remember(stop_key)
+    try:
+        program.run()
+    finally:
+        if main_one:
+            background.forget(stop_key)

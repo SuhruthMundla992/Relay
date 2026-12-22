@@ -13,6 +13,11 @@
         $env:Path = "$bin;$env:Path"
     }
 
+    # A Relay that's running holds its files open: stop it first (it sends waiting changes, then closes).
+    if (Get-Command relay -ErrorAction SilentlyContinue) {
+        try { relay app --stop *> $null } catch { }
+    }
+
     Write-Host "Installing Relay..."
     uv tool install --force --reinstall --python 3.12 "$server/download/$package"
     if ($LASTEXITCODE -ne 0) { throw "Relay didn't install. Run the command again, or ask your team for help." }
@@ -21,9 +26,19 @@
 
     Write-Host ""
     relay use-server $server
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "Relay is installed. Open a new terminal and run:  relay app"
+    $sameServer = $LASTEXITCODE -eq 0
+
+    # Run Relay now, quietly, and whenever you log in: no window to keep open.
+    try { relay autostart on | Out-Null } catch { }
+    relay app --background
+    $started = $LASTEXITCODE -eq 0
+
+    Write-Host ""
+    if (-not $sameServer) {
+        Write-Host "Relay is installed, but it still uses your old server (see above)."
+    } elseif ($started) {
+        Write-Host "Relay is installed and running. Go back to $server and click Sign in with Google."
     } else {
-        Write-Host "Relay is installed, but it still uses your old server (see above). Open a new terminal and run:  relay app"
+        Write-Host "Relay is installed. Open a new terminal and run:  relay app"
     }
 }
