@@ -24,7 +24,7 @@ real_db = pytest.mark.real_db
 
 def test_every_prompt_route_checks_membership():
     routes = [r for r in feed.router.routes if isinstance(r, APIRoute)]
-    assert len(routes) == 6  # five for prompts, one for get_briefing
+    assert len(routes) == 7  # six for prompts (one is the turn's end check), one for get_briefing
     for route in routes:
         assert "{project_id}" in route.path
         assert project_member in [d.call for d in route.dependant.dependencies], route.path

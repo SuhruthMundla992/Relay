@@ -492,3 +492,85 @@ async def test_get_briefing_needs_a_running_session(w):
     with pytest.raises(HTTPException) as e:
         await feed.briefing_now(w.db, w.alex, w.a)
     assert e.value.status_code == 410
+
+
+# --- Tasks for this person, and the turn's end (Dec 22 test, #50) ---
+
+@real_db
+async def test_tasks_for_you_and_your_task_taken_are_always_shown(w):
+    handed = await post(w, w.sam, w.s, "task", "Polish the bird", to="Alex")
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert f"Task #{handed} for you, from Sam: Polish the bird" in told
+
+    mine = await post(w, w.alex, w.a, "task", "Tidy the pipes")
+    await prompt(w, w.alex, w.a, "fix the login redirect")
+    await act(w, w.sam, w.s, mine, "take")
+    _, told = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert f"Your task #{mine} (Tidy the pipes) was taken by Sam's agent" in told
+
+
+@real_db
+async def test_the_turns_end_lists_what_teammates_need_once(w):
+    from relay_cli import hooks
+
+    client_id, _ = await prompt(w, w.alex, w.a, "fix the login redirect")
+    assert (await feed.turn_end(w.db, w.alex, client_id)).text == ""  # nothing: the turn ends
+
+    question = await post(w, w.sam, w.s, "question", "Which bird colour?", to="Alex")
+    handed = await post(w, w.sam, w.s, "task", "Polish the bird", to="Alex")
+    await post(w, w.sam, w.s, "question", "For anyone: tabs or spaces?")  # not aimed: waits for a briefing
+    fact = await post(w, w.alex, w.a, "fact", "Pipes are 52px wide")
+    await notes.flag(w.db, w.sam, w.s, fact, FlagNote(reason="they're 60px since the redesign"))
+
+    text = (await feed.turn_end(w.db, w.alex, client_id)).text
+    assert text.startswith(hooks.BEFORE_FINISHING) and briefing.END_HEAD.startswith(hooks.BEFORE_FINISHING)
+    assert f"Question #{question} for you, from Sam: Which bird colour?" in text
+    assert f"Task #{handed} for you, from Sam: Polish the bird. Take it" in text
+    assert f"Your #{fact} was flagged by Sam" in text and "tabs or spaces" not in text
+    assert (await feed.turn_end(w.db, w.alex, client_id)).text == ""  # each once
+    assert (await feed.turn_end(w.db, w.sam, (await prompt(w, w.sam, w.s))[0])).text == ""  # nothing for Sam
+
+    # Even if a prompt's briefing already showed it (the agent was busy then), the turn's end says it once.
+    client_id, told = await prompt(w, w.alex, w.a, "carry on")
+    another = await post(w, w.sam, w.s, "question", "Ship today?", to="Alex")
+    _, told = await prompt(w, w.alex, w.a, "carry on")
+    assert f"Question #{another}" in told
+    assert f"Question #{another}" in (await feed.turn_end(w.db, w.alex, client_id)).text
+
+    await act(w, w.alex, w.a, another, "answer", "Yes")
+    later = await post(w, w.sam, w.s, "question", "And tomorrow?", to="Alex")
+    await act(w, w.alex, w.a, later, "answer", "No")  # answered before the turn ended: nothing to say
+    assert (await feed.turn_end(w.db, w.alex, client_id)).text == ""
+
+
+@real_db
+async def test_the_turns_end_repeats_each_turn_and_names_your_unfinished_tasks(w):
+    from test_claims import take
+
+    client_id, _ = await prompt(w, w.alex, w.a, "fix the login redirect")
+    question = await post(w, w.sam, w.s, "question", "Which key?", body="Use flappy_best, not flappyBest.", to="Alex")
+    granted = await take(w, w.alex, w.a, "game.js")  # Alex's own task, taken by claiming
+    text = (await feed.turn_end(w.db, w.alex, client_id)).text
+    assert f'Question #{question} for you, from Sam: Which key?: "Use flappy_best, not flappyBest."' in text
+    assert f"Your task #{granted.task} (Tidy up) is still taken by you. If it's done, finish it now" in text
+    assert (await feed.turn_end(w.db, w.alex, client_id)).text == ""  # once a turn
+
+    later, told = await prompt(w, w.alex, w.a, "next thing")
+    assert briefing.FOR_YOU in told and '"Use flappy_best, not flappyBest."' in told
+    again = (await feed.turn_end(w.db, w.alex, later)).text  # put off last turn: said again
+    assert f"Question #{question}" in again and f"Your task #{granted.task}" in again
+    await act(w, w.alex, w.a, granted.task, "finish", "Fixed the redirect in game.js and tested it.")
+    await act(w, w.alex, w.a, question, "answer", "flappy_best it is")
+    assert (await feed.turn_end(w.db, w.alex, (await prompt(w, w.alex, w.a, "more"))[0])).text == ""
+
+
+@real_db
+async def test_a_task_you_wait_in_line_for_isnt_named_at_the_turns_end(w):
+    from test_claims import take, task as new_task
+
+    client_id, _ = await prompt(w, w.alex, w.a, "fix it")
+    await take(w, w.sam, w.s, "game.js")
+    mine = await new_task(w, w.alex, w.a)
+    await act(w, w.alex, w.a, mine, "take")
+    await claims.claim(w.db, w.alex, w.a, ClaimRequest(targets=["game.js"], task=mine, wait=True))
+    assert f"#{mine}" not in (await feed.turn_end(w.db, w.alex, client_id)).text  # Relay wakes it for that one

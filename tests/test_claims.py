@@ -480,3 +480,88 @@ async def test_claims_over_http(w, http):
     for body in ({"targets": ["../x"], "task": ts}, {"targets": [], "task": ts}, {"targets": ["a.py"]}):
         reply = await http.post(f"{base}/{sam}/claims", json=body, headers=bearer(w.sam_token))
         assert reply.status_code == 422, body
+
+
+# --- Waiting in line (migration 015; the Dec 22 test) ---
+
+async def lee(w):
+    """A third teammate, with a running session."""
+    member, _ = await w.join("Lee")
+    return member, await start(w, member)
+
+
+@real_db
+async def test_a_waiting_agent_is_first_in_line_when_the_file_is_free(w):
+    alex, sam = await start(w, w.alex), await start(w, w.sam)
+    lee_member, lees = await lee(w)
+    await take(w, w.alex, alex, "polish.js")
+    mine = await task(w, w.sam, sam)
+    refused = await claims.claim(w.db, w.sam, sam, ClaimRequest(targets=["polish.js"], task=mine, wait=True))
+    assert not refused.granted and refused.queued
+    # Asking again keeps Sam's place.
+    await claims.claim(w.db, w.sam, sam, ClaimRequest(targets=["polish.js"], task=mine, wait=True))
+
+    await claims.release(w.db, w.alex, alex, ReleaseRequest())
+    # Lee asks first, but Sam was in line: Lee is told who is ahead, and gets in line behind.
+    behind = await claims.claim(w.db, lee_member, lees, ClaimRequest(
+        targets=["polish.js"], task=await task(w, lee_member, lees), wait=True))
+    [ahead] = behind.taken
+    assert not behind.granted and ahead.queued and (ahead.target, ahead.name, ahead.task) == ("polish.js", "Sam", mine)
+    got = await claims.claim(w.db, w.sam, sam, ClaimRequest(targets=["polish.js"], task=mine))
+    assert got.granted  # first in line
+    assert await w.val("SELECT count(*) FROM claim_queue WHERE session_id = $1", sam) == 0
+
+
+@real_db
+async def test_a_place_in_line_lapses(w):
+    alex, sam = await start(w, w.alex), await start(w, w.sam)
+    await take(w, w.alex, alex, "a.js")
+    first = await task(w, w.sam, sam)
+    await claims.claim(w.db, w.sam, sam, ClaimRequest(targets=["a.js"], task=first, wait=True))
+    await claims.release(w.db, w.alex, alex, ReleaseRequest())
+
+    # Without wait (the agent can't be woken), nobody gets in line.
+    lee_member, lees = await lee(w)
+    assert (await take(w, lee_member, lees, "b.js")).granted
+    assert not (await take(w, w.alex, alex, "b.js")).granted
+    assert await w.val("SELECT count(*) FROM claim_queue WHERE session_id = $1", alex) == 0
+
+    async def alex_can_have_a_js():
+        return (await take(w, w.alex, alex, "a.js")).granted
+
+    assert not await alex_can_have_a_js()  # Sam is ahead
+    await w.val("UPDATE claim_queue SET queued_at = queued_at - interval '31 minutes' RETURNING 1")
+    assert await alex_can_have_a_js()  # too long ago: Sam's hook gave up
+    await claims.release(w.db, w.alex, alex, ReleaseRequest())
+
+    await w.val("UPDATE claim_queue SET queued_at = now() RETURNING 1")
+    await silence(w, sam, 10)  # Sam's agent went offline
+    assert await alex_can_have_a_js()
+    await claims.release(w.db, w.alex, alex, ReleaseRequest())
+
+    await w.val("UPDATE sessions SET last_seen = now() WHERE id = $1 RETURNING 1", sam)
+    await notes.respond(w.db, w.sam, sam, first, RespondToNote(action="drop"))  # Sam no longer needs it
+    assert await w.val("SELECT count(*) FROM claim_queue WHERE session_id = $1", sam) == 0
+    assert await alex_can_have_a_js()
+
+
+@real_db
+async def test_ending_the_session_leaves_the_line(w):
+    alex, sam = await start(w, w.alex), await start(w, w.sam)
+    await take(w, w.alex, alex, "a.js")
+    await claims.claim(w.db, w.sam, sam, ClaimRequest(targets=["a.js"], task=await task(w, w.sam, sam), wait=True))
+    await sessions.end(w.db, w.sam, sam)
+    assert await w.val("SELECT count(*) FROM claim_queue WHERE project_id = $1", w.id) == 0
+
+
+@real_db
+async def test_a_task_waiting_for_its_files_cant_be_taken_from_its_agent(w):
+    alex, sam = await start(w, w.alex), await start(w, w.sam)
+    await take(w, w.alex, alex, "polish.js")
+    mine = await task(w, w.sam, sam)
+    await claims.claim(w.db, w.sam, sam, ClaimRequest(targets=["polish.js"], task=mine, wait=True))
+    with pytest.raises(HTTPException) as e:
+        await notes.respond(w.db, w.alex, alex, mine, RespondToNote(action="take"))
+    assert e.value.status_code == 409 and "Sam's: their agent is waiting for files" in e.value.detail
+    # Sam can still take (and so start) it.
+    assert (await notes.respond(w.db, w.sam, sam, mine, RespondToNote(action="take"))).status == "taken"

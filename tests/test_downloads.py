@@ -87,7 +87,8 @@ async def test_front_page_checks_for_the_right_relay_before_sign_in(offered):
     # Sign in goes through relay://: the computer starts Relay and Relay opens its own sign-in, so it never
     # depends on this page seeing Relay (browsers block that; Dec 22 the page said "Relay is off" wrongly).
     assert 'const SIGN_IN_LINK = "relay://signin?server=" + encodeURIComponent(SERVER)' in page
-    assert '$("signIn").href = SIGN_IN_LINK;' in page and 'href="relay://start"' in page
+    assert '$("signIn").href = SIGN_IN_LINK;' in page
+    assert "relay://start" not in page and "Start Relay" not in page  # one button: Sign in starts Relay too (#51)
     assert 'class="start off"' not in page and "relayAnswers" not in page and "Relay is off." not in page
     assert "relay app --no-browser" not in page
     for blank in ("__SERVER__", "__PACKAGE__", "__FINGERPRINT__", "__PORT__"):

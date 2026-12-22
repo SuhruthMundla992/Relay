@@ -21,6 +21,12 @@ takes the project's claims lock (a Postgres advisory lock, held until the
 transaction ends): the second one waits, then sees the first one's claim.
 A claim may also take its task, so it then takes the notes lock too: always claims
 first, then notes (notes.py never takes the claims lock), so the two can't deadlock.
+
+Waiting in line (claim_queue, migration 015): an agent refused with `wait` (it has a hook that wakes
+it) is in line for what's taken. When the file is free, the first in line gets it: anyone else is
+refused and told who is ahead, and the waiter's hook claims it for its agent within seconds
+(waits.py). Its task can't be taken from it while it waits (notes._take). Its place counts while
+its session is online, for at most QUEUE_MAX, and while its task is still open or its own.
 """
 
 from __future__ import annotations
@@ -41,6 +47,17 @@ from relay_server.sync import valid_path
 IDLE_AFTER = timedelta(minutes=20)  # a claim nobody has used for this long stops counting
 JUST_CHANGED = timedelta(minutes=15)  # an agent may have read the file before a change this new
 CHANGED_MAX = 10  # changed files named in one answer (a claimed folder can hold many)
+QUEUE_MAX = timedelta(minutes=30)  # = waits.MAX: a waiting hook gives up after this long
+
+
+def in_line(offline: str, longest: str) -> str:
+    """SQL: does place in line `q` (of session `s`) still count? Its session is online, it isn't
+    too old, and its task is still open or taken by the one waiting."""
+    return f"""s.ended_at IS NULL AND s.last_seen > now() - {offline}::interval
+        AND q.queued_at > now() - {longest}::interval
+        AND (q.task_id IS NULL OR EXISTS (
+             SELECT 1 FROM notes t WHERE t.id = q.task_id AND t.hidden_at IS NULL
+               AND (t.status = 'open' OR (t.status = 'taken' AND t.taken_by = s.member_id))))"""
 
 
 def active(offline: str, idle: str) -> str:
@@ -74,10 +91,19 @@ async def claim(db: Database, member: Member, session_id: UUID, body: ClaimReque
                   AND {active('$4', '$5')}
                 ORDER BY c.target, c.claimed_at""",
             member.project_id, targets, session_id, sessions.OFFLINE_AFTER, IDLE_AFTER)
-        if taken:
-            return ClaimReply(granted=False, targets=[], task=number, posted=posted, taken=[
-                Holder(target=r["target"], name=r["name"], agent=r["agent"], intent=_plan_of(r), doing=r["doing"],
-                       since=r["claimed_at"], task=r["number"]) for r in taken])
+        holders = [Holder(target=r["target"], name=r["name"], agent=r["agent"], intent=_plan_of(r),
+                          doing=r["doing"], since=r["claimed_at"], task=r["number"]) for r in taken]
+        held = {h.target for h in holders}
+        holders += [h for h in await _ahead(tx, member, session_id, targets) if h.target not in held]
+        if holders:
+            if body.wait:  # in line for what's refused; asking again keeps the place
+                await tx.execute(
+                    """INSERT INTO claim_queue (project_id, session_id, target, task_id)
+                       SELECT $1, $2, target, $4 FROM unnest($3::text[]) AS target
+                       ON CONFLICT (session_id, target) DO UPDATE SET task_id = EXCLUDED.task_id""",
+                    member.project_id, session_id, sorted({h.target for h in holders}), task["id"])
+            return ClaimReply(granted=False, targets=[], task=number, posted=posted, taken=holders,
+                              queued=body.wait)
 
         took = task["status"] == "open"  # your own open task: claiming for it means you're doing it
         if took:
@@ -88,6 +114,8 @@ async def claim(db: Database, member: Member, session_id: UUID, body: ClaimReque
             """UPDATE claims SET renewed_at = now(), task_id = $3
                WHERE session_id = $1 AND target = ANY($2::text[]) AND released_at IS NULL RETURNING target""",
             session_id, targets, task["id"])
+        await tx.execute("DELETE FROM claim_queue WHERE session_id = $1 AND target = ANY($2::text[])",
+                         session_id, targets)  # not waiting for them any more
         held = {r["target"] for r in renewed}
         new = [t for t in targets if t not in held]
         if new:
@@ -106,6 +134,35 @@ async def claim(db: Database, member: Member, session_id: UUID, body: ClaimReque
         changed = await _just_changed(tx, member, targets)
     return ClaimReply(granted=True, targets=targets, task=task["number"], took_task=took, context=context,
                       changed=changed, posted=posted)
+
+
+async def _ahead(tx, member: Member, session_id: UUID, targets: list[str]) -> list[Holder]:
+    """Free targets someone else is ahead in line for: they got in line before this session did."""
+    rows = await tx.fetch(
+        f"""SELECT q.target, q.queued_at, m.name, s.agent, s.doing, NULL::text AS intent, t.number, t.title, t.body
+            FROM claim_queue q JOIN sessions s ON s.id = q.session_id JOIN members m ON m.id = s.member_id
+            LEFT JOIN notes t ON t.id = q.task_id
+            LEFT JOIN claim_queue mine ON mine.session_id = $3 AND mine.target = q.target
+            WHERE q.project_id = $1 AND q.target = ANY($2::text[]) AND q.session_id <> $3
+              AND (mine.queued_at IS NULL OR q.queued_at < mine.queued_at)
+              AND {in_line('$4', '$5')}
+            ORDER BY q.target, q.queued_at""",
+        member.project_id, targets, session_id, sessions.OFFLINE_AFTER, QUEUE_MAX)
+    first: dict[str, Holder] = {}
+    for r in rows:
+        first.setdefault(r["target"], Holder(target=r["target"], name=r["name"], agent=r["agent"],
+                                             intent=_plan_of(r), doing=r["doing"], since=r["queued_at"],
+                                             task=r["number"], queued=True))
+    return list(first.values())
+
+
+async def waiting_for_task(conn, task_id: UUID, member_id: UUID) -> str | None:
+    """Whose agent (not this member's) is in line for files for this task, if anyone's."""
+    return await conn.fetchval(
+        f"""SELECT m.name FROM claim_queue q JOIN sessions s ON s.id = q.session_id JOIN members m ON m.id = s.member_id
+            WHERE q.task_id = $1 AND s.member_id <> $2 AND {in_line('$3', '$4')}
+            ORDER BY q.queued_at LIMIT 1""",
+        task_id, member_id, sessions.OFFLINE_AFTER, QUEUE_MAX)
 
 
 async def _plan(tx, member: Member, session_id: UUID, agent: str, body: ClaimRequest,
@@ -212,12 +269,14 @@ async def release_all(conn, session_id: UUID) -> None:
     """The session ended: everything it held is free (sessions.end calls this)."""
     await conn.execute("UPDATE claims SET released_at = now() WHERE session_id = $1 AND released_at IS NULL",
                        session_id)
+    await conn.execute("DELETE FROM claim_queue WHERE session_id = $1", session_id)
 
 
 async def release_for_task(conn, task_id: UUID) -> list[str]:
     """The task is finished or dropped: the files claimed for it are free (notes.py calls this)."""
     rows = await conn.fetch("UPDATE claims SET released_at = now() WHERE task_id = $1 AND released_at IS NULL "
                             "RETURNING target", task_id)
+    await conn.execute("DELETE FROM claim_queue WHERE task_id = $1", task_id)  # nobody waits for it now
     return sorted({r["target"] for r in rows})
 
 
