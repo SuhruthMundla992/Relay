@@ -130,3 +130,29 @@ def test_package_builds_from_only_what_docker_gets(tmp_path):
     assert done.returncode == 0, done.stderr[-2000:]
     names = zipfile.ZipFile(next(out.glob("relay-*.whl"))).namelist()
     assert "relay_server/install/install.sh" in names and "relay_cli/app_page/index.html" in names
+
+
+DEPLOY = (REPO / ".github" / "workflows" / "deploy.yml").read_text()
+
+
+def test_deploy_runs_only_by_hand_and_from_main():
+    on = DEPLOY.split("on:", 1)[1].split("permissions:", 1)[0]
+    assert "workflow_dispatch" in on and "push" not in on and "pull_request" not in on
+    assert "github.ref == 'refs/heads/main'" in DEPLOY
+
+
+def test_deploy_keeps_one_machine_and_holds_no_server_secrets():
+    assert "--ha=false" in DEPLOY and "scale count 1" in DEPLOY
+    for secret in ("DATABASE_URL", "RELAY_DATA_KEY", "SUPABASE_ANON_KEY"):
+        assert "secrets." + secret not in DEPLOY and "secrets set" not in DEPLOY, secret
+    assert "permissions:\n  contents: read" in DEPLOY
+
+
+def test_deploy_checks_the_app_name_like_the_server_does():
+    import re
+
+    pattern = re.search(r"grep -Eq '([^']+)'", DEPLOY).group(1)
+    for good in ("relay-team", "r1"):
+        assert re.fullmatch(pattern.strip("^$"), good)
+    for bad in ("Relay", "relay team", "-x", ""):
+        assert not re.fullmatch(pattern.strip("^$"), bad)
