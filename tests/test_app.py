@@ -716,3 +716,77 @@ def test_version_control_history_copies_and_restores(server_url, tmp_path, monke
         assert c.post(f"{base}/restores/2/cancel", json={}).json()["status"] == "cancelled"
         assert "Choose what to restore" in c.post(f"{base}/restores", json={"version": 1}).json()["error"]
         assert sam_token  # Sam's laptop is separate: its key never touched this computer's login.json
+
+
+# --- The website checking for Relay, then opening it (relay_server/install/welcome.html) ---
+
+SITE = "https://relayhq.example"
+
+
+def website_client(opened):
+    app = local_app.create_app(TOKEN, None, local_app.LocalServer(url=SITE, port=-1), alert=lambda *p: None,
+                               page_url="http://127.0.0.1:47621/", check_every=None)
+    app.state.open_browser = opened.append
+    return TestClient(app)  # no X-Relay-Token: a website never has it
+
+
+def test_hello_tells_only_this_computers_server():
+    from relay_core.fingerprint import fingerprint
+
+    http = website_client([])
+    mine = http.get("/hello", headers={"Origin": SITE})
+    assert mine.json()["fingerprint"] == fingerprint() and mine.json()["app"] == "relay"
+    assert mine.headers["access-control-allow-origin"] == SITE
+    other = http.get("/hello", headers={"Origin": "https://evil.example"})
+    assert "access-control-allow-origin" not in other.headers  # the browser won't let that site read it
+    assert other.json()["signed_in"] is None  # and nothing about the account is in it anyway
+
+
+def test_only_this_computers_server_can_open_relay():
+    opened = []
+    http = website_client(opened)
+    for origin in ("https://evil.example", "http://relayhq.example", None, "null"):
+        headers = {"Origin": origin} if origin else {}
+        assert http.post("/open", headers=headers).status_code == 403, origin
+    assert opened == []
+    reply = http.post("/open", headers={"Origin": SITE})
+    assert reply.status_code == 200 and reply.headers["access-control-allow-origin"] == SITE
+    assert opened == [f"http://127.0.0.1:47621/?go=signin#{TOKEN}"]  # the secret stays on this computer
+    assert TOKEN not in reply.text
+
+
+def test_browser_preflight_is_answered_for_the_server_only():
+    http = website_client([])
+    ok = http.options("/hello", headers={"Origin": SITE, "Access-Control-Request-Method": "GET",
+                                         "Access-Control-Request-Private-Network": "true"})
+    assert ok.status_code == 204 and ok.headers["access-control-allow-private-network"] == "true"
+    assert http.options("/open", headers={"Origin": "https://evil.example"}).status_code == 403
+
+
+def test_a_server_on_this_computer_may_open_relay_but_no_other_plain_http_site():
+    for url, origin, allowed in (("http://127.0.0.1:8000", "http://127.0.0.1:8000", True),
+                                 ("http://127.0.0.1:8000", "http://127.0.0.1:9999", False),
+                                 ("http://relay.example", "http://relay.example", False)):
+        app = local_app.create_app(TOKEN, None, local_app.LocalServer(url=url, port=-1),
+                                   alert=lambda *p: None, check_every=None)
+        opened = []
+        app.state.open_browser = opened.append
+        status = TestClient(app).post("/open", headers={"Origin": origin}).status_code
+        assert (status == 200 and len(opened) == 1) if allowed else (status == 403 and not opened), (url, origin)
+
+
+def test_relay_app_prefers_the_port_the_website_looks_at():
+    from relay_core.fingerprint import LOCAL_APP_PORT
+
+    with socket.socket() as taken:
+        try:
+            taken.bind(("127.0.0.1", LOCAL_APP_PORT))
+        except OSError:
+            pytest.skip("another Relay is using the port right now")
+        assert local_app._free_port() != LOCAL_APP_PORT  # taken: any other free port
+    assert local_app._free_port() == LOCAL_APP_PORT
+
+
+def test_the_page_follows_the_websites_sign_in():
+    page = local_app.PAGE.read_text(encoding="utf-8")
+    assert 'params.get("go") === "signin"' in page and "followWebsite" in page

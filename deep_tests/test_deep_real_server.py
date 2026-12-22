@@ -46,7 +46,7 @@ async def test_whole_install_flow_over_the_network(running):
                                   b"evil.example'$(whoami)'", b"a`b`c"])
 async def test_made_up_host_headers_cant_inject(running, host):
     _, port = running
-    for path in (b"/get", b"/install.sh", b"/install.ps1"):
+    for path in (b"/", b"/install.sh", b"/install.ps1"):
         reply = await raw(port, b"GET " + path + b" HTTP/1.1\r\nHost: " + host + b"\r\nConnection: close\r\n\r\n")
         body = reply.split(b"\r\n\r\n", 1)[-1]
         assert b"<script>alert(1)</script>" not in body, (path, reply[:200])
@@ -56,14 +56,14 @@ async def test_made_up_host_headers_cant_inject(running, host):
 async def test_head_requests_dont_crash(running):
     url, _ = running
     async with httpx.AsyncClient(base_url=url) as http:
-        for path in ("/get", "/install.sh", f"/download/{WHEEL}", "/health"):
+        for path in ("/", "/install.sh", f"/download/{WHEEL}", "/health"):
             assert (await http.head(path)).status_code in (200, 405), path
 
 
 async def test_a_hundred_people_at_once(running):
     url, _ = running
     async with httpx.AsyncClient(base_url=url, limits=httpx.Limits(max_connections=100)) as http:
-        replies = await asyncio.gather(*[http.get(p) for p in ["/get", "/install.ps1", "/install.sh",
+        replies = await asyncio.gather(*[http.get(p) for p in ["/", "/install.ps1", "/install.sh",
                                                                 f"/download/{WHEEL}"] * 25])
     assert all(r.status_code == 200 for r in replies)
 
@@ -77,4 +77,4 @@ async def test_garbage_requests_dont_take_it_down(running):
         except (ConnectionError, asyncio.TimeoutError):
             pass
     async with httpx.AsyncClient(base_url=url) as http:
-        assert (await http.get("/get")).status_code == 200
+        assert (await http.get("/")).status_code == 200

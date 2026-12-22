@@ -30,15 +30,15 @@ def client(s):
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=main.create_app(s)), base_url="http://test")
 
 
-async def test_front_page_leads_to_get_relay(offered):
+async def test_the_old_install_address_leads_to_the_front_page(offered):
     async with client(settings(offered)) as http:
-        reply = await http.get("/")
-    assert reply.status_code == 307 and reply.headers["location"] == "/get"
+        reply = await http.get("/get")
+    assert reply.status_code == 307 and reply.headers["location"] == "/"
 
 
 async def test_get_page_shows_both_commands(offered):
     async with client(settings(offered)) as http:
-        page = (await http.get("/get")).text
+        page = (await http.get("/")).text
     assert "irm http://test/install.ps1 | iex" in page
     assert "curl -fsSL http://test/install.sh | sh" in page
     assert "__SERVER__" not in page
@@ -65,7 +65,7 @@ async def test_only_the_package_can_be_downloaded(offered):
 async def test_nothing_offered_without_a_package(tmp_path):
     for s in (settings(), settings(tmp_path)):  # no folder set; an empty folder
         async with client(s) as http:
-            for path in ("/get", "/install.ps1", "/install.sh", f"/download/{WHEEL}"):
+            for path in ("/", "/install.ps1", "/install.sh", f"/download/{WHEEL}"):
                 assert (await http.get(path)).status_code == 404, path
 
 
@@ -74,3 +74,16 @@ def test_public_address():
     assert settings(FLY_APP_NAME="relay-team").public_url == "https://relay-team.fly.dev"
     assert settings(FLY_APP_NAME="relay-team", RELAY_PUBLIC_URL="https://relay.example.com/").public_url \
         == "https://relay.example.com"
+
+
+async def test_front_page_checks_for_the_right_relay_before_sign_in(offered):
+    from relay_core.fingerprint import LOCAL_APP_PORT, fingerprint
+
+    async with client(settings(offered)) as http:
+        page = (await http.get("/")).text
+        found = (await http.get("/fingerprint")).json()
+    assert f'const WANT = "{fingerprint()}"' in page and found == {"fingerprint": fingerprint()}
+    assert f"http://127.0.0.1:{LOCAL_APP_PORT}" in page
+    assert 'id="signIn" disabled' in page  # nothing to click until Relay is found
+    for blank in ("__SERVER__", "__PACKAGE__", "__FINGERPRINT__", "__PORT__"):
+        assert blank not in page

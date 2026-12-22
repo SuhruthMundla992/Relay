@@ -58,6 +58,7 @@ NOT_ABOUT_ONE_PROJECT = {
     "/account/requests/{request_id}",           # only the project's owner
     "/admin/stats",                             # only RELAY_ADMIN_EMAILS (test_admin.py); 404 for everyone else
     "/", "/get", "/install.ps1", "/install.sh",  # Get Relay: public on purpose, no project data (downloads.py)
+    "/fingerprint",                             # which laptop code the server hands out: public, no data
     "/download/{name}",                         # only the one Relay package (test_downloads.py)
 }
 # Something to put in each part of a route's address. The project is filled in separately.
