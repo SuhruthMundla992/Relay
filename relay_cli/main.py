@@ -569,6 +569,10 @@ def open_app(no_browser: bool = typer.Option(False, "--no-browser", help="Print 
         result = quiet.start()
         if result == "failed":
             typer.echo(f"Relay didn't start. See {quiet.state_dir() / quiet.LOG_FILE}, or run:  relay app", err=True)
+            if open_page:  # it may be running unseen (Dec 22, a Mac: its port was taken, yet the check missed it)
+                import webbrowser
+
+                webbrowser.open(quiet.LOCAL + page)
             raise typer.Exit(1)
         typer.echo("Relay is running." if result == "running"
                    else "Relay is running in the background. Stop it with:  relay app --stop")

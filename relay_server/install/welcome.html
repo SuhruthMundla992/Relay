@@ -147,8 +147,10 @@ function opening(what, later) {
   clearTimeout(asked);
   asked = setTimeout(() => { if (document.visibilityState === "visible" && !found) later(); }, 8000);
 }
-const NOT_OPENED = "Nothing opened? Relay may not be installed on this computer yet: run the command above. " +
-                   "Installed? Open <b>Relay</b> from the Start menu or Applications.";
+// A plain link to Relay on this computer always opens (browsers block only this page looking at it), so
+// it's the way in when relay:// does nothing (Dec 22, a Mac: the browser never handed the link over).
+const NOT_OPENED = "Nothing opened? If Relay is installed, <a href=\"" + DIRECT + "\">open its sign-in directly</a>. " +
+                   "Not installed yet? Run the command above.";
 $("signIn").addEventListener("click", () => {
   // Success opens Relay in a new tab, so this page is no longer in view; still here means nothing opened.
   if ($("signIn").href !== DIRECT) opening("Opening Relay to sign in…", () => note("warn", NOT_OPENED));
