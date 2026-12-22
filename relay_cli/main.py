@@ -285,7 +285,8 @@ def settings(decisions: str = typer.Option(None, "--decisions",
 
 
 @app.command()
-def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, antigravity or grok."),
+def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, antigravity, grok or cursor "
+                                                        "(grok connects cursor too)."),
             folder: Path = FOLDER,
             yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask; just make the changes.")) -> None:
     """Connect a coding agent: add Relay's MCP server and its hooks to the agent's settings here."""
@@ -294,6 +295,7 @@ def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, an
     from relay_cli import connect as connecting
 
     _linked(folder)
+    agents = connecting.with_partners(agents)  # Grok Build brings Cursor: its app window uses Cursor's files
     changes = []
     for key in agents:
         try:
@@ -323,7 +325,8 @@ def connect(agents: list[str] = typer.Argument(..., help="claude-code, codex, an
 
 
 @app.command()
-def disconnect(agents: list[str] = typer.Argument(..., help="claude-code, codex, antigravity or grok."),
+def disconnect(agents: list[str] = typer.Argument(..., help="claude-code, codex, antigravity, grok or "
+                                                           "cursor."),
                folder: Path = FOLDER,
                yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask; just make the changes.")) -> None:
     """Disconnect a coding agent: take Relay's MCP server and its hooks out of the agent's settings here."""

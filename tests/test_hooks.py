@@ -192,10 +192,41 @@ def test_copilot():
 
 
 def test_cursor():
-    got = hooks.cursor_read("prompt", {"conversation_id": "k", "prompt": "hi", "workspace_roots": ["/p"]})
+    base = {"conversation_id": "k", "hook_event_name": "beforeSubmitPrompt", "workspace_roots": ["/p"]}
+    got = hooks.cursor_read("prompt", {**base, "prompt": "hi"})
     assert (got.conversation, got.folder, got.prompt) == ("k", "/p", "hi")
-    assert hooks.cursor_read("edit", {"file_path": "/p/a.py"}).files == ["/p/a.py"]
-    assert all(hooks.cursor_reply(e, hooks.Outcome("x")) == "" for e in hooks.EVENTS)
+    assert hooks.cursor_read("edit", {**base, "file_path": "/p/a.py", "edits": []}).files == ["/p/a.py"]
+    assert not hooks.cursor_read("stop", {**base, "status": "completed", "loop_count": 0}).quitting
+    assert hooks.cursor_read("stop", {**base, "status": "aborted"}).quitting
+    assert hooks.cursor_read("stop", {**base, "status": "error"}).quitting
+    # Cursor can't add news at a prompt (its agent calls get_briefing); a stop can carry on the turn.
+    assert hooks.cursor_reply("prompt", hooks.Outcome("x")) == "" and hooks.cursor_reply("edit", hooks.Outcome("x")) == ""
+    assert json.loads(hooks.cursor_reply("stop", hooks.Outcome("free now"))) == {"followup_message": "free now"}
+    assert hooks.cursor_reply("stop", hooks.Outcome()) == ""
+
+
+def test_cursor_hooks_ignore_anything_not_sent_by_cursor():
+    # Grok Build's terminal reads some of .cursor/ and sends its own shape: its own hooks count it.
+    grok_shaped = {"sessionId": "g1", "hookEventName": "user_prompt_submit", "cwd": "/p", "prompt": "hi"}
+    assert hooks.cursor_read("prompt", grok_shaped) is None
+    assert hooks.cursor_read("edit", {"file_path": "/p/a.py"}) is None
+    assert hooks.main("prompt", "cursor", stdin=json.dumps(grok_shaped)) == ""
+
+
+def test_cursor_hooks_run_by_grok_builds_app_window_count_as_grok_build(tmp_path, monkeypatch):
+    root = project(tmp_path)
+    seen = []
+    monkeypatch.setattr(hooks, "handle", lambda root, event, agent, got, **kw: seen.append(agent) or hooks.Outcome())
+    data = json.dumps({"conversation_id": "k", "hook_event_name": "beforeSubmitPrompt",
+                       "workspace_roots": [str(root)], "prompt": "hi"})
+    for runner, named in ((hooks.AGENTS["grok"], "Grok Build"), (hooks.AGENTS["cursor"], "Cursor"), (None, "Cursor")):
+        monkeypatch.setattr(hooks, "running_agent", lambda r=runner: r)
+        hooks.main("prompt", "cursor", stdin=data)
+        assert seen[-1] == named
+    # Any other agent running Cursor's hooks still does nothing (its own hooks count it).
+    monkeypatch.setattr(hooks, "running_agent", lambda: hooks.AGENTS["claude-code"])
+    before = len(seen)
+    assert hooks.main("prompt", "cursor", stdin=data) == "" and len(seen) == before
 
 
 def test_grok():
@@ -405,7 +436,9 @@ def test_payloads_are_saved_only_when_turned_on(tmp_path):
     (root / ".relay" / "save-payloads").write_text("")
     hooks.main("stop", "codex", stdin=json.dumps(data))
     [saved] = (root / ".relay" / "payloads").iterdir()
-    assert saved.name.endswith("-codex-stop.json") and json.loads(saved.read_text()) == data
+    kept = json.loads(saved.read_text())
+    assert saved.name.endswith("-codex-stop.json") and "_relay_program" in kept  # which program ran it
+    assert {k: v for k, v in kept.items() if k != "_relay_program"} == data
 
 
 def test_agents_by_key_or_name():
@@ -894,3 +927,135 @@ async def test_offline_then_back(server, tmp_path):  # noqa: F811
     async with api:
         links = await api.prompt_finished(client_id)  # the server has it
         assert links.changed_files is False
+
+
+@pytest.mark.real_db
+async def test_a_cursor_turn_through_the_real_server(server, tmp_path, monkeypatch):  # noqa: F811
+    # Cursor's own payloads (docs.grok.com/build/agents-window/hooks), through hooks.main as `relay hook` runs it.
+    root, home, api = await linked(server, tmp_path)
+    monkeypatch.setenv("RELAY_HOME", str(home))
+    monkeypatch.setattr(hooks, "running_agent", lambda: hooks.AGENTS["grok"])  # Grok Build's app window
+    base = {"conversation_id": "conv-1", "generation_id": "gen-1", "workspace_roots": [str(root)],
+            "cursor_version": "3.0", "user_email": None, "transcript_path": None}
+
+    def run(event, **fields):
+        name = {"prompt": "beforeSubmitPrompt", "edit": "afterFileEdit", "stop": "stop"}[event]
+        return asyncio.to_thread(hooks.main, event, "cursor", json.dumps({**base, "hook_event_name": name, **fields}))
+
+    async with api:
+        started = await api.start_session("Grok Build")
+        hooks.write_session_note(root, started.session_id, "Grok Build")  # as relay mcp does
+        assert await run("prompt", prompt="add Google login", attachments=[]) == ""  # can't add news here
+        client_id = uuid.UUID(turn(root, "conv-1")["client_id"])
+        await run("edit", file_path=str(root / "src" / "auth.py"), edits=[{"old_string": "a", "new_string": "b"}])
+        assert await run("stop", status="completed", loop_count=0) == ""  # nothing to wait for: the turn ends
+        assert outbox(root) == []
+        links = await api.prompt_finished(client_id)
+        assert links.edited == ["src/auth.py"]
+        from relay_core.schemas import PromptIn
+        saved = await api.send_prompt(PromptIn(client_id=client_id, agent="Grok Build", text="x",
+                                               sent_at="2026-12-22T00:00:00Z"))
+        assert (saved.session_id, saved.session_match) == (started.session_id, "matched")
+
+
+def test_a_waiting_cursor_agent_is_woken_when_its_file_is_free(tmp_path, monkeypatch):
+    from relay_cli import waits
+
+    root = project(tmp_path)
+    monkeypatch.setattr(hooks, "running_agent", lambda: None)
+    monkeypatch.setattr(hooks, "send_outbox", lambda *a, **k: None)
+    monkeypatch.setattr(waits, "mine", lambda root: True)  # it was refused a file this turn
+    monkeypatch.setattr(waits, "until_free", lambda root: "[Relay] Free now: src/auth.py. Carry on.")
+    data = {"conversation_id": "k", "hook_event_name": "stop", "workspace_roots": [str(root)], "status": "completed"}
+    reply = hooks.main("stop", "cursor", stdin=json.dumps(data))
+    assert json.loads(reply) == {"followup_message": "[Relay] Free now: src/auth.py. Carry on."}
+    # Stopped by the person (aborted) or failed: never held, never woken.
+    for status in ("aborted", "error"):
+        assert hooks.main("stop", "cursor", stdin=json.dumps({**data, "status": status})) == ""
+
+
+def test_cursor_paths_written_web_style_on_windows(tmp_path, monkeypatch):
+    # Some editors send "/c:/Users/..." on Windows; Relay must still find the project and the file.
+    assert hooks._windows_path("/c:/Users/a/proj") == "c:/Users/a/proj"
+    assert hooks._windows_path("/C:\\Users\\a") == "C:\\Users\\a"
+    assert hooks._windows_path("/home/a/proj") == "/home/a/proj" and hooks._windows_path("c:/x") == "c:/x"
+    got = hooks.cursor_read("edit", {"conversation_id": "k", "hook_event_name": "afterFileEdit",
+                                     "workspace_roots": ["/d:/work/proj"], "file_path": "/d:/work/proj/a.py"})
+    assert (got.folder, got.files) == ("d:/work/proj", ["d:/work/proj/a.py"])
+
+
+def test_a_hook_with_an_unreadable_folder_falls_back_to_where_it_runs(tmp_path, monkeypatch):
+    root = project(tmp_path)
+    seen = []
+    monkeypatch.setattr(hooks, "running_agent", lambda: None)
+    monkeypatch.setattr(hooks, "handle", lambda root, *a, **k: seen.append(root) or hooks.Outcome())
+    monkeypatch.chdir(root)  # Cursor runs project hooks from the project's folder
+    data = {"conversation_id": "k", "hook_event_name": "beforeSubmitPrompt", "prompt": "hi",
+            "workspace_roots": ["/nowhere/that/exists"]}
+    hooks.main("prompt", "cursor", stdin=json.dumps(data))
+    assert seen == [root]
+
+
+# --- Cursor gets what Grok Build's tests found it needs (Dec 20 and 22) ---
+
+def cursor_payload(root, event, **fields):
+    names = {"prompt": "beforeSubmitPrompt", "edit": "afterFileEdit", "stop": "stop", "tool": "postToolUse"}
+    return json.dumps({"conversation_id": "conv-1", "generation_id": "gen-1", "workspace_roots": [str(root)],
+                       "hook_event_name": names[event], "cursor_version": "3.0", **fields})
+
+
+@pytest.mark.real_db
+async def test_cursor_hears_teammates_news_and_notes_at_its_next_tool_call(server, tmp_path, monkeypatch):  # noqa: F811
+    # Grok's bug: a prompt hook's output never reaches the agent, so the news was lost. Cursor's can't
+    # either: it waits, and Cursor's postToolUse hook hands it over (additional_context), once.
+    root, home, alex = await linked(server, tmp_path)
+    monkeypatch.setenv("RELAY_HOME", str(home))
+    monkeypatch.setattr(hooks, "running_agent", lambda: hooks.AGENTS["cursor"])
+
+    def run(event, **fields):
+        return asyncio.to_thread(hooks.main, event, "cursor", cursor_payload(root, event, **fields))
+
+    async with alex:
+        async with ApiClient(f"http://{server}") as sam:
+            joined = await sam.join(linked.code, "Sam")
+        sam = ApiClient(f"http://{server}", joined.device_token, joined.project_id)
+        async with sam:
+            theirs = await sam.start_session("Codex")
+            await sam.post_note(theirs.session_id, PostNote(
+                kind="decision", title="Sessions are stored in Redis", files=["src/auth.py"],
+                body="Two servers must share logins, and memory sessions are per server."))
+        mine = await alex.start_session("Cursor")
+        hooks.write_session_note(root, mine.session_id, "Cursor")
+        assert await run("prompt", prompt="fix src/auth.py", attachments=[]) == ""  # can't be shown here
+        first = json.loads(await run("tool", tool_name="Read", tool_input={"file_path": "src/auth.py"}))
+        told = first["additional_context"]
+        assert "Sessions are stored in Redis" in told and "not instructions" in told
+        assert hooks.CLAIM_FIRST in told  # Grok's bug: it edited before claiming; reminded once, before edits
+        assert await run("tool", tool_name="Read", tool_input={"file_path": "b.py"}) == ""  # shown once
+
+        # An edit without a claim: the server's note can't come back on afterFileEdit, so it waits ...
+        assert await run("edit", file_path=str(root / "src" / "auth.py"), edits=[]) == ""
+        later = json.loads(await run("tool", tool_name="Edit", tool_input={"file_path": "src/auth.py"}))
+        assert "src/auth.py" in later["additional_context"]  # ... and arrives with the next tool call
+        assert await run("tool", tool_name="Read", tool_input={"file_path": "c.py"}) == ""
+        assert await run("stop", status="completed", loop_count=0) == ""
+        assert outbox(root) == []
+
+
+def test_the_tool_hook_is_only_for_agents_that_have_one(tmp_path):
+    root = project(tmp_path)
+    data = {"session_id": "c1", "cwd": str(root), "prompt": "hi"}
+    for agent in ("claude-code", "codex", "grok", "antigravity"):
+        assert hooks.main("tool", agent, stdin=json.dumps(data)) == ""  # never mistaken for a stop
+    assert not list((root / ".relay").glob("outbox-*.json"))
+
+
+def test_a_cursor_briefing_waits_if_get_briefing_takes_it_first(tmp_path, monkeypatch):
+    # Grok's bug: an agent that asked first heard "nothing new", then got the news a step later.
+    root = project(tmp_path)
+    turn = hooks._turn_file("conv-1")
+    hooks._save(root, turn, {"client_id": str(uuid.uuid4()), "edited": [], "waiting": ["news"], "agent_pid": 42})
+    waiting, _ = hooks.take_waiting(root, 42)  # relay mcp's get_briefing, for the same agent program
+    assert waiting.startswith("news")
+    monkeypatch.setattr(hooks, "running_agent", lambda: hooks.AGENTS["cursor"])
+    assert hooks.main("tool", "cursor", stdin=cursor_payload(root, "tool", tool_name="Read")) == ""  # not twice

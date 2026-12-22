@@ -51,7 +51,7 @@ SETTINGS_FILE = "settings.json"  # daemon.SETTINGS_FILE: the folder's link to it
 LOG_FILE = "hook.log"
 LOG_MAX = 64 * 1024  # bytes; then the log starts again (the old one is kept as hook.log.old)
 
-EVENTS = ("prompt", "edit", "stop")
+EVENTS = ("prompt", "edit", "stop", "tool")  # "tool": after any tool, only for agents with tool_hook
 EDITED_BATCH = 50  # the server takes at most 50 files per request
 SEND_BUDGET = 2.5  # seconds: after this, leave the rest of the outbox for the next hook
 OUTBOX_MAX_AGE = 7 * 24 * 3600  # seconds: older unsent items are dropped
@@ -89,7 +89,7 @@ class Outcome:
 class Agent:
     def __init__(self, name: str, read: Callable[[str, dict], HookInput | None], reply: Callable[[str, Outcome], str],
                  programs: tuple[str, ...] = (), notes_later: bool = False, brief_later: bool = False,
-                 wakes: str = ""):
+                 wakes: str = "", run_by: tuple[str, ...] = (), tool_hook: bool = False):
         self.name = name  # as teammates see it; must match `relay mcp --agent`, because the server compares them
         self.read = read  # (event, the agent's JSON) -> what happened, or None
         self.reply = reply  # (event, outcome) -> what to print, in this agent's format
@@ -99,6 +99,10 @@ class Agent:
         # How a waiting agent hears its file is free (waits.py): "background", a hook that can wake it
         # when it's idle; "stop", its Stop hook waits and keeps the turn going; "", it can't be told.
         self.wakes = wakes
+        self.run_by = run_by  # other agents (keys) whose programs run this one's hooks: named after them
+        # A separate hook after every tool ("tool"), the only one whose output reaches the agent: what
+        # waits (brief_later, notes_later) goes out there. Cursor: its afterFileEdit can't reply.
+        self.tool_hook = tool_hook
 
 
 # Said once a turn, before the first edit, to agents briefed at their first tool call (brief_later).
@@ -134,8 +138,13 @@ def _dict(value) -> dict:
 def _path_in(args: dict, *keys: str) -> list[str]:
     for key in keys:
         if _text(args.get(key)):
-            return [_text(args.get(key))]
+            return [_windows_path(_text(args.get(key)))]
     return []
+
+
+def _windows_path(path: str) -> str:
+    """"/c:/Users/x" (a web-style path some editors send on Windows) as "c:/Users/x"; others as they are."""
+    return path[1:] if re.match(r"^/[A-Za-z]:[/\\]", path) else path
 
 
 def _context_json(event_name: str, outcome: Outcome) -> str:
@@ -280,23 +289,35 @@ def copilot_reply(event: str, outcome: Outcome) -> str:
     return ""  # the prompt hook can't add context (Copilot's agent calls get_briefing instead)
 
 
-# Cursor: beforeSubmitPrompt, afterFileEdit, stop. All unconfirmed (its docs page redirects
-# off-site). It can't add context at prompt time: its agent calls get_briefing.
+# Cursor, and Grok Build's app window (Cursor's, docs.grok.com/build/agents-window/hooks, Dec 22):
+# beforeSubmitPrompt (can't add context: its agent calls get_briefing), afterFileEdit (file_path),
+# stop (status: completed, aborted or error; a followup_message is sent as the next user message).
+# Every hook gets conversation_id and hook_event_name. Something else running these hooks (Grok
+# Build's terminal reads some of .cursor/) sends another shape: ignored, its own hooks count it.
 def cursor_read(event: str, data: dict) -> HookInput | None:
+    if "hook_event_name" not in data or "conversation_id" not in data:
+        return None
     roots = data.get("workspace_roots")
     folder = roots[0] if isinstance(roots, list) and roots and isinstance(roots[0], str) else None
     got = HookInput(conversation=_text(data.get("conversation_id")) or _text(data.get("session_id")) or "default",
-                    folder=folder)
+                    folder=_windows_path(folder) if folder else None)
     if event == "prompt":
         got.prompt = _text(data.get("prompt"))
         return got if got.prompt else None
     if event == "edit":
         got.files = _path_in(data, "file_path", "path")
         return got if got.files else None
+    if event == "tool":
+        return got  # no files (afterFileEdit has them): it carries what waits for the agent
+    got.quitting = _text(data.get("status")) not in ("", "completed")  # stopped or failed: don't hold it
     return got
 
 
 def cursor_reply(event: str, outcome: Outcome) -> str:
+    if event == "tool" and outcome.context:  # postToolUse: additional_context reaches the agent
+        return json.dumps({"additional_context": outcome.context})
+    if event == "stop" and outcome.context:  # a file it waited for is free: carry on with this
+        return json.dumps({"followup_message": outcome.context})
     return ""
 
 
@@ -343,7 +364,10 @@ AGENTS = {
     "antigravity": Agent("Antigravity", antigravity_read, antigravity_reply, programs=("antigravity",),
                          notes_later=True),
     "copilot": Agent("GitHub Copilot", copilot_read, copilot_reply, programs=("copilot", "code")),
-    "cursor": Agent("Cursor", cursor_read, cursor_reply, programs=("cursor",)),
+    # Briefings and edit notes wait for its next tool call (postToolUse), like Grok Build's: neither its
+    # prompt hook nor its afterFileEdit can reach the agent. Grok Build's app window runs these hooks.
+    "cursor": Agent("Cursor", cursor_read, cursor_reply, programs=("cursor",), wakes="stop", run_by=("grok",),
+                    brief_later=True, notes_later=True, tool_hook=True),
     # Grok Build installs as ~/.grok/bin/agent-host.exe (Windows, 2.0.25), with `grok` as its command.
     "grok": Agent("Grok Build", grok_read, grok_reply, programs=("grok", "agent-host"), brief_later=True,
                   wakes="stop"),
@@ -410,7 +434,7 @@ def main(event: str, agent: str, stdin: str | None = None, env: dict | None = No
     root, found = None, None
     try:
         found = find_agent(agent)
-        if found is None or event not in EVENTS:
+        if found is None or event not in EVENTS or (event == "tool" and not found.tool_hook):
             return ""  # an unknown agent or event: do nothing rather than break the agent
         data = json.loads(sys.stdin.read() if stdin is None else stdin or "{}")
         if not isinstance(data, dict):
@@ -419,15 +443,21 @@ def main(event: str, agent: str, stdin: str | None = None, env: dict | None = No
         if got is None:
             return found.reply(event, Outcome())  # nothing for us (Gemini CLI still needs its "{}")
         root = find_project(Path(got.folder) if got.folder else Path.cwd())
+        if root is None and got.folder:  # a folder written oddly: project hooks run in the project (Cursor)
+            root = find_project(Path.cwd())
         if root is None:
             return found.reply(event, Outcome())  # not a Relay project: nothing to do
         save_payload(root, found, event, data)
         really = running_agent()
+        name = found.name
         if really is not None and really is not found:
-            # Another agent running this one's hooks (Copilot reads .claude/settings.json):
-            # its own hooks record the prompt, under its own name.
-            return found.reply(event, Outcome())
-        outcome = handle(root, event, found.name, got, env=env, notes_later=found.notes_later,
+            if not any(AGENTS.get(k) is really for k in found.run_by):
+                # Another agent running this one's hooks (Copilot reads .claude/settings.json):
+                # its own hooks record the prompt, under its own name.
+                return found.reply(event, Outcome())
+            name = really.name  # Grok Build's app window, with Cursor's hooks: say Grok Build
+        # The after-every-tool hook is an "edit" with no files: it hands over what waits (brief_later).
+        outcome = handle(root, "edit" if event == "tool" else event, name, got, env=env, notes_later=found.notes_later,
                          brief_later=found.brief_later, wakes=found.wakes)
         return found.reply(event, outcome)
     except BaseException as e:  # noqa: BLE001  (never fail the agent, whatever went wrong)
@@ -1117,7 +1147,12 @@ def save_payload(root: Path, agent: Agent, event: str, data: dict) -> None:
         folder.mkdir(exist_ok=True)
         key = next(k for k, a in AGENTS.items() if a is agent)
         name = f"{time.time_ns():020d}-{key}-{event}.json"
-        (folder / name).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        try:  # which program ran the hook: how to tell agents apart that share files (Cursor, Grok Build)
+            program = (agent_process_info() or (0, ""))[1]
+        except Exception:  # noqa: BLE001
+            program = ""
+        saved = {**data, "_relay_program": program}
+        (folder / name).write_text(json.dumps(saved, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         for old in sorted(folder.glob("*.json"))[:-PAYLOADS_KEPT]:
             old.unlink(missing_ok=True)
     except OSError as e:

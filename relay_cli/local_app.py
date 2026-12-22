@@ -450,7 +450,7 @@ def _link(folder: Path, project_id: UUID, server: str, token: str) -> None:
 def _connect_agents(folder: Path, keys: list[str]) -> list[dict]:
     """Connect each chosen agent. A file that can't be changed doesn't stop the others, or the project."""
     done = []
-    for key in dict.fromkeys(keys):
+    for key in connect.with_partners(keys):  # Grok Build brings Cursor (its app window uses Cursor's files)
         try:
             agent = connect.connect(folder, key)
             done.append({"agent": key, "name": agent.name, "ok": True, "message": agent.note})
@@ -1107,9 +1107,13 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
         folder = Path(_find(project_id)["folder"])
         if not folder.exists():
             raise Problem(f"{folder} is missing.")
-        [done] = _connect_agents(folder, [body.agent])
+        done, *partners = _connect_agents(folder, [body.agent])
         if not done["ok"]:
             raise Problem(done["message"])
+        for also in partners:  # Grok Build: Cursor too, for its app window
+            done["message"] += (f" Also connected {also['name']}, whose settings its app window uses."
+                                if also["ok"] else f" {also['name']}, whose settings its app window uses, "
+                                f"wasn't connected: {also['message']}")
         return done
 
     @app.post("/api/projects/{project_id}/disconnect")
