@@ -80,6 +80,7 @@ def test_mac_app_is_an_applet_that_gets_relay_links(monkeypatch, tmp_path):
     assert "on open location theLink" in script and "quoted form of theLink" in script
     assert "\"'/opt/my tools/python' -m relay_cli.main app --background\" & \" \" & quoted form of theLink" in script
     assert "on run" in script and "-m relay_cli.main app --background --open" in script
+    assert script.count("try") == 4 and script.count('>> \\"$HOME/.relay/link.log\\" 2>&1') == 2  # logged, no error box
     assert not (app / "Contents" / "MacOS" / "Relay").exists()
     plist = str(app / "Contents" / "Info.plist")
     edits = [a for a in ran if isinstance(a, list) and a[0] == "plutil"]
@@ -159,11 +160,14 @@ def test_background_open_opens_the_page(monkeypatch):
     assert opened == ["http://127.0.0.1:47621/start"]
 
 
-def test_background_open_doesnt_open_when_relay_wont_start(monkeypatch):
+def test_background_open_still_opens_when_relay_seems_not_to_start(monkeypatch):
+    # Dec 22, a Mac: started from the Relay app, the check missed the Relay already running, so the page
+    # never opened. Opening it anyway shows Relay if it runs, or the browser's own error if not.
     opened = []
     monkeypatch.setattr(background, "start", lambda: "failed")
     monkeypatch.setattr("webbrowser.open", opened.append)
-    assert CliRunner().invoke(cli, ["app", "--background", "--open"]).exit_code == 1 and opened == []
+    assert CliRunner().invoke(cli, ["app", "--background", "--open"]).exit_code == 1
+    assert opened == ["http://127.0.0.1:47621/start"]
 
 
 def test_relay_shortcut_command(monkeypatch):
@@ -186,11 +190,14 @@ def test_sign_in_link_starts_relay_then_opens_its_sign_in(monkeypatch):
     assert opened == ["http://127.0.0.1:47621/start?signin=1&server=https%3A%2F%2Frelayhq.fly.dev"]
 
 
-def test_sign_in_link_opens_nothing_when_relay_wont_start(monkeypatch):
+def test_sign_in_link_still_opens_when_relay_seems_not_to_start(monkeypatch):
     opened = []
     monkeypatch.setattr(background, "start", lambda: "failed")
     monkeypatch.setattr("webbrowser.open", opened.append)
-    assert CliRunner().invoke(cli, ["app", "relay://signin"]).exit_code == 1 and opened == []
+    assert CliRunner().invoke(cli, ["app", "relay://signin"]).exit_code == 1
+    assert opened == ["http://127.0.0.1:47621/start?signin=1"]
+    opened.clear()
+    assert CliRunner().invoke(cli, ["app", "relay://start"]).exit_code == 1 and opened == []  # it opens nothing
 
 
 def test_a_link_can_only_open_relays_own_pages():

@@ -148,11 +148,19 @@ def _mac_script() -> str:
 
     link = _applescript_text(shlex.join(link_command()))
     start = _applescript_text(shlex.join(shortcut_command()))
+    # What it did goes to ~/.relay/link.log (a failure there was invisible: Dec 22), and a failure never shows
+    # AppleScript's error box: the website's "Nothing opened?" note has a way in.
+    log = _applescript_text(' >> "$HOME/.relay/link.log" 2>&1; echo "exit $?" >> "$HOME/.relay/link.log"')
+    head = _applescript_text('mkdir -p "$HOME/.relay"; date >> "$HOME/.relay/link.log"; ')
     return (f"on open location theLink\n"
-            f"\tdo shell script {link} & \" \" & quoted form of theLink & \" > /dev/null 2>&1\"\n"
+            f"\ttry\n"
+            f"\t\tdo shell script {head} & {link} & \" \" & quoted form of theLink & {log}\n"
+            f"\tend try\n"
             f"end open location\n"
             f"on run\n"
-            f"\tdo shell script {start} & \" > /dev/null 2>&1\"\n"
+            f"\ttry\n"
+            f"\t\tdo shell script {head} & {start} & {log}\n"
+            f"\tend try\n"
             f"end run\n")
 
 
