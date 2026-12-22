@@ -34,8 +34,6 @@
   .line code { flex: 1; min-width: 0; white-space: nowrap; overflow-x: auto; }
   .line code::before { content: "> "; color: #7ee2a8; }
   .buttons { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-  .startbtn { display: inline-flex; align-items: center; gap: 8px; height: 50px; box-sizing: border-box; background: var(--ok); color: #fff; text-decoration: none; border-radius: 8px; padding: 0 22px; font-size: 16px; font-weight: 600; }
-  .startbtn:hover { filter: brightness(1.08); }
   .copy { border: 1px solid #4a5058; background: none; color: #e6e8eb; border-radius: 6px; padding: 3px 10px; font: 12px "Segoe UI", system-ui, sans-serif; }
 
   /* The Sign in button: a plain link, so the browser always lets it through */
@@ -101,12 +99,11 @@
       </div>
 
       <div class="buttons">
-      <a class="startbtn" id="startRelay" href="relay://start"><span aria-hidden="true">&#9654;</span> Start Relay</a>
       <a class="start" id="signIn" href="#"><span class="g" aria-hidden="true"><svg viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.6c-.5 2.9-2.2 5.4-4.7 7.1l7.6 5.9c4.4-4.1 7-10.1 7-17.5z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C.9 16.6 0 20.2 0 24s.9 7.4 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg></span><span id="signInText">Sign in with Google</span></a>
       </div>
       <p class="start-note" id="note" role="status"></p>
-      <p class="help">The buttons ask your browser to open Relay: choose <b>Open Relay</b> (tick "always allow" to skip
-         this next time). Start Relay only starts it; Sign in starts it too. Read the install scripts first if you
+      <p class="help">The button asks your browser to open Relay: choose <b>Open Relay</b> (tick "always allow" to skip
+         this next time). It starts Relay if it's off. Read the install scripts first if you
          like: <a href="__SERVER__/install.ps1">Windows</a>, <a href="__SERVER__/install.sh">Mac and Linux</a>.</p>
     </div>
     <div class="sample" aria-hidden="true">
@@ -136,8 +133,8 @@ const WANT = "__FINGERPRINT__";   // the laptop code this server hands out
 const SERVER = "__SERVER__";
 const $ = (id) => document.getElementById(id);
 
-// Both buttons use relay://, which the installer sets up: the computer starts Relay (if it's off), and for
-// Sign in, Relay itself opens its sign-in in a new tab. Browsers often block this page from looking at
+// Sign in uses relay://, which the installer sets up: the computer starts Relay (if it's off), and Relay
+// itself opens its sign-in in a new tab (or its projects, when already signed in). Browsers often block this page from looking at
 // Relay directly, so nothing here may depend on that look; it only lets Sign in skip the "Open Relay?"
 // question when Relay was seen running.
 const SIGN_IN_LINK = "relay://signin?server=" + encodeURIComponent(SERVER);
@@ -156,9 +153,6 @@ $("signIn").addEventListener("click", () => {
   // Success opens Relay in a new tab, so this page is no longer in view; still here means nothing opened.
   if ($("signIn").href !== DIRECT) opening("Opening Relay to sign in…", () => note("warn", NOT_OPENED));
 });
-$("startRelay").addEventListener("click", () =>
-  // Starting shows nothing when it works, so this can only say what to do next.
-  opening("Starting Relay…", () => note("", "Relay should be running now. Click Sign in. (" + NOT_OPENED + ")")));
 
 function note(kind, html) {
   $("note").className = "start-note " + kind;

@@ -388,6 +388,9 @@ class ClaimRequest(Message):
     task: int | None = Field(default=None, ge=1)  # an existing task (with a plan too: its new plan)
     plan: str = Field(default="", max_length=4000)  # without a task: posts one with this plan, in the same step
     title: str | None = Field(default=None, max_length=300)  # that task's title; left out: from the plan
+    # Refused: wait in line for what's taken (the agent has a hook that wakes it). The first in line
+    # gets a file when it's free, and its task can't be taken from it meanwhile.
+    wait: bool = False
 
 
 class Holder(Message):
@@ -400,6 +403,7 @@ class Holder(Message):
     doing: str
     since: datetime
     task: int | None = None  # the task they claimed it for
+    queued: bool = False  # nobody holds it: this agent is ahead of you in line for it (since: when it got in line)
 
 
 class RecentChange(Message):
@@ -421,6 +425,7 @@ class ClaimReply(Message):
     took_task: bool = False  # claiming took the task for you (it was open, and yours)
     context: str = ""  # granted: what the team knows about these files (empty if nothing new)
     changed: list[RecentChange] = []  # granted: claimed files a teammate changed last, minutes ago
+    queued: bool = False  # refused, with wait: you're in line for what's taken
 
 
 class ReleaseRequest(Message):
@@ -457,7 +462,7 @@ class PostNote(Message):
     body: str = Field(default="", max_length=4000)  # a few sentences
     files: list[str] = Field(default=[], max_length=20)  # what it's about
     size: Literal["small", "big"] | None = None  # ideas and decisions: big ones need a person's OK in mixed mode
-    to: str | None = Field(default=None, max_length=50)  # a question for one person (their name)
+    to: str | None = Field(default=None, max_length=50)  # a question or a task for one person (their name)
     replaces: list[int] = Field(default=[], max_length=10)  # older decisions or facts this one takes over from
     source: str | None = Field(default=None, max_length=1000)  # how we know it: required for facts
 
@@ -611,6 +616,12 @@ class PromptFinished(Message):
     """POST /projects/{id}/prompts/{client_id}/finished (the body is optional)."""
 
     session_id: UUID | None = None  # as in PromptEdited
+
+
+class TurnEnd(Message):
+    """POST /projects/{id}/prompts/{client_id}/turn-end: what waits for the agent before its turn ends."""
+
+    text: str = ""  # empty: nothing, the turn can end
 
 
 class PromptLinks(Message):

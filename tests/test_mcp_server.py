@@ -66,7 +66,7 @@ class FakeApi:
     async def board(self):
         return self.board_reply
 
-    async def claim(self, session_id, targets, task=None, plan="", title=None):
+    async def claim(self, session_id, targets, task=None, plan="", title=None, wait=False):
         if self.claim_failures:
             raise self.claim_failures.pop(0)
         self.claims.append((session_id, targets, task) if task else (session_id, targets, plan, title))
@@ -341,7 +341,8 @@ def test_a_refused_plan_is_kept_and_the_answer_says_how_to_claim_for_it():
     text = describe_claim(ClaimReply(granted=False, targets=[], taken=[held], task=4, posted=True), NOW)
     assert "task=4: your plan is kept as task #4" in text
     waking = describe_claim(ClaimReply(granted=False, targets=[], taken=[held], task=4, posted=True), NOW, wakes=True)
-    assert "task=4: your plan is kept as task #4" in waking and "Relay will wake you" in waking
+    assert "task=4: your plan is kept as task #4" in waking and "You're in line for a.py" in waking
+    assert f'Relay claims it for #4 and tells you, even after your turn ends, in a message starting "{hooks.FREE_NOW}"' in waking
 
 
 async def test_a_claim_shows_what_the_team_knows_about_the_files():
@@ -684,3 +685,18 @@ async def test_relay_mcp_in_an_unlinked_folder_exits_with_a_reason(tmp_path):
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     out, err = await asyncio.wait_for(process.communicate(), 60)
     assert process.returncode == 1 and "isn't linked" in err.decode() and out == b""
+
+
+def test_a_refusal_names_who_is_ahead_in_line():
+    now = datetime.now(timezone.utc)
+    reply = ClaimReply(granted=False, targets=[], task=5, taken=[
+        Holder(target="polish.js", name="Sam", agent="Codex", intent="#8 Polish: smooth the flap", doing="",
+               since=now - timedelta(minutes=3), task=8, queued=True)])
+    text = mcp_server.describe_claim(reply, now=now, wakes=True)
+    assert "- polish.js: Sam (Codex) is ahead of you in line for it (waiting 3 min), plan: #8 Polish" in text
+    assert "You're in line for polish.js, and your task #5 stays yours meanwhile" in text
+
+
+def test_relays_instructions_say_what_its_own_messages_look_like():
+    for start in (hooks.FREE_NOW, hooks.BEFORE_FINISHING):
+        assert f'"{start}' in mcp_server.INSTRUCTIONS

@@ -61,8 +61,8 @@ async def post(db: Database, member: Member, session_id: UUID, body: PostNote) -
     title = _line(body.title, 3, TITLE_MAX, "title")
     text = _text(body.body, 2000, "text")
     files = _files(body.files)
-    if body.to is not None and body.kind != "question":
-        raise HTTPException(422, "Only a question can be aimed at someone.")
+    if body.to is not None and body.kind not in ("question", "task"):
+        raise HTTPException(422, "Only a question or a task can be aimed at someone.")
     if body.replaces and body.kind not in ("decision", "fact"):
         raise HTTPException(422, "Only a decision or a fact can replace older notes.")
     if body.size is not None and body.kind not in ("idea", "decision"):
@@ -95,8 +95,16 @@ async def post(db: Database, member: Member, session_id: UUID, body: PostNote) -
         if status == "active":
             await _apply_replaces(tx, note_id)
         await _renew_claims(tx, session_id, files)
+        # Handing work on files you hold: they'd be refused them until you let go (Dec 22 QA).
+        held = [] if body.kind != "task" or to_member in (None, member.id) or not files else [r["target"] for r in await tx.fetch(
+            """SELECT DISTINCT target FROM claims WHERE session_id = $1 AND released_at IS NULL
+                 AND target = ANY($2::text[]) ORDER BY target""", session_id, files)]
 
     message = f"Posted #{number}."
+    if held:
+        message += (f" You still hold {', '.join(held)}, so {body.to.strip()}'s agent can't claim "
+                    f"{'it' if len(held) == 1 else 'them'}: release {'it' if len(held) == 1 else 'them'} "
+                    "(release) when you're done, so they can start.")
     if body.kind == "fact":
         message += " It shows as unconfirmed until a teammate's agent checks the source and confirms it."
     if status == "waiting":
@@ -141,6 +149,13 @@ async def _take(tx, member, session_id, agent, note, text, body) -> NoteAnswer:
         raise HTTPException(409, f"#{note['number']} is already taken by {holder}'s agent.")
     if note["status"] != "open":
         raise HTTPException(409, f"#{note['number']} is {note['status']}, not open.")
+    if note["to_member"] is not None and note["to_member"] != member.id:
+        raise HTTPException(409, f"#{note['number']} is for {await _name(tx, note['to_member'])}, so only their "
+                                 "agent can take it. Ask them (post a question to them) if you think you should.")
+    waiting = await claims.waiting_for_task(tx, note["id"], member.id)
+    if waiting:  # its agent is in line for files to start it (Dec 22 test: taken from under a waiting agent)
+        raise HTTPException(409, f"#{note['number']} is {waiting}'s: their agent is waiting for files to start "
+                                 "it, and Relay will hand them over as soon as they're free. Leave it to them.")
     await tx.execute("UPDATE notes SET status = 'taken', taken_by = $2, updated_at = now() WHERE id = $1",
                      note["id"], member.id)
     return NoteAnswer(number=note["number"], status="taken",

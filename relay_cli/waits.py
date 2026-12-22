@@ -11,8 +11,10 @@ three-agent test). Now:
      and blocking the stop makes the agent carry on.
 3. The note goes away when the agent gets the files, ends the task, or quits, or after MAX seconds.
 
-The free file isn't reserved: the first agent to claim it gets it, and any other is refused and waits again.
-Standard library only, like hooks.py: a hook loads this.
+The waiting agent is in line for the file (the server's claim_queue): when it's free, the hook claims it
+for the agent right away, and anyone who asks later is refused and told who is ahead. Its task can't be
+taken from it meanwhile. If it was anyway (taken before it waited, or finished by someone), the hook stops
+waiting and says so. Standard library only, like hooks.py: a hook loads this.
 """
 
 from __future__ import annotations
@@ -105,11 +107,13 @@ def mine(root: Path, task: int | None = None, agent_pid: int | None = None) -> l
 
 
 def until_free(root: Path, task: int | None = None, board: Callable[[], dict | None] | None = None,
-               sleep: Callable[[float], None] = time.sleep, agent_pid: int | None = None) -> str:
-    """Wait until the files of one of this agent's waits are free; what to tell the agent then.
-    Empty: nothing to wait for (any more), or it took longer than MAX.
+               sleep: Callable[[float], None] = time.sleep, agent_pid: int | None = None,
+               claim: Callable[[str, dict], dict | None] | None = None) -> str:
+    """Wait until the files of one of this agent's waits are free, claim them for it, and say what to
+    tell the agent then. Empty: nothing to wait for (any more), or it took longer than MAX.
 
-    task: only that task's wait, as it is now. A newer refusal for it has its own hook watching."""
+    task: only that task's wait, as it is now. A newer refusal for it has its own hook watching.
+    claim: (path, body) -> the server's answer. Given a board and no claim, the agent claims them itself."""
     agent_pid = agent_pid or hooks.agent_process()
     first = {w["id"] for _, w in mine(root, task, agent_pid)}
     if board is None:
@@ -118,6 +122,7 @@ def until_free(root: Path, task: int | None = None, board: Callable[[], dict | N
             return ""
         sender = hooks.Sender(*link)
         board = lambda: sender.get("/board")  # noqa: E731
+        claim = claim or sender
     while True:
         waits = [(n, w) for n, w in mine(root, task, agent_pid) if task is None or w["id"] in first]
         for name, wait in list(waits):
@@ -137,9 +142,36 @@ def until_free(root: Path, task: int | None = None, board: Callable[[], dict | N
             seen = None
         if isinstance(seen, dict) and isinstance(seen.get("sessions"), list):
             for name, wait in waits:
-                if not _still_held(seen, wait) and _remove(root, name):
-                    return _message(wait)
+                if _still_held(seen, wait):
+                    continue
+                if claim is None:
+                    if _remove(root, name):
+                        return _message(wait)
+                    continue
+                told = _claim_for(root, name, wait, claim)
+                if told:
+                    return told
         sleep(EVERY)
+
+
+def _claim_for(root: Path, name: str, wait: dict, claim: Callable[[str, dict], dict | None]) -> str:
+    """The files look free: claim them for the agent's task (it's first in line). What to tell it;
+    empty: keep waiting (someone got there first, or the server can't be reached)."""
+    files = sorted(wait["taken"])
+    try:
+        answer = claim(f"/sessions/{wait['session_id']}/claims", {"targets": files, "task": wait["task"], "wait": True})
+    except (hooks.Offline, hooks.Stop):
+        return ""  # look again soon
+    except hooks.Refused as e:  # the task isn't this agent's to do any more, or its session ended
+        if not _remove(root, name):
+            return ""
+        if "(409)" not in str(e):
+            hooks.log(root, f"Stopped waiting for a file: {e}")
+            return ""
+        return _lost(wait, str(e))
+    if not isinstance(answer, dict) or not answer.get("granted"):
+        return ""  # taken again, or someone is ahead in line: keep waiting
+    return _message(wait, claimed=True) if _remove(root, name) else ""
 
 
 def _still_held(board: dict, wait: dict) -> bool:
@@ -148,14 +180,32 @@ def _still_held(board: dict, wait: dict) -> bool:
                for claim in s.get("claims") or [])
 
 
-def _message(wait: dict) -> str:
+# How these read matters: an agent ignored the old "Claim it now ... and finish the work your person
+# asked for", because it came outside a reply to its own call and read like injected orders (Dec 22
+# test). So each says what happened and points back to what the agent itself asked for, starts with
+# "[Relay]" like all of Relay's messages, and Relay's tool instructions say what these look like.
+
+def _message(wait: dict, claimed: bool = False) -> str:
     files = sorted(wait["taken"])
     who = " and ".join(sorted(set(wait["taken"].values())))
     them, are = ("it", "is") if len(files) == 1 else ("them", "are")
-    return (f"{hooks.FREE_NOW} {', '.join(files)} {are} free ({who} had {them}). You were waiting for {them} for your "
-            f"task #{wait['task']}. Claim {them} for #{wait['task']} now, read {them} again (a teammate probably "
-            f"changed {them}), and finish the work your person asked for. If you no longer need {them}, just finish "
-            "or drop the task.")
+    task = wait["task"]
+    if claimed:
+        return (f"{hooks.FREE_NOW} {', '.join(files)} {are} free ({who} had {them}), and Relay claimed {them} for "
+                f"your task #{task}, as you asked when you were told to wait. Read {them} again before you edit "
+                f"({who} probably changed {them}), then carry on with #{task}. If you no longer need {them}, finish "
+                f"or drop #{task}, which releases {them}.")
+    return (f"{hooks.FREE_NOW} {', '.join(files)} {are} free ({who} had {them}). You asked Relay to wait for "
+            f"{them} for your task #{task}. Claim {them} for #{task}, read {them} again (a teammate probably "
+            f"changed {them}), then carry on with #{task}. If you no longer need {them}, finish or drop #{task}.")
+
+
+def _lost(wait: dict, reason: str) -> str:
+    """The task the agent waited for isn't its own any more (the server's reason, first sentence)."""
+    why = reason.removesuffix(" (409)").split(". ")[0].rstrip(".")
+    return (f"{hooks.STOPPED_WAITING} Relay stopped waiting for {', '.join(sorted(wait['taken']))} for your task "
+            f"#{wait['task']}: {why}. So don't do #{wait['task']}; tell your person, and carry on with anything else "
+            "they asked for.")
 
 
 # --- `relay hook wait`: Claude Code's background hook, run after each claim ---

@@ -58,7 +58,7 @@ def test_it_waits_until_nobody_else_holds_the_files_then_says_so_once(tmp_path):
                    board("other.py"))
     told = waits.until_free(root, 2, looks, no_sleep)
     assert told.startswith(hooks.FREE_NOW) and "a.py, b.py are free (Alex and Sam had them)" in told
-    assert "Claim them for #2 now" in told
+    assert "You asked Relay to wait for them for your task #2. Claim them for #2" in told
     assert notes(root) == []  # said once
     assert waits.until_free(root, 2, looks, no_sleep) == ""
 
@@ -166,7 +166,7 @@ def test_codex_and_grok_wait_in_their_stop_hook(tmp_path, monkeypatch):
     prompt(root, send)
     waits.add(root, ME, 2, {"a.py": "Sam"})
     assert hooks.handle(root, "stop", "Codex", got, send=send, wakes="stop").context.startswith(hooks.FREE_NOW)
-    assert send.kinds()[-1] == "prompts"  # the turn goes on
+    assert send.kinds()[-1] == "turn-end"  # the turn goes on: nothing said it finished
     closing = hooks.HookInput("c1", quitting=True)
     assert hooks.handle(root, "stop", "Codex", closing, send=send, wakes="stop").context == ""
     assert send.kinds()[-1] == "finished"
@@ -220,24 +220,70 @@ async def test_a_refused_agent_hears_when_the_holder_finishes(server, tmp_path, 
         await sam.claim(["a.py"], 1)
         await alex.post("task", "Extend", plan)
 
-        assert "wake you" not in await alex.claim(["a.py"], 2)  # its hooks aren't set up: no promise
+        assert "in line" not in await alex.claim(["a.py"], 2)  # its hooks aren't set up: no promise
         assert waits.mine(root) == []
         connect.connect(root, "claude-code")
         refused = await alex.claim(["a.py"], 2)
-        assert "Relay will wake you as soon as a.py can be claimed" in refused and "Sam (Claude Code)" in refused
+        assert "You're in line for a.py" in refused and "Sam (Claude Code)" in refused
 
         waiting = asyncio.create_task(asyncio.to_thread(waits.until_free, root, 2))
         await asyncio.sleep(0.5)
         assert not waiting.done()
         await sam.respond(1, "finish", "Reworked a.py and added tests for it; they all pass.")
-        assert "a.py is free (Sam had it)" in await asyncio.wait_for(waiting, 10)
-        assert (await alex.claim(["a.py"], 2)).startswith("Claimed for #2")
+        told = await asyncio.wait_for(waiting, 10)
+        assert "a.py is free (Sam had it), and Relay claimed it for your task #2" in told
+        board = await a.board()
+        assert [c.target for s in board.sessions if s.session_id == alex.session_id for c in s.claims] == ["a.py"]
+        assert (await alex.claim(["a.py"], 2)).startswith("Claimed for #2")  # it holds it already: renewed
 
         await alex.release()
         await sam.post("task", "Again", plan)
         await sam.claim(["a.py"], 4)
-        assert "wake you" in await alex.claim(["a.py"], 2)
+        assert "You're in line for a.py" in await alex.claim(["a.py"], 2)
         await alex.respond(2, "finish", "Did it another way, in b.py, so a.py stays as it is.")
         assert waits.mine(root) == []  # the task is over: nobody to wake
         await alex.end()
         await sam.end()
+
+
+# --- First in line: the hook claims the free file for its agent (Dec 22 test) ---
+
+def test_when_the_file_is_free_the_hook_claims_it_for_the_agent(tmp_path):
+    root = project(tmp_path)
+    waits.add(root, ME, 2, {"a.py": "Sam"})
+    asked = []
+
+    def claim(path, body):
+        asked.append((path, body))
+        return {"granted": len(asked) > 1}  # the first time, someone ahead in line got it
+    told = waits.until_free(root, 2, boards(board()), no_sleep, claim=claim)
+    assert asked == [(f"/sessions/{ME}/claims", {"targets": ["a.py"], "task": 2, "wait": True})] * 2
+    assert told.startswith(hooks.FREE_NOW) and "Relay claimed it for your task #2" in told
+    assert "Read it again before you edit" in told and notes(root) == []
+
+
+def test_a_task_that_went_to_someone_else_stops_the_wait(tmp_path):
+    root = project(tmp_path)
+    waits.add(root, ME, 8, {"polish.js": "Sam"})
+
+    def claim(path, body):
+        raise hooks.Refused("#8 is taken by Lee's agent. Claim with your plan instead, which posts a task for you. (409)")
+    told = waits.until_free(root, 8, boards(board()), no_sleep, claim=claim)
+    assert told.startswith(hooks.STOPPED_WAITING) and "#8 is taken by Lee's agent. So don't do #8" in told
+    assert notes(root) == []
+
+    waits.add(root, ME, 8, {"polish.js": "Sam"})
+
+    def gone(path, body):
+        raise hooks.Refused("No such session (404)")
+    assert waits.until_free(root, 8, boards(board()), no_sleep, claim=gone) == "" and notes(root) == []
+
+    waits.add(root, ME, 8, {"polish.js": "Sam"})
+    tries = []
+
+    def flaky(path, body):
+        tries.append(1)
+        if len(tries) == 1:
+            raise hooks.Offline()
+        return {"granted": True}
+    assert "Relay claimed it" in waits.until_free(root, 8, boards(board()), no_sleep, claim=flaky)

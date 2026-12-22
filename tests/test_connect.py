@@ -197,7 +197,7 @@ def test_copilot_gets_its_own_hooks_file_and_shares_claude_codes_mcp_entry(tmp_p
     settings = read(tmp_path / ".github" / "hooks" / "relay.json")
     assert settings["version"] == 1
     assert settings["hooks"]["agentStop"] == [{"type": "command", "command": "relay hook stop --agent copilot",
-                                               "timeoutSec": 10}]
+                                               "timeoutSec": 15}]
     assert connect.connected(tmp_path)["copilot"]
 
 

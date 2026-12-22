@@ -63,6 +63,12 @@ STARTUP_WAIT = 3.0  # seconds the prompt hook waits for a relay mcp that's start
 STARTING_MAX = 15.0  # seconds a "starting" note counts; after that relay mcp is stuck or gave up
 PAYLOADS_KEPT = 50  # saved payloads kept, when saving is on (save_payload)
 FREE_NOW = "[Relay] Free now:"  # how the message that wakes a waiting agent starts (waits.py)
+STOPPED_WAITING = "[Relay] Stopped waiting:"  # ... or tells it the task it waited for went to someone else
+BEFORE_FINISHING = "[Relay] Before you finish:"  # = briefing.END_HEAD's start (a test checks)
+# Relay's own messages that keep an agent going: Cursor sends them back through its prompt hook as the
+# next "prompt", and Claude Code inside <task-notification>. They're not its person's prompts.
+WAKES = (FREE_NOW, STOPPED_WAITING, BEFORE_FINISHING)
+KEEP_GOING_MAX = 3  # "before you finish" messages in one turn: two agents asking each other can't go on forever
 REPLY_MAX = 1_000_000  # bytes of a reply read at most (a briefing is capped at 4000 characters)
 
 
@@ -153,7 +159,7 @@ def _context_json(event_name: str, outcome: Outcome) -> str:
 
 
 def _keep_going(outcome: Outcome) -> str:
-    """Stop, for Codex and Grok Build: don't end the turn, carry on with this. Nothing: it ends."""
+    """Stop, for Claude Code, Codex and Grok Build: don't end the turn, carry on with this. Nothing: it ends."""
     return json.dumps({"decision": "block", "reason": outcome.context}) if outcome.context else ""
 
 
@@ -192,7 +198,7 @@ def claude_code_reply(event: str, outcome: Outcome) -> str:
         return outcome.context  # plain text on the prompt hook goes into the model's context
     if event == "edit":  # after an edit, only this JSON field reaches the model
         return _context_json("PostToolUse", outcome)
-    return ""  # stop: nothing
+    return _keep_going(outcome)  # stop: teammates need something first (a file it waits for wakes it in the background)
 
 
 # Codex: the same events and output as Claude Code. Edits come as `apply_patch`, with the
@@ -258,13 +264,22 @@ def antigravity_read(event: str, data: dict) -> HookInput | None:
     if event == "edit":
         got.files = _path_in(_dict(_get(data, "toolCall", "args")), "Path", "path", "TargetFile", "file_path")
         return got if got.files else None
+    # Stop: carry on only after a turn that ended normally; never after the person cancelled, an
+    # error, or a limit (antigravity.google/docs/hooks: terminationReason, Dec 22).
+    got.quitting = _text(data.get("terminationReason")) in ANTIGRAVITY_STOPPED
     return got
+
+
+ANTIGRAVITY_STOPPED = {"USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS",
+                       "MAX_TOKEN_BUDGET_EXCEEDED"}
 
 
 def antigravity_reply(event: str, outcome: Outcome) -> str:
     if event == "prompt" and outcome.context:
         return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": outcome.context}}]})
-    return "" if event == "stop" else "{}"  # Stop needs a decision we don't make: print nothing
+    if event == "stop":  # "continue" re-enters the loop, with reason as a system message; nothing: it stops
+        return json.dumps({"decision": "continue", "reason": outcome.context}) if outcome.context else ""
+    return "{}"
 
 
 # GitHub Copilot: userPromptSubmitted (its output is ignored), postToolUse (edit, create;
@@ -545,6 +560,10 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
                 for start in range(0, len(files), EDITED_BATCH)]
         answer = "note"
     else:  # stop
+        if not got.quitting:  # teammates need something from it: the turn goes on, no new prompt needed (#50)
+            outcome.context = _before_finishing(root, turn_name, agent, send, home)
+            if outcome.context:
+                return outcome
         if wakes and not got.quitting:
             from relay_cli import waits
 
@@ -588,6 +607,36 @@ def handle(root: Path, event: str, agent: str, got: HookInput, env: dict | None 
     return outcome
 
 
+def _before_finishing(root: Path, turn_name: str, agent: str, send: Callable | None = None,
+                      home: Path | None = None) -> str:
+    """At the end of a turn: questions and tasks teammates aimed at this person, and flags on their
+    notes, that it hasn't been told about at a turn's end yet. Empty: the turn can end. At most
+    KEEP_GOING_MAX times a turn, so two agents asking each other questions can't keep going forever."""
+    with locked(root, turn_name):
+        turn = _load(root, turn_name)
+    if not turn or not turn.get("client_id") or turn.get("kept_going", 0) >= KEEP_GOING_MAX:
+        return ""
+    if send is None:
+        link = read_link(root, home)
+        if link is None:
+            return ""
+        send = Sender(*link)
+    send_outbox(root, send=send, home=home)  # the server must have the prompt first
+    try:
+        answer = send(f"/prompts/{turn['client_id']}/turn-end", _running_session(root, agent) or None)
+    except (Offline, Stop, Refused):
+        return ""  # can't ask now: the turn ends as usual, and the next briefing has it
+    text = answer.get("text") if isinstance(answer, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    with locked(root, turn_name):
+        now = _load(root, turn_name)
+        if not now or now.get("client_id") != turn["client_id"]:
+            return ""  # a new prompt came meanwhile: it gets the briefing
+        _save(root, turn_name, {**now, "kept_going": now.get("kept_going", 0) + 1})
+    return text.strip()
+
+
 def _fingerprint(prompt: str) -> str:
     import hashlib
 
@@ -597,7 +646,8 @@ def _fingerprint(prompt: str) -> str:
 def _wakes_us(prompt: str) -> bool:
     """Is this "prompt" our own message (waits.py)? Claude Code sends it through the prompt hook too,
     inside its own <task-notification> tags. A person quoting it in a prompt is still a person's prompt."""
-    return prompt.startswith(FREE_NOW) or (prompt.lstrip().startswith("<task-notification>") and FREE_NOW in prompt)
+    return prompt.startswith(WAKES) or (prompt.lstrip().startswith("<task-notification>")
+                                        and any(w in prompt for w in WAKES))
 
 
 def _hold_turn(root: Path, turn_name: str) -> None:

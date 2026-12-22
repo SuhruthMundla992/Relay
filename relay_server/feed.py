@@ -42,7 +42,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from relay_core.schemas import (PROMPT_MAX, Briefing, PromptEdited, PromptFinished, PromptIn, PromptLinks, PromptSaved,
+from relay_core.schemas import (PROMPT_MAX, Briefing, PromptEdited, PromptFinished, PromptIn, PromptLinks, PromptSaved, TurnEnd,
                                 PromptSharing)
 from relay_server import briefing, claims, sessions, vault
 from relay_server.auth import Member, project_member
@@ -289,6 +289,22 @@ async def _prompt(tx, member: Member, client_id: UUID):
     return row
 
 
+async def turn_end(db: Database, member: Member, client_id: UUID, session_id: UUID | None = None) -> TurnEnd:
+    """The agent is about to end the turn of this prompt: what teammates still need from it (#50).
+    The stop hook asks before saying "finished"; anything here keeps the turn going."""
+    async with db.transaction() as tx:
+        prompt = await _prompt(tx, member, client_id)
+        # The session running the turn now, as the hook says, if it's this person's; else the prompt's.
+        # Nothing is moved here: the turn's end ("finished") does that.
+        mine = session_id and await tx.fetchval(
+            "SELECT id FROM sessions WHERE id = $1 AND project_id = $2 AND member_id = $3 AND ended_at IS NULL",
+            session_id, member.project_id, member.id)
+        running = mine or prompt["session_id"]
+        if running is None:
+            return TurnEnd()  # no session: nothing to remember what was said, so say nothing
+        return TurnEnd(text=await briefing.for_turn_end(tx, member, running, str(client_id)))
+
+
 # --- A briefing on request (agents whose prompt hook can't add context call get_briefing) ---
 
 async def briefing_now(db: Database, member: Member, session_id: UUID, prompt: UUID | None = None) -> Briefing:
@@ -348,6 +364,12 @@ async def edited_route(project_id: UUID, client_id: UUID, body: PromptEdited, re
 async def finished_route(project_id: UUID, client_id: UUID, request: Request, body: PromptFinished | None = None,
                          member: Member = Depends(project_member)) -> PromptLinks:
     return await finished(request.app.state.db, member, client_id, body.session_id if body else None)
+
+
+@router.post("/projects/{project_id}/prompts/{client_id}/turn-end")
+async def turn_end_route(project_id: UUID, client_id: UUID, request: Request, body: PromptFinished | None = None,
+                         member: Member = Depends(project_member)) -> TurnEnd:
+    return await turn_end(request.app.state.db, member, client_id, body.session_id if body else None)
 
 
 @router.get("/projects/{project_id}/sessions/{session_id}/briefing")

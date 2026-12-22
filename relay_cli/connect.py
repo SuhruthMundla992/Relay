@@ -30,7 +30,7 @@ from relay_cli import hooks, waits
 SERVER_NAME = "relay"
 COMMAND = "relay"
 HOOK_NAME = "relay"  # Antigravity and Gemini CLI name each hook
-TIMEOUTS = {"prompt": 15, "edit": 10, "stop": 10, "tool": 10}  # seconds; the prompt hook waits for the briefing
+TIMEOUTS = {"prompt": 15, "edit": 10, "stop": 15, "tool": 10}  # seconds; the prompt hook waits for the briefing, stop asks what waits
 WAIT_TIMEOUT = waits.MAX + 60  # seconds, for the hook that waits until a teammate's file is free
 
 

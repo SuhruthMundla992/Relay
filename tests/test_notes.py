@@ -151,7 +151,7 @@ async def test_titles_are_one_line_and_bodies_are_checked(w):
     await refused(post(w, w.alex, w.a, "fact", "ok"), 422)
     await refused(post(w, w.alex, w.a, "fact", "A fact", body="bad\x00byte"), 422)
     await refused(post(w, w.alex, w.a, "task", "A task", files=["../outside.py"]), 422)
-    await refused(post(w, w.alex, w.a, "task", "A task", to="Sam"), 422)  # only questions are aimed
+    await refused(post(w, w.alex, w.a, "idea", "An idea", to="Sam"), 422)  # only questions and tasks are aimed
     await refused(post(w, w.alex, w.a, "task", "A task", size="big"), 422)
 
 
@@ -567,3 +567,28 @@ async def test_notes_over_http(w, http):
     assert reply.json() == {"decision_mode": "strict", "history_days": 7, "restore_approval": "everyone", "owner": None,
                             "you_can_change": True}
     assert (await http.post(f"{base}/notes/recall", json={})).status_code == 401
+
+
+@real_db
+async def test_a_task_can_be_handed_to_one_person(w):
+    """Dec 22 test: an agent couldn't hand the polish work to its teammate as a task."""
+    lee, _ = await w.join("Lee")
+    lees = await start(w, lee)
+    handed = await post(w, w.alex, w.a, "task", "Polish the bird animation", body="Smooth the flap in polish.js.",
+                        to="sam")
+    [line] = (await notes.recall(w.db, w.sam, Recall())).open
+    assert line.number == handed.number and line.for_me and line.to == "Sam"
+    assert "is for Sam" in await refused(act(w, lee, lees, handed.number, "take"), 409)
+    assert "is for Sam" in await refused(act(w, w.alex, w.a, handed.number, "take"), 409)
+    assert (await act(w, w.sam, w.s, handed.number, "take")).status == "taken"
+    assert (await full(w, handed.number)).line.to == "Sam"
+
+
+@real_db
+async def test_handing_a_task_about_files_you_hold_says_to_release_them(w):
+    await notes.post(w.db, w.alex, w.a, PostNote(kind="task", title="Core loop", body="the game loop in game.js"))
+    await claims.claim(w.db, w.alex, w.a, ClaimRequest(targets=["style.css", "game.js"], task=1))
+    handed = await post(w, w.alex, w.a, "task", "Styling", files=["style.css"], to="Sam")
+    assert "You still hold style.css, so Sam's agent can't claim it: release it" in handed.message
+    assert "release" not in (await post(w, w.alex, w.a, "task", "Docs", files=["README.md"], to="Sam")).message
+    assert "release" not in (await post(w, w.alex, w.a, "task", "Later", files=["style.css"])).message

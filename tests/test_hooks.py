@@ -112,7 +112,8 @@ def test_claude_code_replies_in_its_own_format():
     after_edit = json.loads(hooks.claude_code_reply("edit", note))  # but only JSON reaches the model here
     assert after_edit == {"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                                  "additionalContext": "Alex decided: SQLite"}}
-    assert hooks.claude_code_reply("stop", note) == ""
+    # Stop: teammates need something before the turn ends, so it carries on (#50).
+    assert json.loads(hooks.claude_code_reply("stop", note)) == {"decision": "block", "reason": "Alex decided: SQLite"}
     assert all(hooks.claude_code_reply(e, hooks.Outcome()) == "" for e in hooks.EVENTS)  # nothing to say: silent
 
 
@@ -178,7 +179,8 @@ def test_antigravity():
     reply = json.loads(hooks.antigravity_reply("prompt", hooks.Outcome("news")))
     assert reply == {"injectSteps": [{"systemMessage": {"systemMessage": "news"}}]}
     assert hooks.antigravity_reply("prompt", hooks.Outcome()) == "{}"
-    assert hooks.antigravity_reply("stop", hooks.Outcome("x")) == ""  # Stop wants a decision we don't make
+    assert json.loads(hooks.antigravity_reply("stop", hooks.Outcome("x"))) == {"decision": "continue", "reason": "x"}
+    assert hooks.antigravity_reply("stop", hooks.Outcome()) == ""  # nothing: it stops
 
 
 def test_copilot():
@@ -315,7 +317,7 @@ def test_the_same_prompt_again_in_a_turn_is_one_prompt(tmp_path):
     assert send.kinds() == ["prompts"]
     antigravity(root, send, "stop")
     assert antigravity(root, send, "prompt", prompt="fix it") == "Briefing for: fix it"  # a new turn
-    assert send.kinds() == ["prompts", "finished", "prompts"]
+    assert send.kinds() == ["prompts", "turn-end", "finished", "prompts"]
 
 
 def test_a_file_note_waits_for_the_next_model_call(tmp_path):
@@ -595,10 +597,11 @@ def test_a_turn(tmp_path):
     edit(root, send, "a.py")
     stop(root, send)
     assert send.sent[1:] == [(f"/prompts/{client_id}/edited", {"files": ["a.py"]}),
+                             (f"/prompts/{client_id}/turn-end", None),  # anything for it first? (#50)
                              (f"/prompts/{client_id}/finished", None)]
     assert not (root / ".relay" / hooks._turn_file("c1")).exists()  # the turn is over
     edit(root, send, "b.py")  # an edit after the turn ended belongs to no prompt
-    assert len(send.sent) == 3
+    assert len(send.sent) == 4
 
 
 def test_env_values_are_scrubbed(tmp_path):
@@ -620,7 +623,7 @@ def test_a_prompt_sent_mid_turn_ends_the_one_before(tmp_path):
     prompt(root, send, "and post a decision about it")
     second = turn(root)["client_id"]
     stop(root, send)
-    assert send.kinds() == ["prompts", "edited", "finished", "prompts", "finished"]
+    assert send.kinds() == ["prompts", "edited", "finished", "prompts", "turn-end", "finished"]
     finished = [path for path, _ in send.sent if path.endswith("/finished")]
     assert f"/prompts/{first}/finished" in finished[0] and f"/prompts/{second}/finished" in finished[1]
 
@@ -1059,3 +1062,78 @@ def test_a_cursor_briefing_waits_if_get_briefing_takes_it_first(tmp_path, monkey
     assert waiting.startswith("news")
     monkeypatch.setattr(hooks, "running_agent", lambda: hooks.AGENTS["cursor"])
     assert hooks.main("tool", "cursor", stdin=cursor_payload(root, "tool", tool_name="Read")) == ""  # not twice
+
+
+# --- The turn's end: what teammates need keeps the agent going (#50) ---
+
+WAITING = "[Relay] Before you finish: teammates' agents need something from you.\n- Question #4 for you"
+
+
+def asks_once(path, body):
+    """A server with one question for this agent at its turn's end, then nothing."""
+    if path.endswith("/turn-end"):
+        asks_once.left -= 1
+        return {"text": WAITING if asks_once.left >= 0 else ""}
+    return None
+
+
+@pytest.mark.parametrize("agent, wanted", [
+    ("claude-code", {"decision": "block", "reason": WAITING}),
+    ("codex", {"decision": "block", "reason": WAITING}),
+    ("grok", {"decision": "block", "reason": WAITING}),
+    ("cursor", {"followup_message": WAITING}),
+    ("antigravity", {"decision": "continue", "reason": WAITING}),
+])
+def test_every_offered_agent_carries_on_with_what_teammates_need(tmp_path, agent, wanted):
+    root, send = project(tmp_path), FakeSend(reply=asks_once)
+    asks_once.left = 1
+    found = hooks.AGENTS[agent]
+    prompt(root, send)
+    told = hooks.handle(root, "stop", found.name, HookInput("c1"), send=send, wakes=found.wakes)
+    assert json.loads(found.reply("stop", told)) == wanted
+    assert send.kinds()[-1] == "turn-end" and turn(root)["kept_going"] == 1  # the turn goes on
+    again = hooks.handle(root, "stop", found.name, HookInput("c1"), send=send, wakes=found.wakes)
+    assert again.context == "" and found.reply("stop", again) == ""
+    assert send.kinds()[-2:] == ["turn-end", "finished"]  # nothing more: the turn ends
+
+
+def test_a_turn_keeps_going_a_few_times_at_most(tmp_path):
+    root, send = project(tmp_path), FakeSend(reply=lambda path, body: {"text": WAITING} if "turn-end" in path else None)
+    prompt(root, send)
+    told = [stop(root, send) for _ in range(hooks.KEEP_GOING_MAX + 1)]
+    assert told[:-1] == [WAITING] * hooks.KEEP_GOING_MAX and told[-1] == ""  # two agents asking each other
+    assert send.kinds()[-1] == "finished"
+
+
+def test_a_stopped_agent_or_an_unreachable_server_just_ends_the_turn(tmp_path):
+    root = project(tmp_path)
+    always = FakeSend(reply=lambda path, body: {"text": WAITING} if "turn-end" in path else None)
+    prompt(root, always)
+    cancelled = HookInput("c1", quitting=True)  # the person stopped it, or it failed
+    assert hooks.handle(root, "stop", "Cursor", cancelled, send=always, wakes="stop").context == ""
+    assert "turn-end" not in always.kinds() and always.kinds()[-1] == "finished"
+
+    def offline(path, body):
+        if "turn-end" in path:
+            raise hooks.Offline()
+    send = FakeSend(reply=offline)
+    prompt(root, send)
+    assert stop(root, send) == "" and send.kinds()[-1] == "finished"
+    assert stop(root, send) == ""  # no turn: nothing to ask about
+
+
+def test_antigravity_knows_when_its_person_stopped_it():
+    def read(reason):
+        return hooks.antigravity_read("stop", {"conversationId": "c", "terminationReason": reason})
+    assert not read("NO_TOOL_CALL").quitting and not read("").quitting
+    assert read("USER_CANCELED").quitting and read("ERROR").quitting and read("MAX_INVOCATIONS").quitting
+
+
+def test_relays_own_keep_going_messages_are_not_its_persons_prompts(tmp_path):
+    # Cursor sends a followup_message back through its prompt hook as the next prompt.
+    root, send = project(tmp_path), FakeSend()
+    prompt(root, send)
+    before = turn(root)["client_id"]
+    for message in (WAITING, hooks.FREE_NOW + " a.py is free", hooks.STOPPED_WAITING + " #8 was taken"):
+        assert prompt(root, send, message) == ""
+    assert turn(root)["client_id"] == before and send.kinds() == ["prompts"]

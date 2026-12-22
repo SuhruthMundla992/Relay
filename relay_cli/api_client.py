@@ -229,9 +229,10 @@ class ApiClient:
         return Board.model_validate_json(await self._send("GET", f"{self._project()}/board"))
 
     async def claim(self, session_id: UUID, targets: list[str], task: int | None = None,
-                    plan: str = "", title: str | None = None) -> ClaimReply:
-        """All or nothing, for a plan (posts a task with it) or a task that has one. Refused isn't an error: the reply says who has what."""
-        body = ClaimRequest(targets=targets, task=task, plan=plan, title=title)
+                    plan: str = "", title: str | None = None, wait: bool = False) -> ClaimReply:
+        """All or nothing, for a plan (posts a task with it) or a task that has one. Refused isn't an error: the reply says who has what.
+        wait: refused, get in line for what's taken (this agent has a hook that wakes it)."""
+        body = ClaimRequest(targets=targets, task=task, plan=plan, title=title, wait=wait)
         return ClaimReply.model_validate_json(
             await self._send("POST", f"{self._project()}/sessions/{session_id}/claims", body))
 

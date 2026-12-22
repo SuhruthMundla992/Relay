@@ -16,9 +16,9 @@ SERVER = Path(__file__).parent.parent / "relay_server"
 SQL = re.compile(r"\b(SELECT|INSERT INTO|UPDATE|DELETE FROM|WHERE|VALUES|SET LOCAL|ON CONFLICT)\b")
 CONSTANT = re.compile(r"_?[A-Z][A-Z0-9_]*")
 # Helpers that return fixed SQL. They may only be given string literals (slot names like '$2').
-SQL_HELPERS = {"active"}
+SQL_HELPERS = {"active", "in_line"}
 # Inside a helper, its own parameters may go in: the line above makes sure they're always literals.
-HELPER_PARAMETERS = {("claims.py", "active"): {"offline", "idle"}}
+HELPER_PARAMETERS = {("claims.py", "active"): {"offline", "idle"}, ("claims.py", "in_line"): {"offline", "longest"}}
 
 
 def _literal_constants(tree: ast.Module) -> dict[str, object]:
