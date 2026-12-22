@@ -1,5 +1,5 @@
 -- Shared notes: the blackboard (open work) and the team's memory (what's settled).
--- See 005_notes.md and plan/shared_context.md. Run it once, after 004. All of it, or none.
+-- See 005_notes.md and planning/plan/shared_context.md. Run it once, after 004. All of it, or none.
 
 BEGIN;
 

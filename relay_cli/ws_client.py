@@ -1,4 +1,4 @@
-"""Live updates from the server, handed to the sync engine. See plan/relay_cli/ws_client.md.
+"""Live updates from the server, handed to the sync engine. See planning/plan/relay_cli/ws_client.md.
 
 Keeps one WebSocket open to the hub (relay_server/hub.py). Every time it
 connects, it tells the engine `Reconnected`, and the engine catches up on

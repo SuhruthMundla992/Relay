@@ -1,4 +1,4 @@
-"""Tests for relay_server/main.py: the whole server, really running. See plan/tests/test_main.md.
+"""Tests for relay_server/main.py: the whole server, really running. See planning/plan/tests/test_main.md.
 
 The database tests run with: pytest --db
 """

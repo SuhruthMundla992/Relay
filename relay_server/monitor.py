@@ -1,5 +1,5 @@
 """Counts the server's own requests for the operator's dev page: how many, how fast, which failed.
-See plan/relay_server/monitor.md.
+See planning/plan/relay_server/monitor.md.
 
 Kept in memory only, since the server started: nothing about a request's contents, only its route
 (like "GET /projects/{project_id}/changes", never the real id), its time and its status.

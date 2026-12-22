@@ -1,4 +1,4 @@
-"""Postgres connection pool and transactions. See plan/relay_server/db.md.
+"""Postgres connection pool and transactions. See planning/plan/relay_server/db.md.
 
 The only file that knows how to reach the database. Everything else asks it for
 a connection (`connection()`) or an all-or-nothing block (`transaction()`).

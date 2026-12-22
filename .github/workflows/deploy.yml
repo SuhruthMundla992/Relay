@@ -1,5 +1,5 @@
 # Deploys the server to Fly.io. Runs only when you press "Run workflow" on the Actions tab (from main).
-# flyctl runs here on GitHub's computers, so nothing has to run on yours. See plan/hosting.md.
+# flyctl runs here on GitHub's computers, so nothing has to run on yours. See planning/plan/hosting.md.
 #
 # Needs, once, in the repo's Settings > Secrets and variables > Actions:
 #   secret   FLY_API_TOKEN  a token from the Fly website (Account > Access Tokens)

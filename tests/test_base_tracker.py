@@ -1,4 +1,4 @@
-"""Tests for relay_cli/base_tracker.py. See plan/tests/test_base_tracker.md."""
+"""Tests for relay_cli/base_tracker.py. See planning/plan/tests/test_base_tracker.md."""
 
 import pytest
 

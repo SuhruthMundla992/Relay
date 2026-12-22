@@ -1,4 +1,4 @@
-"""Three-way merge engine. See plan/relay_core/merge.md.
+"""Three-way merge engine. See planning/plan/relay_core/merge.md.
 
 merge(base, mine, theirs) combines two sets of edits made to the same starting
 file (base) without losing either one. It is a pure function: no disk, no

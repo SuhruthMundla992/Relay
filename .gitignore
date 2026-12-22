@@ -225,3 +225,6 @@ __marimo__/
 # Relay
 # Daemon state folder, if you test the daemon inside this repo
 .relay/
+
+# Planning notes and placeholders: kept on this computer, not in the repo
+planning/

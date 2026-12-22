@@ -1,4 +1,4 @@
-"""Data shapes shared by the server and the daemon. See plan/relay_core/schemas.md.
+"""Data shapes shared by the server and the daemon. See planning/plan/relay_core/schemas.md.
 
 Every message between them is defined once, here, and imported on both sides,
 so the two can't drift apart. No logic and no imports from the rest of Relay:
@@ -433,7 +433,7 @@ class Released(Message):
     targets: list[str]  # what was given back
 
 
-# --- Shared notes: the blackboard and the team's memory (plan/shared_context.md) ---
+# --- Shared notes: the blackboard and the team's memory (planning/plan/shared_context.md) ---
 
 NoteKind = Literal["task", "question", "idea", "decision", "result", "fact"]
 PostKind = Literal["task", "question", "idea", "decision", "fact"]  # results come from finishing a task
@@ -575,7 +575,7 @@ class ProjectSettingsNow(Message):
     you_can_change: bool = True  # the member asking may change these (the owner, or anyone when there's no owner)
 
 
-# --- Prompts: every prompt a person sends their agent (plan/shared_context.md, "Prompts") ---
+# --- Prompts: every prompt a person sends their agent (planning/plan/shared_context.md, "Prompts") ---
 
 PROMPT_MAX = 4000  # characters of a prompt kept (secrets removed on the laptop first)
 SessionMatch = Literal["matched", "guessed", "none"]
@@ -636,7 +636,7 @@ class PromptSharing(Message):
     share: bool
 
 
-# --- File history and restores (plan/shared_context.md, "File history, snapshots and restores") ---
+# --- File history and restores (planning/plan/shared_context.md, "File history, snapshots and restores") ---
 
 class Moment(Message):
     """A moment in the project's history: exactly one of these. Sent as query parameters or in a body."""

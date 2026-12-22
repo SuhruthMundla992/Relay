@@ -1,4 +1,4 @@
-"""The daemon's local state on disk. See plan/relay_cli/config.md.
+"""The daemon's local state on disk. See planning/plan/relay_cli/config.md.
 
 State, not history: each file in .relay/ holds what is true right now, and
 every save overwrites it. Saves go through files.write_atomic, so a crash

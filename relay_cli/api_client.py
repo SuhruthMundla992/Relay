@@ -1,4 +1,4 @@
-"""The laptop's requests to the server. See plan/relay_cli/api_client.md.
+"""The laptop's requests to the server. See planning/plan/relay_cli/api_client.md.
 
 One method per server route, each sending this laptop's token. It's the real
 `Server` that sync_engine.py talks to (tests use tests/fake_server.py).

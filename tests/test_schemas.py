@@ -1,4 +1,4 @@
-"""Tests for relay_core/schemas.py. See plan/tests/test_schemas.md."""
+"""Tests for relay_core/schemas.py. See planning/plan/tests/test_schemas.md."""
 
 import uuid
 

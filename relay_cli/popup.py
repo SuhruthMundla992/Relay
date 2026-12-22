@@ -1,4 +1,4 @@
-"""Pop-ups in the corner of the screen, for the few things that need the person. See plan/relay_cli/popup.md.
+"""Pop-ups in the corner of the screen, for the few things that need the person. See planning/plan/relay_cli/popup.md.
 
 Windows: a normal Windows notification, made by PowerShell (built in, so there is
 nothing to install). Clicking it, or its "Open Relay" button, opens `open_url`.

@@ -1,4 +1,4 @@
-"""Shared pytest fixtures. See plan/tests/conftest.md."""
+"""Shared pytest fixtures. See planning/plan/tests/conftest.md."""
 
 import asyncio
 import os

@@ -1,4 +1,4 @@
-"""Tests for relay_cli/popup.py. See plan/tests/test_popup.md.
+"""Tests for relay_cli/popup.py. See planning/plan/tests/test_popup.md.
 
 No pop-up is ever shown: these check the command that would show one.
 """

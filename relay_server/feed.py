@@ -1,5 +1,5 @@
 """Prompts: every prompt a person sends their agent, and what it led to. See feed.md and
-plan/shared_context.md ("Prompts").
+planning/plan/shared_context.md ("Prompts").
 
 The agent's hooks (relay hook, on the laptop) send three things:
 1. the prompt, as the person sends it (secrets already removed on the laptop);

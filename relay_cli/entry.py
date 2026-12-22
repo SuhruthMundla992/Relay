@@ -1,4 +1,4 @@
-"""Where the `relay` command starts. See plan/relay_cli/main.md.
+"""Where the `relay` command starts. See planning/plan/relay_cli/main.md.
 
 `relay hook` runs on every prompt and edit, and the agent waits for it, so it
 skips the full command-line app (Typer, httpx and Pydantic take over a second

@@ -1,4 +1,4 @@
-"""The Get Relay page, the install scripts and the package laptops install. See plan/relay_server/downloads.md.
+"""The Get Relay page, the install scripts and the package laptops install. See planning/plan/relay_server/downloads.md.
 
 Nothing here needs signing in: it's what people use before they have Relay at all.
 """

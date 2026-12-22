@@ -1,4 +1,4 @@
-"""Tests for relay_cli/watcher.py. See plan/tests/test_watcher.md.
+"""Tests for relay_cli/watcher.py. See planning/plan/tests/test_watcher.md.
 
 Most tests feed watchdog event objects straight into notice_event() and move a
 fake clock, so no real file events (slow, different per OS) are needed. The

@@ -1,4 +1,4 @@
-"""Tests for relay_cli/api_client.py. See plan/tests/test_api_client.md.
+"""Tests for relay_cli/api_client.py. See planning/plan/tests/test_api_client.md.
 
 The real-server cases run with: pytest --db
 """

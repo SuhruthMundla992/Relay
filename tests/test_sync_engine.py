@@ -1,4 +1,4 @@
-"""Tests for relay_cli/sync_engine.py. See plan/tests/test_sync_engine.md.
+"""Tests for relay_cli/sync_engine.py. See planning/plan/tests/test_sync_engine.md.
 
 Each test runs one or two "laptops" (a folder, a watcher, a base tracker, a
 loop guard and an engine) against one FakeServer that really merges. Events

@@ -1,4 +1,4 @@
-"""Tests for the Relay app (relay_cli/local_app.py). See plan/tests/test_app.md.
+"""Tests for the Relay app (relay_cli/local_app.py). See planning/plan/tests/test_app.md.
 
 The page's buttons are pressed by sending what the page sends. The real-server cases run with: pytest --db
 """

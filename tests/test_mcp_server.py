@@ -1,4 +1,4 @@
-"""Tests for relay_cli/mcp_server.py (`relay mcp`). See plan/tests/test_mcp_server.md.
+"""Tests for relay_cli/mcp_server.py (`relay mcp`). See planning/plan/tests/test_mcp_server.md.
 
 The real-server cases run with: pytest --db. They start `relay mcp` as a real
 child process and talk MCP to it over stdin/stdout, the way Claude Code does.

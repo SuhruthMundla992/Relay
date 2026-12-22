@@ -1,4 +1,4 @@
-"""Caps how often one address may call a route. See plan/relay_server/limits.md."""
+"""Caps how often one address may call a route. See planning/plan/relay_server/limits.md."""
 
 from __future__ import annotations
 

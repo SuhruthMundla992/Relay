@@ -1,4 +1,4 @@
-"""Tests for relay_server/accounts.py: Google sign-in and asking to join. See plan/tests/test_accounts.md.
+"""Tests for relay_server/accounts.py: Google sign-in and asking to join. See planning/plan/tests/test_accounts.md.
 
 Supabase is never called: each test swaps in its own check_sign_in. The database tests run with: pytest --db
 """

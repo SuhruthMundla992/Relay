@@ -1,4 +1,4 @@
-"""Claims: "my agent is working on this file". See plan/relay_server/claims.md.
+"""Claims: "my agent is working on this file". See planning/plan/relay_server/claims.md.
 
 A claim is a courtesy, not a lock on the files: an agent that ignores it can
 still edit, and the merge engine in sync.py still protects against overwrites.

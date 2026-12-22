@@ -1,4 +1,4 @@
-"""Encrypts people's files and prompts before they reach the database. See plan/relay_server/vault.md.
+"""Encrypts people's files and prompts before they reach the database. See planning/plan/relay_server/vault.md.
 
 The key lives in the server's settings (RELAY_DATA_KEY), never in the database: a leaked database
 or backup shows scrambled bytes. The server itself can still read everything, because it merges

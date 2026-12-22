@@ -1,4 +1,4 @@
-# Fly.io settings for the hosted Relay server. See plan/hosting.md.
+# Fly.io settings for the hosted Relay server. See planning/plan/hosting.md.
 # Deployed from GitHub (.github/workflows/deploy.yml), which passes the real name from the FLY_APP variable,
 # so the name below is only a placeholder. One machine only (--ha=false): live updates and the request limits
 # live in that one machine's memory.

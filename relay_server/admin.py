@@ -1,4 +1,4 @@
-"""The operator's dev page data: usage, activity, storage and speed. See plan/relay_server/admin.md.
+"""The operator's dev page data: usage, activity, storage and speed. See planning/plan/relay_server/admin.md.
 
 Only for the Google accounts listed in RELAY_ADMIN_EMAILS. Anyone else, signed in or not, gets 404,
 as if the route didn't exist. It shows counts, names and times only: never a file's contents, a file

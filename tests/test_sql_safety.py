@@ -1,5 +1,5 @@
 """Guards against SQL injection: no user value may ever become part of an SQL text.
-See plan/tests/test_sql_safety.md.
+See planning/plan/tests/test_sql_safety.md.
 
 Every value goes to the database separately, in a numbered slot ($1, $2, ...). SQL may only be built
 from fixed text written in the code: module constants like TIDIED, and helpers like claims.active('$2', '$3')

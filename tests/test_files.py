@@ -1,4 +1,4 @@
-"""Tests for relay_cli/files.py. See plan/tests/test_files.md.
+"""Tests for relay_cli/files.py. See planning/plan/tests/test_files.md.
 
 `tmp_path` is a pytest feature: a fresh empty folder for each test, deleted afterwards.
 `monkeypatch` temporarily swaps out a function (here, os.replace) to fake a failure.

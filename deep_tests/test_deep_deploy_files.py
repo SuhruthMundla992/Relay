@@ -74,6 +74,8 @@ def docker_context():
                              text=True).stdout.split()
     sent = []
     for path in tracked:
+        if not (REPO / path).is_file():  # deleted or moved but not yet committed: Docker wouldn't see it
+            continue
         keep = True
         for rule in rules:
             negate = rule.startswith("!")

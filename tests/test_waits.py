@@ -1,4 +1,4 @@
-"""Tests for relay_cli/waits.py: a refused agent hears when its file is free. See plan/tests/test_waits.md."""
+"""Tests for relay_cli/waits.py: a refused agent hears when its file is free. See planning/plan/tests/test_waits.md."""
 
 import asyncio
 import io

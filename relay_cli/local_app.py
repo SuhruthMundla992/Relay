@@ -1,4 +1,4 @@
-"""The Relay app: a page in your browser that does what the relay commands do. See plan/relay_cli/local_app.md.
+"""The Relay app: a page in your browser that does what the relay commands do. See planning/plan/relay_cli/local_app.md.
 
 `relay app` starts this program on 127.0.0.1 and opens the page. The page only
 shows things and sends button presses. This program does the work: it makes

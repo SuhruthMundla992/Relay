@@ -1,4 +1,4 @@
-"""Tests for relay_server/vault.py: files and prompts are sealed in the database. See plan/tests/test_vault.md."""
+"""Tests for relay_server/vault.py: files and prompts are sealed in the database. See planning/plan/tests/test_vault.md."""
 
 import base64
 import os

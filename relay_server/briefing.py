@@ -1,5 +1,5 @@
 """Briefings: what an agent should know from its teammates, pushed to it without asking.
-See plan/shared_context.md ("Agents get the team's context without having to ask") and feed.md.
+See planning/plan/shared_context.md ("Agents get the team's context without having to ask") and feed.md.
 
 Three moments, one builder:
 1. a prompt is sent (the prompt hook prints it, before the model starts): `for_prompt`;

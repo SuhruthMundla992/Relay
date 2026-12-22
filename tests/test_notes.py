@@ -1,4 +1,4 @@
-"""Tests for relay_server/notes.py: the blackboard and the team's memory. See plan/tests/test_notes.md.
+"""Tests for relay_server/notes.py: the blackboard and the team's memory. See planning/plan/tests/test_notes.md.
 
 The database tests run with: pytest --db
 """

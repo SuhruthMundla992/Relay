@@ -1,4 +1,4 @@
-"""Sorts each file before it syncs: ignore, secret, text, binary, ask, too big. See plan/relay_core/ignore.md."""
+"""Sorts each file before it syncs: ignore, secret, text, binary, ask, too big. See planning/plan/relay_core/ignore.md."""
 
 from dataclasses import dataclass
 from enum import Enum

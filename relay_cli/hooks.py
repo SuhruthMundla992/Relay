@@ -108,7 +108,7 @@ CLAIM_FIRST = ("Relay: if you're going to edit files, claim them first with your
                "(skip this if you already have, or if you're only reading).")
 
 
-# --- The adapters (plan/relay_cli/hook_adapters.md) ---
+# --- The adapters (planning/plan/relay_cli/hook_adapters.md) ---
 # Parse defensively: a missing key, an extra key or an odd type must never fail the hook.
 # Facts marked "unconfirmed" in hook_adapters.md are read from several likely keys; turn on
 # saving payloads (see save_payload) to check them against a real agent.
@@ -726,7 +726,7 @@ def unique_paths(paths) -> list[str]:
     return sorted(kept.values())
 
 
-# --- Which Relay session: the note `relay mcp` leaves (plan/shared_context.md, "Prompts") ---
+# --- Which Relay session: the note `relay mcp` leaves (planning/plan/shared_context.md, "Prompts") ---
 # The hook and `relay mcp` are both started by the agent app, through small helper programs
 # (the `relay` launcher, a shell). Each walks up its parent processes, skipping those helpers;
 # the first real program it reaches is the agent. Same agent process, same session.

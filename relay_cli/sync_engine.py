@@ -1,4 +1,4 @@
-"""The daemon's decision-maker. See plan/relay_cli/sync_engine.md.
+"""The daemon's decision-maker. See planning/plan/relay_cli/sync_engine.md.
 
 Everything that happens (your saves, teammates' changes, timer ticks) goes
 into one queue, and one worker handles them strictly in order, so nothing

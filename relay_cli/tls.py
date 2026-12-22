@@ -1,4 +1,4 @@
-"""The security certificates for https, loaded once. See plan/relay_cli/api_client.md.
+"""The security certificates for https, loaded once. See planning/plan/relay_cli/api_client.md.
 
 Every httpx client loads the whole list of trusted certificates unless it's handed one. That took about
 1.4 seconds each time on the user's computer (Dec 21), and the relay app makes a client for every request.

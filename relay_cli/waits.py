@@ -1,4 +1,4 @@
-"""Waiting for a file a teammate's agent holds, and waking this agent when it's free. See plan/relay_cli/waits.md.
+"""Waiting for a file a teammate's agent holds, and waking this agent when it's free. See planning/plan/relay_cli/waits.md.
 
 A refused agent used to end its turn and wait for its person to say "it's free now" (the Dec 21
 three-agent test). Now:

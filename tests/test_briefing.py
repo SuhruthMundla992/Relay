@@ -1,4 +1,4 @@
-"""Tests for relay_server/briefing.py: what agents are told without asking. See plan/tests/test_briefing.md.
+"""Tests for relay_server/briefing.py: what agents are told without asking. See planning/plan/tests/test_briefing.md.
 
 The database tests run with: pytest --db
 """

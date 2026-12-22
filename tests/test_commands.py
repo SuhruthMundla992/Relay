@@ -1,4 +1,4 @@
-"""Tests for the relay commands (relay_cli/main.py). See plan/tests/test_commands.md.
+"""Tests for the relay commands (relay_cli/main.py). See planning/plan/tests/test_commands.md.
 
 The commands are run the way a person types them. The real-server cases run with: pytest --db
 """
