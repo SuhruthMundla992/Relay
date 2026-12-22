@@ -84,18 +84,11 @@ async def test_front_page_checks_for_the_right_relay_before_sign_in(offered):
         found = (await http.get("/fingerprint")).json()
     assert f'const WANT = "{fingerprint()}"' in page and found == {"fingerprint": fingerprint()}
     assert f"http://127.0.0.1:{LOCAL_APP_PORT}" in page
-    # Sign in is a plain link to Relay on this computer (browsers let clicks through); never turned off.
-    assert 'LOCAL + "/start?signin=1&server=" + encodeURIComponent(SERVER)' in page
-    assert 'const SERVER = "http' in page
-    # Sign in starts off, and turns on when Relay is found or a few seconds after Start Relay is clicked
-    # (the quiet check alone can't turn it on: browsers often block it, which once left it grey for good).
-    assert 'class="start off" id="signIn"' in page and 'id="startRelay" href="relay://start"' in page
-    assert '$("startRelay").addEventListener("click"' in page and "signInOn(true)" in page
-    # Relay off when Sign in is clicked: a plain message (and a way on if the browser hid the answer),
-    # never the browser's blank "can't connect" page.
-    assert "await relayAnswers()" in page and "Relay is off. Open <b>Relay</b>" in page
-    assert 'Relay is on? Sign in anyway' in page
-    assert "relay app --no-browser" not in page  # the installer starts Relay: no window to keep open
-    assert 'href="relay://start"' in page  # Start Relay, when it's off (the installer sets up relay://)
+    # Sign in goes through relay://: the computer starts Relay and Relay opens its own sign-in, so it never
+    # depends on this page seeing Relay (browsers block that; Dec 22 the page said "Relay is off" wrongly).
+    assert 'const SIGN_IN_LINK = "relay://signin?server=" + encodeURIComponent(SERVER)' in page
+    assert '$("signIn").href = SIGN_IN_LINK;' in page and 'href="relay://start"' in page
+    assert 'class="start off"' not in page and "relayAnswers" not in page and "Relay is off." not in page
+    assert "relay app --no-browser" not in page
     for blank in ("__SERVER__", "__PACKAGE__", "__FINGERPRINT__", "__PORT__"):
         assert blank not in page

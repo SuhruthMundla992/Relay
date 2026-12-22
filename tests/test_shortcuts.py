@@ -146,3 +146,30 @@ def test_relay_shortcut_command(monkeypatch):
     assert "No Relay shortcut" in runner.invoke(cli, ["shortcut", "off"]).output
     assert runner.invoke(cli, ["shortcut", "sideways"]).exit_code == 2
     assert seen == [True, False]
+
+
+def test_sign_in_link_starts_relay_then_opens_its_sign_in(monkeypatch):
+    started, opened = [], []
+    monkeypatch.setattr(background, "start", lambda: started.append(1) or "started")
+    monkeypatch.setattr("webbrowser.open", opened.append)
+    done = CliRunner().invoke(cli, ["app", "relay://signin/?server=https%3A%2F%2Frelayhq.fly.dev"])
+    assert done.exit_code == 0 and started == [1]
+    assert opened == ["http://127.0.0.1:47621/start?signin=1&server=https%3A%2F%2Frelayhq.fly.dev"]
+
+
+def test_sign_in_link_opens_nothing_when_relay_wont_start(monkeypatch):
+    opened = []
+    monkeypatch.setattr(background, "start", lambda: "failed")
+    monkeypatch.setattr("webbrowser.open", opened.append)
+    assert CliRunner().invoke(cli, ["app", "relay://signin"]).exit_code == 1 and opened == []
+
+
+def test_a_link_can_only_open_relays_own_pages():
+    page = shortcuts.page_for
+    assert page("relay://start") == "" and page("relay://anything/else?x=1") == ""
+    assert page("relay://signin") == "/start?signin=1"
+    assert page("RELAY://SignIn?server=https://relayhq.fly.dev/some/path?q=1") == \
+        "/start?signin=1&server=https%3A%2F%2Frelayhq.fly.dev"  # only the site's address goes on
+    for odd in ("javascript:alert(1)", "file:///etc/passwd", "", "relayhq.fly.dev", "https://", "x" * 5000):
+        assert page(f"relay://signin?server={odd}") == "/start?signin=1", odd
+    assert page("https://evil.example") is None and page("") is None
