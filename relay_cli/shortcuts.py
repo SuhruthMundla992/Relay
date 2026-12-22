@@ -151,7 +151,11 @@ def _mac_script() -> str:
     # What it did goes to ~/.relay/link.log (a failure there was invisible: Dec 22), and a failure never shows
     # AppleScript's error box: the website's "Nothing opened?" note has a way in.
     log = _applescript_text(' >> "$HOME/.relay/link.log" 2>&1; echo "exit $?" >> "$HOME/.relay/link.log"')
-    head = _applescript_text('mkdir -p "$HOME/.relay"; date >> "$HOME/.relay/link.log"; ')
+    # On Apple silicon an applet can run as Intel (Rosetta), and the Python it starts then runs as Intel too,
+    # which can't load Relay's arm64 parts (Dec 22: "incompatible architecture (have 'arm64', need 'x86_64')").
+    # So ask for the native one; an Intel Mac has no arm64 and runs it as it is.
+    native = 'A=""; [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && A="/usr/bin/arch -arm64"; '
+    head = _applescript_text('mkdir -p "$HOME/.relay"; date >> "$HOME/.relay/link.log"; ' + native + '$A ')
     return (f"on open location theLink\n"
             f"\ttry\n"
             f"\t\tdo shell script {head} & {link} & \" \" & quoted form of theLink & {log}\n"
@@ -172,6 +176,7 @@ def _mac_plist_changes() -> list[list[str]]:
     return [["-replace", "CFBundleIdentifier", "-string", APP_ID],
             ["-replace", "CFBundleName", "-string", "Relay"],
             ["-replace", "LSUIElement", "-bool", "YES"],
+            ["-replace", "LSArchitecturePriority", "-json", json.dumps(["arm64", "x86_64"])],  # native first
             ["-replace", "CFBundleURLTypes", "-json", schemes]]
 
 

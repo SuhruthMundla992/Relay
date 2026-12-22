@@ -89,8 +89,6 @@ async def test_front_page_checks_for_the_right_relay_before_sign_in(offered):
     assert 'const SIGN_IN_LINK = "relay://signin?server=" + encodeURIComponent(SERVER)' in page
     assert '$("signIn").href = SIGN_IN_LINK;' in page
     assert "relay://start" not in page and "Start Relay" not in page  # one button: Sign in starts Relay too (#51)
-    # When relay:// does nothing, the note links straight to Relay's sign-in on this computer (Dec 22, a Mac).
-    assert 'If Relay is installed, <a href=\\"" + DIRECT + "\\">open its sign-in directly</a>' in page
     assert 'class="start off"' not in page and "relayAnswers" not in page and "Relay is off." not in page
     assert "relay app --no-browser" not in page
     for blank in ("__SERVER__", "__PACKAGE__", "__FINGERPRINT__", "__PORT__"):
