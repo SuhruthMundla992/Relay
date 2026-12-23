@@ -56,7 +56,9 @@ def test_no_temp_files_left_behind(tmp_path):
     assert list((tmp_path / ".relay" / "tmp").iterdir()) == []
 
 
-@pytest.mark.parametrize("bad", ["../outside.py", "src/../../outside.py", ".relay/state.json", "."])
+@pytest.mark.parametrize("bad", ["../outside.py", "src/../../outside.py", ".relay/state.json", ".",
+                                 ".git/hooks/pre-commit", ".GIT/hooks/pre-commit", ".git./hooks/pre-commit",
+                                 ".claude/settings.json.", ".mcp.json ", ".Cursor/hooks.json", ".env", ".ENV."])
 def test_refuses_paths_outside_the_project(tmp_path, bad):
     with pytest.raises(ValueError):
         project_path(tmp_path, bad)

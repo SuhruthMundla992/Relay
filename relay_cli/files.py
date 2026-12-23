@@ -20,7 +20,8 @@ def project_path(project_root: Path, rel_path: str) -> Path:
     """Turn a project-relative path into a real path, refusing anything outside the project.
 
     Stops a path like "../../Documents/x" (or an absolute path) from writing
-    somewhere else on the laptop, and keeps the daemon's own .relay/ folder off limits.
+    somewhere else on the laptop, and keeps .git/, .relay/, agent settings and .env
+    files off limits, however they're spelled (relay_core.ignore.off_limits).
     """
     root = project_root.resolve()
     target = (root / rel_path).resolve()
@@ -28,6 +29,12 @@ def project_path(project_root: Path, rel_path: str) -> Path:
         raise ValueError(f"path is outside the project: {rel_path!r}")
     if target.relative_to(root).parts[0] == STATE_DIR:
         raise ValueError(f"path is inside {STATE_DIR}/: {rel_path!r}")
+    # Loaded here: pathspec is slow to load, and the hooks load this file.
+    from relay_core.ignore import off_limits
+
+    # Windows reads ".GIT." as .git: check the name as given and as it resolved on disk.
+    if off_limits(rel_path) or off_limits(target.relative_to(root).as_posix()):
+        raise ValueError(f"Relay never writes this path: {rel_path!r}")
     return target
 
 

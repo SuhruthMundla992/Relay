@@ -21,7 +21,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from relay_core.hashing import hash_bytes
-from relay_core.ignore import ALWAYS_IGNORED_DIRS, HARD_MAX, is_text
+from relay_core.ignore import HARD_MAX, in_kept_folder, is_text, off_limits
 from relay_core.merge import merge
 from relay_core.schemas import (
     Accepted,
@@ -107,7 +107,7 @@ def _show(content: bytes | None) -> str:
 
 
 def valid_path(path: str) -> bool:
-    """A relative path inside the project, written with "/", and not in .relay/ or .git/."""
+    """A relative path inside the project, written with "/", and not in .relay/ or .git/ (however it's spelled)."""
     if not path or len(path) > 1024 or path.startswith("/") or "\\" in path or ":" in path:
         return False
     if not path.isprintable():  # no null bytes, newlines or other invisible characters
@@ -115,7 +115,7 @@ def valid_path(path: str) -> bool:
     parts = path.split("/")
     if any(part in ("", ".", "..") for part in parts):
         return False
-    return parts[0] not in ALWAYS_IGNORED_DIRS
+    return not in_kept_folder(path)
 
 
 # --- Publish ---
@@ -128,6 +128,8 @@ async def publish(
         return _failed(FailReason.NOT_ALLOWED, "You're not a member of this project.")
     if not valid_path(change.path):
         return _failed(FailReason.BAD_PATH, f"{change.path!r} isn't a path inside the project.")
+    if off_limits(change.path):  # agent settings and .env files are never shared
+        return _failed(FailReason.BAD_PATH, f"{change.path} never syncs: it's personal to each computer.")
     if change.content is not None:
         if len(change.content) > HARD_MAX:
             return _failed(FailReason.TOO_BIG, f"{change.path} is over the size limit.")

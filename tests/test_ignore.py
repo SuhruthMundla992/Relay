@@ -2,7 +2,7 @@
 
 import pytest
 
-from relay_core.ignore import ASK_LINE, HARD_MAX, MERGE_LIMIT, MB, Decision, classify, load_rules
+from relay_core.ignore import ASK_LINE, HARD_MAX, MERGE_LIMIT, MB, Decision, classify, load_rules, off_limits
 
 TEXT_HEAD = b"x = 1\n"
 PNG_HEAD = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
@@ -57,7 +57,7 @@ def test_env_files_are_secret(path):
                                   ".cursor/hooks.json", ".codex/config.toml",
                                   ".gemini/settings.json", ".github/hooks/relay.json", ".\\.agents\\hooks.json",
                                   ".grok/config.toml", ".grok/hooks/relay.json",
-                                  ".MCP.json"])
+                                  ".MCP.json", ".claude/settings.json.", ".mcp.json ", ".Claude./Settings.json"])
 def test_coding_agents_settings_are_personal_and_never_sync(path):
     rules = load_rules("!.mcp.json\n!.claude/settings.json\n")  # .relayignore can't make them sync
     assert check(path, rules=rules) == Decision.IGNORE
@@ -67,6 +67,18 @@ def test_only_the_agents_own_settings_files_are_personal():
     assert check("docs/.mcp.json") == Decision.TEXT  # not where an agent reads it
     assert check(".claude/agents/reviewer.md") == Decision.TEXT  # the team's shared agent prompts still sync
     assert check(".github/workflows/tests.yml") == Decision.TEXT
+
+
+@pytest.mark.parametrize("path", [".git/config", ".GIT/config", ".git./hooks/x", "a/.git/x", "GIT~1/config",
+                                  ".relay/x", ".mcp.json", ".claude/settings.json.", ".env", ".ENV.", "a/.env.local"])
+def test_off_limits_however_its_spelled(path):
+    assert off_limits(path)
+
+
+@pytest.mark.parametrize("path", [".gitignore", ".github/workflows/ci.yml", ".env.example", "docs/.mcp.json",
+                                  ".claude/agents/reviewer.md", "src/app.py", "my.git.notes/x"])
+def test_ordinary_files_are_not_off_limits(path):
+    assert not off_limits(path)
 
 
 def test_relayignore_cannot_make_env_sync():
