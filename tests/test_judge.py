@@ -49,7 +49,8 @@ def test_a_late_null_byte_never_reaches_the_conflict_record():
         assert "\x00" not in r.base + r.mine + r.theirs
 
 
-@pytest.mark.parametrize("path", ["a.py", "src/app.py", "a b/c.txt", "é.md", ".env.example"])
+@pytest.mark.parametrize("path", ["a.py", "src/app.py", "a b/c.txt", "é.md", ".env.example", ".gitignore",
+                                  ".github/workflows/ci.yml", "a.git/x", "git/x"])
 def test_good_paths(path):
     assert valid_path(path)
 
@@ -57,6 +58,9 @@ def test_good_paths(path):
 @pytest.mark.parametrize("path", [
     "", "/etc/passwd", "../x", "a/../b", "a//b", "./a", "a/", "a\\b", "C:/x", ".relay/x", ".git/config",
     "a\x00b", "a\nb", "a" * 1025,
+    # Windows reads these as .git or .relay: a hook planted there runs on a teammate's computer
+    ".GIT/hooks/pre-commit", ".git./hooks/pre-commit", ".git /config", ".Relay/x", "src/.git/config",
+    "GIT~1/config", ".git",
 ])
 def test_bad_paths(path):
     assert not valid_path(path)

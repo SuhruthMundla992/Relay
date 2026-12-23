@@ -30,7 +30,7 @@ from relay_cli.base_tracker import BaseTracker
 from relay_cli.loop_guard import LoopGuard
 from relay_cli.watcher import Changed, Gone, Watcher
 from relay_core.hashing import hash_bytes
-from relay_core.ignore import Decision, is_personal, is_text
+from relay_core.ignore import Decision, is_personal, is_text, off_limits
 from relay_core.merge import merge
 from relay_core.schemas import (
     Accepted,
@@ -338,8 +338,10 @@ class SyncEngine:
 
     async def on_incoming(self, event: ChangePublished) -> None:
         base = self._bases.get(event.path)
-        if is_personal(event.path):
-            pass  # a teammate's agent settings (from an older Relay that still sent them): never yours
+        if off_limits(event.path):
+            # .git, .relay, agent settings or .env, however it's spelled: never written, never read
+            # back (reading ".GIT/config" would send your real git config on). Older servers allowed some.
+            log.warning("Skipped a teammate's change to %r: Relay never writes that path.", event.path)
         elif base is not None and event.version <= base.version:
             pass  # already have it (e.g. our own change, pushed back to us)
         elif event.path in self._held:

@@ -17,8 +17,8 @@ import asyncpg
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from relay_server import (accounts, admin, claims, conflicts, downloads, feed, history, hub, limits, notes, people,
-                          projects, sessions, sync, vault)
+from relay_server import (accounts, admin, claims, conflicts, downloads, feed, guard, history, hub, limits, notes,
+                          people, projects, sessions, sync, vault)
 from relay_server.config import ENV_FILE, Settings
 from relay_server.db import Database
 from relay_server.monitor import Monitor
@@ -109,6 +109,7 @@ def create_app(settings: Settings | None = None, schema: str = SCHEMA) -> FastAP
 
     for error in (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):  # TimeoutError is an OSError
         app.add_exception_handler(error, database_trouble)
+    app.add_middleware(guard.Guard)  # added last, so it runs first: size cap and safety headers
     return app
 
 

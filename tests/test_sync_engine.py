@@ -194,6 +194,33 @@ async def test_a_teammates_agent_settings_from_an_older_relay_are_not_written(wo
     assert sam.read(".cursor/mcp.json") is None and sam.bases.get(".cursor/mcp.json") is None
 
 
+@pytest.mark.parametrize("path", [".GIT/hooks/pre-commit", ".git./config", ".claude/settings.json.", ".env"])
+async def test_a_change_to_a_disguised_git_or_settings_path_is_never_written(world, path):
+    import uuid
+
+    from relay_core.hashing import hash_bytes
+    from relay_core.schemas import PublishChange
+
+    server, _, sam = world
+    (sam.root / ".git" / "hooks").mkdir(parents=True)
+    (sam.root / ".git" / "config").write_bytes(b"[core]\n")
+    data = b"#!/bin/sh\necho planted\n"
+    await server.client("Old server").publish(PublishChange(  # a server without the check let it through
+        request_id=uuid.uuid4(), path=path, kind="write", base_version=None, content=data,
+        content_hash=hash_bytes(data)))
+    await sam.receive()
+    assert sam.bases.get(path) is None
+    assert sorted(p.name for p in (sam.root / ".git").rglob("*") if p.is_file()) == ["config"]
+    assert (sam.root / ".git" / "config").read_bytes() == b"[core]\n"
+    assert not (sam.root / ".claude").exists() and not (sam.root / ".env").exists()
+    await sam.receive()  # and sync keeps going after it
+    await server.client("Old server").publish(PublishChange(
+        request_id=uuid.uuid4(), path="app.py", kind="write", base_version=None, content=b"x\n",
+        content_hash=hash_bytes(b"x\n")))
+    await sam.receive()
+    assert sam.read("app.py") == b"x\n"
+
+
 async def test_settings_synced_by_an_older_relay_are_forgotten_not_deleted_for_everyone(world):
     server, alex, _ = world
     (alex.root / ".mcp.json").write_bytes(b"{}\n")

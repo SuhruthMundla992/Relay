@@ -1,5 +1,6 @@
 """Sorts each file before it syncs: ignore, secret, text, binary, ask, too big. See planning/plan/relay_core/ignore.md."""
 
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Iterable
@@ -92,7 +93,7 @@ def classify(rel_path: str, size: int, head: bytes, rules: Rules) -> Decision:
     parts = path.split("/")
 
     # 1. Safety rules first. Nothing a user configures can change these.
-    if any(part in ALWAYS_IGNORED_DIRS for part in parts[:-1]):
+    if any(disk_name(part) in ALWAYS_IGNORED_DIRS for part in parts[:-1]):
         return Decision.IGNORE
     if is_secret(parts[-1]):
         return Decision.SECRET
@@ -135,7 +136,7 @@ def is_text(data: bytes) -> bool:
 
 def is_secret(name: str) -> bool:
     """True for .env and .env.* files, except templates like .env.example."""
-    name = name.lower()  # Windows doesn't care about case, so .ENV is .env
+    name = disk_name(name)  # Windows doesn't care about case or trailing dots, so .ENV. is .env
     if name in ENV_TEMPLATES:
         return False
     return name == ".env" or name.startswith(".env.")
@@ -143,7 +144,35 @@ def is_secret(name: str) -> bool:
 
 def is_personal(rel_path: str) -> bool:
     """One of the coding agents' settings files (PERSONAL_FILES): never synced."""
-    return _normalize(rel_path).lower() in PERSONAL_FILES  # Windows doesn't care about case
+    return "/".join(disk_name(part) for part in _normalize(rel_path).split("/")) in PERSONAL_FILES
+
+
+def disk_name(name: str) -> str:
+    """The file or folder a name lands on, on any OS: Windows and macOS ignore case, and
+    Windows drops trailing dots and spaces. So ".GIT." and ".git " both open .git."""
+    return name.rstrip(". ").casefold()
+
+
+def in_kept_folder(rel_path: str) -> bool:
+    """True if the path reaches .git or .relay at any depth, however it's spelled.
+
+    Also catches Windows' short names for them (".git" can also be opened as "GIT~1").
+    """
+    for part in _normalize(rel_path).split("/"):
+        name = disk_name(part)
+        if name in ALWAYS_IGNORED_DIRS or _SHORT_NAME.fullmatch(name):
+            return True
+    return False
+
+
+def off_limits(rel_path: str) -> bool:
+    """A path Relay never writes or sends, however it's spelled: inside .git or .relay, a
+    coding agent's settings file, or a .env file. A teammate's change to one could run
+    commands on your computer (a git hook, an agent hook), so it's refused on both ends."""
+    return in_kept_folder(rel_path) or is_personal(rel_path) or is_secret(_normalize(rel_path).split("/")[-1])
+
+
+_SHORT_NAME = re.compile(r"(git|relay)~\d+")
 
 
 def _normalize(rel_path: str) -> str:

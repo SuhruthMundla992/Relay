@@ -222,7 +222,8 @@ async def test_the_same_request_id_in_two_projects(w):
     assert isinstance(await other.publish(other.alex, "a.py", b"y\n", request_id=request_id), Accepted)
 
 
-@pytest.mark.parametrize("path", ["../x", ".relay/x", "a\x00b"])
+@pytest.mark.parametrize("path", ["../x", ".relay/x", "a\x00b", ".GIT/config", ".claude/settings.json.",
+                                  ".mcp.json", ".env"])
 async def test_bad_paths_fail_for_good(w, path):
     reply = await w.publish(w.alex, path, b"x")
     assert isinstance(reply, Failed) and reply.reason is FailReason.BAD_PATH
