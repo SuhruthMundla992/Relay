@@ -70,6 +70,9 @@
 <script>
 "use strict";
 // Same address as the Relay page, so the secret from `relay app`'s link is already kept here.
+// Relay makes a new secret each time it starts: /start?to=admin brings the new one back here after the #.
+const fromLink = location.hash.slice(1);
+if (fromLink) { localStorage.setItem("relayToken", fromLink); history.replaceState(null, "", location.pathname); }
 const TOKEN = localStorage.getItem("relayToken") || "";
 const REFRESH = 10000; // ms
 const $ = (id) => document.getElementById(id);
@@ -190,6 +193,12 @@ async function load() {
   try {
     const res = await fetch("/api/admin", { headers: { "X-Relay-Token": TOKEN } });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 403 && !fromLink && !sessionStorage.getItem("relayAdminRetried")) {
+      sessionStorage.setItem("relayAdminRetried", "1");  // once: never a loop
+      location.replace("/start?to=admin");
+      return;
+    }
+    if (res.ok) sessionStorage.removeItem("relayAdminRetried");
     if (!res.ok) throw new Error(res.status === 403 ? "Open Relay from the link `relay app` printed, then come back here." :
                                  data.error || `Something went wrong (${res.status}).`);
     render(data);

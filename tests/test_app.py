@@ -821,6 +821,20 @@ def test_a_hidden_relay_wont_run_on_another_port(monkeypatch, capsys):
     assert stopped.value.code == 1 and "isn't starting" in capsys.readouterr().out
 
 
+def test_start_can_bring_the_new_secret_back_to_the_admin_page():
+    http = website_client()
+    assert http.get("/start", params={"to": "admin"}).headers["location"] == f"/admin#{TOKEN}"
+    for elsewhere in ("https://evil.example", "//evil.example", "/admin/../x", "ADMIN"):
+        assert http.get("/start", params={"to": elsewhere}).headers["location"] == f"/#{TOKEN}"
+
+
+def test_the_admin_page_fetches_a_fresh_secret_once_when_its_saved_one_is_stale():
+    page = local_app.ADMIN_PAGE.read_text(encoding="utf-8")
+    assert 'location.replace("/start?to=admin")' in page
+    assert 'localStorage.setItem("relayToken", fromLink)' in page
+    assert 'sessionStorage.getItem("relayAdminRetried")' in page  # once: never a loop
+
+
 def test_start_skips_google_when_already_signed_in(monkeypatch):
     monkeypatch.setattr(local_app, "signed_in", lambda url: {"email": "ana@example.com"})
     http = website_client()
