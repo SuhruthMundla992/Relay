@@ -10,11 +10,14 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
 from relay_core.fingerprint import LOCAL_APP_PORT, fingerprint
 
 FILES = Path(__file__).parent / "install"
+SITE = Path(__file__).parent / "site"  # the icon and the link-preview image (drawn once, committed)
+SITE_FILES = {"favicon.ico": "image/x-icon", "apple-touch-icon.png": "image/png", "icon-512.png": "image/png",
+              "og.png": "image/png"}
 # A plain host name or IP address, with an optional port: nothing that could break out of a script or the page.
 PLAIN_HOST = re.compile(r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?")
 
@@ -92,3 +95,31 @@ async def download(name: str, request: Request) -> FileResponse:
     if name != wheel.name:  # only the one package; never any other file in the folder
         raise HTTPException(404, "No such download.")
     return FileResponse(wheel, media_type="application/octet-stream", filename=wheel.name)
+
+
+# --- For search engines and link previews ---
+
+@router.get("/robots.txt", response_class=PlainTextResponse, include_in_schema=False)
+async def robots(request: Request) -> PlainTextResponse:
+    """Search engines may read the front page; everything else is for signed-in people or laptops."""
+    return PlainTextResponse(
+        "User-agent: *\nAllow: /$\n" + "".join(f"Allow: /{name}\n" for name in SITE_FILES) + "Disallow: /\n\n"
+        f"Sitemap: {server_address(request)}/sitemap.xml\n")
+
+
+@router.get("/sitemap.xml", include_in_schema=False)
+async def sitemap(request: Request) -> Response:
+    page = html.escape(server_address(request) + "/")
+    return Response('<?xml version="1.0" encoding="UTF-8"?>\n'
+                    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                    f"  <url><loc>{page}</loc></url>\n</urlset>\n", media_type="application/xml")
+
+
+def _site_file(name: str, kind: str):
+    async def serve() -> FileResponse:
+        return FileResponse(SITE / name, media_type=kind, headers={"Cache-Control": "public, max-age=86400"})
+    router.add_api_route(f"/{name}", serve, methods=["GET"], include_in_schema=False)
+
+
+for _name, _kind in SITE_FILES.items():  # one route each: never any other file in the folder
+    _site_file(_name, _kind)
