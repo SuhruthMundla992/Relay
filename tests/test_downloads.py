@@ -93,3 +93,43 @@ async def test_front_page_checks_for_the_right_relay_before_sign_in(offered):
     assert "relay app --no-browser" not in page
     for blank in ("__SERVER__", "__PACKAGE__", "__FINGERPRINT__", "__PORT__"):
         assert blank not in page
+
+
+# --- For search engines and link previews ---
+
+async def test_the_front_page_tells_search_engines_and_link_previews_what_relay_is(offered):
+    async with client(settings(offered)) as http:
+        page = (await http.get("/")).text
+    assert "<title>Relay: shared context for your team's coding agents</title>" in page
+    assert '<meta name="description" content="Relay syncs one project folder' in page
+    assert '<link rel="canonical" href="http://test/">' in page
+    assert '<meta property="og:image" content="http://test/og.png">' in page
+    assert '<meta name="twitter:card" content="summary_large_image">' in page
+    assert '"@type": "SoftwareApplication"' in page
+    assert "<h1>Shared context for your team's coding agents</h1>" in page
+
+
+async def test_robots_lets_search_engines_read_only_the_front_page(offered):
+    async with client(settings(offered)) as http:
+        robots = (await http.get("/robots.txt")).text
+        sitemap = await http.get("/sitemap.xml")
+    assert "Allow: /$\n" in robots and "Allow: /og.png\n" in robots and "Disallow: /\n" in robots
+    assert "Sitemap: http://test/sitemap.xml" in robots
+    assert sitemap.headers["content-type"].startswith("application/xml")
+    assert "<loc>http://test/</loc>" in sitemap.text
+
+
+@pytest.mark.parametrize("name, kind, start", [("favicon.ico", "image/x-icon", b"\x00\x00\x01\x00"),
+                                               ("og.png", "image/png", b"\x89PNG"),
+                                               ("apple-touch-icon.png", "image/png", b"\x89PNG"),
+                                               ("icon-512.png", "image/png", b"\x89PNG")])
+async def test_the_icon_and_preview_image_are_served(name, kind, start):
+    async with client(settings()) as http:
+        reply = await http.get(f"/{name}")
+    assert reply.status_code == 200 and reply.headers["content-type"] == kind and reply.content.startswith(start)
+
+
+@pytest.mark.parametrize("name", ["site", "secret.txt", "downloads.py", "..%2Fmain.py"])
+async def test_no_other_file_is_served(name):
+    async with client(settings()) as http:
+        assert (await http.get(f"/{name}")).status_code == 404
