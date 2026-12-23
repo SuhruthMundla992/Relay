@@ -60,6 +60,8 @@ NOT_ABOUT_ONE_PROJECT = {
     "/", "/get", "/install.ps1", "/install.sh",  # Get Relay: public on purpose, no project data (downloads.py)
     "/fingerprint",                             # which laptop code the server hands out: public, no data
     "/download/{name}",                         # only the one Relay package (test_downloads.py)
+    "/robots.txt", "/sitemap.xml",              # for search engines: public on purpose, no data
+    "/favicon.ico", "/apple-touch-icon.png", "/icon-512.png", "/og.png",  # fixed images (relay_server/site)
 }
 # Something to put in each part of a route's address. The project is filled in separately.
 PLACEHOLDERS = {"session_id": str(uuid.uuid4()), "conflict_id": str(uuid.uuid4()), "client_id": str(uuid.uuid4()),
