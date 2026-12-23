@@ -228,3 +228,6 @@ __marimo__/
 
 # Planning notes and placeholders: kept on this computer, not in the repo
 planning/
+
+# The launch trailer: video files and the scripts that make them (local only)
+trailer/

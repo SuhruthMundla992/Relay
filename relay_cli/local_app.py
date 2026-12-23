@@ -773,12 +773,12 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
 
     @app.get("/start")
     async def start(request: Request, signin_text: str = Query("", alias="signin"),
-                    server_from: str | None = Query(None, alias="server")):
+                    server_from: str | None = Query(None, alias="server"), to: str = Query("")):
         """Open this app's page: the website's Sign in link, and `relay app` when Relay already runs.
 
         From the website (server=...), first check this computer is set to that server and has the code it
         hands out; if not, say how to fix it. With signin=1 and nobody signed in, go straight to Google;
-        otherwise to the page.
+        otherwise to the page (or back to the admin page, with to=admin: the only other place it goes).
         Any website could send someone here, but that only opens their own Relay: nothing comes back to it,
         and the page can't be shown inside another site (the frame headers above).
         """
@@ -787,7 +787,8 @@ def create_app(token: str, allowed_hosts: set[str] | None = None, server: LocalS
             problem = await _start_problem(server_from)
             if problem:
                 return HTMLResponse(_problem_page(*problem), status_code=409, headers={"Cache-Control": "no-store"})
-        go = f"/#{token}"
+        # to=admin: the admin page came here for this run's secret, so go back there with it.
+        go = f"/admin#{token}" if to == "admin" else f"/#{token}"
         if signin and signed_in(server.url) is None:
             try:  # straight to Google: no page in between
                 go = await app.state.begin_sign_in(request.url.port)
